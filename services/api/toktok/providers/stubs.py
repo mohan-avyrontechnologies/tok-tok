@@ -16,6 +16,7 @@ from toktok.providers.interfaces import (
     StoredObject,
     StructuredResult,
     Transcript,
+    Translation,
     Word,
 )
 
@@ -59,6 +60,40 @@ class StubLlmProvider:
         from toktok.db.models import EMBEDDING_DIM
 
         return [[0.0] * EMBEDDING_DIM for _ in texts]
+
+
+class StubTranslationProvider:
+    """Marks the text rather than pretending to translate it.
+
+    Returning the original silently would make an untranslated message look
+    translated, and the reader would never know they were reading something
+    the system could not handle. The marker is ugly on purpose.
+    """
+
+    name = "stub"
+
+    async def translate(
+        self, text: str, *, target_language: str, source_language: str | None = None
+    ) -> Translation:
+        from toktok.core.languages import normalise, same_language
+
+        target = normalise(target_language)
+        source = normalise(source_language)
+
+        if same_language(source, target):
+            return Translation(
+                text=text,
+                source_language=source,
+                target_language=target,
+                provider=self.name,
+            )
+
+        return Translation(
+            text=f"[{target} translation unavailable] {text}",
+            source_language=source,
+            target_language=target,
+            provider=self.name,
+        )
 
 
 class StubTtsProvider:

@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from toktok.config import DEV_JWT_SECRET, Settings
+from toktok.realtime.server import realtime_allowed_origins
 
 GOOD_SECRET = "a" * 48
 
@@ -89,6 +90,23 @@ class TestCorsOrigins:
     def test_production_has_no_wildcard(self, env: str) -> None:
         settings = build(env=env, jwt_secret=GOOD_SECRET)
         assert settings.cors_origin_regex is None
+
+
+class TestRealtimeOrigins:
+    """Socket.IO keeps its own allowlist, separate from the REST middleware.
+
+    Missing that is a nasty failure to debug: REST keeps working while
+    realtime goes quietly offline, and the only evidence is one line in the
+    server log. These assert the two policies agree.
+    """
+
+    def test_local_realtime_accepts_any_origin_like_rest_does(self) -> None:
+        assert realtime_allowed_origins(build(env="local")) == "*"
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_production_realtime_uses_the_strict_list(self, env: str) -> None:
+        settings = build(env=env, jwt_secret=GOOD_SECRET, cors_origins="https://toktok.example")
+        assert realtime_allowed_origins(settings) == ["https://toktok.example"]
 
 
 class TestDerivedValues:

@@ -15,6 +15,8 @@ import {
 } from '@/lib/chat';
 import { AttachmentView } from '@/components/chat/attachments';
 import { Composer, type OutgoingFile } from '@/components/chat/composer';
+import { useI18n, useT } from '@/lib/i18n';
+import { MessageLanguageActions } from '@/components/chat/message-language';
 import { useSocket, useSocketEvent } from '@/lib/socket';
 import { renderSystemMessage } from '@/lib/system-messages';
 import { newId } from '@/lib/ulid';
@@ -31,7 +33,14 @@ export function Thread({
   onOpenGroup?: () => void;
 }) {
   const { user } = useAuth();
+  const t = useT();
+  // One source for the reader's language: system messages render through the
+  // same value the rest of the interface does.
+  const { language } = useI18n();
   const { emit, epoch, state } = useSocket();
+  // Per-message translations the reader asked for. Kept in the view, not
+  // the message: the sender's words are unchanged for everyone else.
+  const [translations, setTranslations] = useState<Record<string, string>>({});
 
   const [messages, setMessages] = useState<PendingMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -296,7 +305,7 @@ export function Thread({
               const text = renderSystemMessage(
                 message,
                 (id) => members[id ?? '']?.display_name ?? 'Someone',
-                user?.preferred_language ?? 'en-IN',
+                language,
               );
               return (
                 <div key={message.id} className="flex flex-col">
@@ -320,6 +329,16 @@ export function Thread({
                   senderName={members[message.sender_id ?? '']?.display_name}
                   seenCount={seenBy.length}
                   onRetry={() => void send(message.body ?? '', message.id)}
+                  translation={translations[message.id] ?? null}
+                  onTranslated={(text) =>
+                    setTranslations((current) => ({ ...current, [message.id]: text }))
+                  }
+                  onClearTranslation={() =>
+                    setTranslations((current) => {
+                      const { [message.id]: _removed, ...rest } = current;
+                      return rest;
+                    })
+                  }
                 />
               </div>
             );
@@ -360,6 +379,7 @@ function ThreadHeader({
   typingNames: string[];
   onOpenGroup?: () => void;
 }) {
+  const t = useT();
   return (
     <header className="flex items-center gap-3 border-b border-rule bg-surface px-4 py-3 sm:px-8">
       <Avatar name={conversation.title ?? '?'} url={conversation.avatar_url} />
@@ -377,7 +397,7 @@ function ThreadHeader({
             </span>
           )}
           {typingNames.length === 0 && conversation.type === 'group' && (
-            <span>{conversation.members.length} members</span>
+            <span>{t('chat.memberCount', { count: conversation.members.length })}</span>
           )}
         </span>
       </div>
@@ -387,7 +407,7 @@ function ThreadHeader({
           onClick={onOpenGroup}
           className="shrink-0 rounded-lg border border-rule px-2.5 py-1.5 text-[12.5px] font-medium text-ink-mid transition-colors hover:border-accent hover:text-ink"
         >
-          Members
+          {t('chat.members')}
         </button>
       )}
     </header>
@@ -414,18 +434,25 @@ function Bubble({
   senderName,
   seenCount,
   onRetry,
+  translation,
+  onTranslated,
+  onClearTranslation,
 }: {
   message: PendingMessage;
   mine: boolean;
   senderName?: string;
   seenCount: number;
   onRetry: () => void;
+  translation: string | null;
+  onTranslated: (text: string) => void;
+  onClearTranslation: () => void;
 }) {
+  const t = useT();
   if (message.deleted_at) {
     return (
       <div className={`flex ${mine ? 'justify-end' : 'justify-start'} py-0.5`}>
         <span className="rounded-bubble border border-dashed border-rule px-3.5 py-2 text-[14px] italic text-ink-soft">
-          This message was deleted
+          {t('chat.deleted')}
         </span>
       </div>
     );
@@ -450,7 +477,19 @@ function Bubble({
             <AttachmentView attachment={attachment} voice={message.voice} mine={mine} />
           </div>
         ))}
-        {message.body && <p className="whitespace-pre-wrap break-words">{message.body}</p>}
+        {message.body && (
+          <p className="whitespace-pre-wrap break-words">{translation ?? message.body}</p>
+        )}
+        {/* Offered on other people's messages only: translating your own
+            words back to yourself is not a thing anyone needs. */}
+        {!mine && !message.pending && (message.body || message.voice?.transcript) && (
+          <MessageLanguageActions
+            messageId={message.id}
+            translation={translation}
+            onTranslated={(text) => onTranslated(text)}
+            onClear={onClearTranslation}
+          />
+        )}
         <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-ink-soft">
           {message.edited_at && <span>edited</span>}
           <span>{formatTime(message.created_at)}</span>
@@ -506,9 +545,10 @@ function Avatar({ name, url }: { name: string; url?: string | null }) {
 }
 
 function EmptyThread({ name }: { name: string | null }) {
+  const t = useT();
   return (
     <div className="flex flex-col items-center gap-2 py-16 text-center">
-      <p className="text-[17px] font-semibold text-ink">No messages yet</p>
+      <p className="text-[17px] font-semibold text-ink">{t('chat.noMessages')}</p>
       <p className="max-w-[32ch] text-[14.5px] text-ink-soft">
         Say hello to {name ?? 'them'}. Everything you send here is delivered instantly.
       </p>

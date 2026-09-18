@@ -277,6 +277,27 @@ class VoiceNote(Base, TimestampMixin):
 # after a week one event rather than a thousand.
 
 
+class MessageTranslation(Base, TimestampMixin):
+    """A message rendered in another language.
+
+    Cached because translation is paid for per call and a group message gets
+    opened by everyone in the group. The composite key means the same message
+    can only ever hold one translation per language.
+    """
+
+    __tablename__ = "message_translations"
+
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    language: Mapped[str] = mapped_column(String(16), primary_key=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    # What the source turned out to be. A message typed in Telugu is not
+    # tagged as Telugu; it is just text, and the provider tells us after.
+    source_language: Mapped[str | None] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class ConversationInvite(Base, TimestampMixin):
     """A shareable link that admits someone to a group.
 

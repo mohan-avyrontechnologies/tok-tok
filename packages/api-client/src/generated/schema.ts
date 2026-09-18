@@ -491,6 +491,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/languages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Languages this deployment supports
+         * @description Defined in the registry, enabled by configuration.
+         *
+         *     A language can be defined and switched off, so this returns the
+         *     intersection rather than either one alone.
+         *
+         *     Deliberately unauthenticated: the sign-up form offers a language picker,
+         *     and someone choosing how to read the interface has not got an account
+         *     yet. Nothing here is private — it is which languages this deployment
+         *     speaks.
+         */
+        get: operations["list_languages_v1_languages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/media/attachments/{attachment_id}/url": {
         parameters: {
             query?: never;
@@ -541,6 +569,40 @@ export interface paths {
         head?: never;
         /** Edit a message */
         patch: operations["edit_message_v1_messages__message_id__patch"];
+        trace?: never;
+    };
+    "/v1/messages/{message_id}/speak": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Have a message read aloud */
+        post: operations["speak_message_v1_messages__message_id__speak_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/messages/{message_id}/translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read a message in your own language */
+        post: operations["translate_message_v1_messages__message_id__translate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/users/{user_id}": {
@@ -856,6 +918,32 @@ export interface components {
             /** Code */
             code: string;
         };
+        /** LanguageListResponse */
+        LanguageListResponse: {
+            /** Default */
+            default: string;
+            /** Languages */
+            languages: components["schemas"]["LanguageOut"][];
+        };
+        /**
+         * LanguageOut
+         * @description One language the interface can offer.
+         *
+         *     The web app renders its picker from this rather than holding its own copy,
+         *     so enabling a language is a server-side change and the two cannot drift.
+         */
+        LanguageOut: {
+            /** Name */
+            name: string;
+            /** Native Name */
+            native_name: string;
+            /** Rtl */
+            rtl: boolean;
+            /** Script */
+            script: string;
+            /** Tag */
+            tag: string;
+        };
         /** LoginRequest */
         LoginRequest: {
             /**
@@ -1166,6 +1254,55 @@ export interface components {
              */
             type: "text" | "image" | "file" | "voice";
             voice?: components["schemas"]["VoiceNoteInput"] | null;
+        };
+        /** SpeakRequest */
+        SpeakRequest: {
+            /** Target Language */
+            target_language?: string | null;
+            /**
+             * Translate First
+             * @default true
+             */
+            translate_first: boolean;
+        };
+        /** SpokenMessage */
+        SpokenMessage: {
+            /** Available */
+            available: boolean;
+            /** Cached */
+            cached: boolean;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Language */
+            language: string;
+            /** Message Id */
+            message_id: string;
+            /** Provider */
+            provider: string;
+            /** Url */
+            url: string | null;
+        };
+        /** TranslatedMessage */
+        TranslatedMessage: {
+            /** Cached */
+            cached: boolean;
+            /** Language */
+            language: string;
+            /** Message Id */
+            message_id: string;
+            /** Provider */
+            provider: string;
+            /** Source Language */
+            source_language: string | null;
+            /** Text */
+            text: string;
+            /** Translated */
+            translated: boolean;
+        };
+        /** TranslateRequest */
+        TranslateRequest: {
+            /** Target Language */
+            target_language?: string | null;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -2247,6 +2384,26 @@ export interface operations {
             };
         };
     };
+    list_languages_v1_languages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LanguageListResponse"];
+                };
+            };
+        };
+    };
     download_url_v1_media_attachments__attachment_id__url_get: {
         parameters: {
             query?: {
@@ -2369,6 +2526,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    speak_message_v1_messages__message_id__speak_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeakRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpokenMessage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_message_v1_messages__message_id__translate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslatedMessage"];
                 };
             };
             /** @description Validation Error */

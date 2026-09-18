@@ -3,10 +3,11 @@
 An AI voice-routed chat platform. You speak in your own language, and Tok-Tok
 works out who the message is for and delivers it there.
 
-**Status: P5 — voice routing.** Say "send this to Abhilash and Uday" and two
-messages go out, one each. Speech recognition itself is still stubbed: the
-pipeline, the recipient resolver and the confirmation flow are real and
-measured, and turning on a real engine is a configuration change.
+**Status: P6 — regional languages.** English, Hindi and Telugu: the interface
+speaks all three, messages can be translated into the reader's own language
+and read back, and each language can name its own speech engine. Recognition,
+synthesis and translation all run through stub adapters until real credentials
+exist — the seams are real, the vendors are not yet.
 
 ---
 
@@ -325,15 +326,53 @@ is how well speech-to-text heard the name in the first place, which cannot be
 measured until a real engine and real recordings exist — and which is where
 most of the error will actually live.
 
+## Languages
+
+`toktok/core/languages.py` is the registry: one entry per language, holding
+everything that differs between them — what to call it, its script, which
+speech engine hears it best, which voice reads it back. **Adding a language is
+adding an entry**, not editing a list in the settings, a switch in the router
+and a dropdown in the web app until the three agree.
+
+Two things deliberately live elsewhere. Whether a language is *enabled* is
+deployment's business (`TOKTOK_SUPPORTED_LANGUAGES`), so a language can be
+defined and switched off. What a driver name *means* is the provider
+registry's business — the registry says "Telugu is best heard by the `sarvam`
+driver" without knowing what Sarvam is.
+
+An unrecognised tag **degrades to English rather than raising**. A recogniser
+reporting a language we do not speak should produce a readable message, not a
+failed request.
+
+`GET /v1/languages` serves the list, so the web app's picker cannot drift out
+of step with what the API will accept — and it is deliberately
+unauthenticated, because the sign-up form offers a language picker to someone
+who does not have an account yet.
+
+### Translation and read-back
+
+A reader can ask for a message in their own language, or ask to have it read
+aloud. Both are per-reader and neither happens eagerly: translating every
+message on arrival would be a bill per message per reader for something most
+people use occasionally.
+
+Translations are cached per message and language — a group message gets opened
+by everyone in the group, and paying for the same sentence once per reader buys
+the same result N times over. Reading aloud translates first, because reading
+Telugu text with an English voice produces something nobody can follow.
+
 ## What is not built yet
 
-Speech recognition, translation and document understanding. Every AI provider
-still resolves to a stub, so the stack runs with no vendor keys; intent
-extraction falls back to a deliberately conservative rule-based parser that
-recognises explicit routing phrases in English, Hindi and Telugu and declines
-otherwise.
+Speech recognition, synthesis, translation and document understanding all run
+through stub adapters, so the stack runs with no vendor keys. The stub
+translator *marks* text rather than silently returning it unchanged — an
+untranslated message that looks translated is worse than one that admits it.
 
-Seven of the thirteen module packages still contain only a router and a
+Intent extraction falls back to a deliberately conservative rule-based parser
+that recognises explicit routing phrases in English, Hindi and Telugu and
+declines otherwise.
+
+Six of the thirteen module packages still contain only a router and a
 docstring naming the phase that fills them in.
 
 See the delivery plan for the full phase breakdown.

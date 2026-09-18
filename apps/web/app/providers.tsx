@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 
 import { AuthProvider } from '@/lib/auth';
+import { I18nProvider } from '@/lib/i18n';
 import { SocketProvider } from '@/lib/socket';
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -25,7 +26,11 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <SocketProvider>{children}</SocketProvider>
+        {/* Inside AuthProvider: the reader's language comes from their
+            profile, so i18n cannot resolve before the session does. */}
+        <I18nProvider>
+          <SocketProvider>{children}</SocketProvider>
+        </I18nProvider>
       </AuthProvider>
     </QueryClientProvider>
   );

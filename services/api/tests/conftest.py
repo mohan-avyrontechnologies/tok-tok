@@ -27,7 +27,7 @@ from toktok.providers.registry import reset_provider_cache
 # recreating the schema and keeps the pgvector and trigram indexes in place.
 TRUNCATE_SQL = text(
     "TRUNCATE TABLE refresh_tokens, profiles, contacts, conversation_members, "
-    "conversation_invites, "
+    "conversation_invites, message_translations, "
     "voice_notes, attachments, messages, conversations, "
     "document_chunks, documents, ai_routings, devices, audit_log, users "
     "RESTART IDENTITY CASCADE"

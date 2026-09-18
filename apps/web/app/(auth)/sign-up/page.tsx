@@ -4,9 +4,9 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 
-import { LANGUAGE_OPTIONS } from '@/lib/languages';
 import { Button } from '@/components/ui/button';
-import { Field, SelectField } from '@/components/ui/field';
+import { Field } from '@/components/ui/field';
+import { LanguageSelect } from '@/components/ui/language-select';
 import { useAuth } from '@/lib/auth';
 
 const MIN_PASSWORD_LENGTH = 10;
@@ -84,13 +84,11 @@ export default function SignUpPage() {
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
-        <SelectField
+        <LanguageSelect
           label="Language"
-          name="language"
           hint="Used for voice messages and for reading documents back to you."
           value={language}
-          onChange={(event) => setLanguage(event.target.value)}
-          options={LANGUAGE_OPTIONS}
+          onChange={setLanguage}
         />
 
         {error && (

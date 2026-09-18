@@ -81,6 +81,35 @@ class LlmProvider(Protocol):
 
 
 # ---------------------------------------------------------------------------
+# Translation
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Translation:
+    text: str
+    # What the source turned out to be. A caller may not know: a message
+    # typed in Telugu is not tagged, it is just text.
+    source_language: str
+    target_language: str
+    provider: str
+
+
+@runtime_checkable
+class TranslationProvider(Protocol):
+    name: str
+
+    async def translate(
+        self, text: str, *, target_language: str, source_language: str | None = None
+    ) -> Translation:
+        """Render text in another language.
+
+        Implementations must return the original text unchanged when source
+        and target are the same language — translating English into English
+        is a round trip that costs money and can only make the text worse.
+        """
+        ...
+
+
+# ---------------------------------------------------------------------------
 # Speech synthesis
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)

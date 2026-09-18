@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
-import { Field, SelectField } from '@/components/ui/field';
+import { Field } from '@/components/ui/field';
 import { api, errorMessage } from '@/lib/api';
 import { useAuth, useRequireAuth } from '@/lib/auth';
-import { LANGUAGE_OPTIONS } from '@/lib/languages';
+import { LanguageSelect } from '@/components/ui/language-select';
+import { useT } from '@/lib/i18n';
 
 interface Profile {
   id: string;
@@ -21,6 +22,7 @@ interface Profile {
 export default function ProfilePage() {
   const { status } = useRequireAuth();
   const { signOut, updateUser } = useAuth();
+  const t = useT();
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [displayName, setDisplayName] = useState('');
@@ -83,7 +85,7 @@ export default function ProfilePage() {
     setProfile(saved);
     setVariants(saved.name_variants.filter((v) => v !== saved.display_name).join(', '));
     updateUser({ display_name: saved.display_name, preferred_language: saved.preferred_language });
-    setNotice('Saved.');
+    setNotice(t('profile.saved'));
   }
 
   async function handleAvatar(file: File) {
@@ -140,13 +142,13 @@ export default function ProfilePage() {
       <header className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1.5">
           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-accent-ink">
-            Your profile
+            {t('profile.title')}
           </p>
           <h1 className="text-[28px] font-bold tracking-tight text-ink">{profile.display_name}</h1>
           <p className="text-[14px] text-ink-soft">{profile.email}</p>
         </div>
         <Button variant="ghost" onClick={() => void signOut()}>
-          Sign out
+          {t('profile.signOut')}
         </Button>
       </header>
 
@@ -176,29 +178,28 @@ export default function ProfilePage() {
 
       <form onSubmit={handleSave} className="flex flex-col gap-1">
         <Field
-          label="Display name"
+          label={t('profile.displayName')}
           value={displayName}
           onChange={(event) => setDisplayName(event.target.value)}
           required
         />
         <Field
-          label="Status"
+          label={t('profile.status')}
           placeholder="What you're up to"
           maxLength={255}
           value={statusText}
           onChange={(event) => setStatusText(event.target.value)}
         />
-        <SelectField
-          label="Language"
-          hint="Voice messages and document summaries come back in this language."
+        <LanguageSelect
+          label={t('profile.language')}
+          hint={t('profile.languageHint')}
           value={language}
-          onChange={(event) => setLanguage(event.target.value)}
-          options={LANGUAGE_OPTIONS}
+          onChange={setLanguage}
         />
         <Field
-          label="Other ways people say your name"
+          label={t('profile.nameVariants')}
           placeholder="Abhi, అభిలాష్"
-          hint="Comma separated. Voice routing checks these too, so a name said differently still reaches you."
+          hint={t('profile.nameVariantsHint')}
           value={variants}
           onChange={(event) => setVariants(event.target.value)}
         />
@@ -214,7 +215,7 @@ export default function ProfilePage() {
 
         <div className="flex items-center gap-3">
           <Button type="submit" loading={saving}>
-            {saving ? 'Saving' : 'Save changes'}
+            {saving ? t('profile.saving') : t('profile.save')}
           </Button>
           <span aria-live="polite" className="text-[13.5px] text-success">
             {notice}

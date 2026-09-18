@@ -738,6 +738,61 @@
         "title": "JoinByInviteRequest",
         "type": "object"
       },
+      "LanguageListResponse": {
+        "properties": {
+          "default": {
+            "title": "Default",
+            "type": "string"
+          },
+          "languages": {
+            "items": {
+              "$ref": "#/components/schemas/LanguageOut"
+            },
+            "title": "Languages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "languages",
+          "default"
+        ],
+        "title": "LanguageListResponse",
+        "type": "object"
+      },
+      "LanguageOut": {
+        "description": "One language the interface can offer.\n\nThe web app renders its picker from this rather than holding its own copy,\nso enabling a language is a server-side change and the two cannot drift.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "native_name": {
+            "title": "Native Name",
+            "type": "string"
+          },
+          "rtl": {
+            "title": "Rtl",
+            "type": "boolean"
+          },
+          "script": {
+            "title": "Script",
+            "type": "string"
+          },
+          "tag": {
+            "title": "Tag",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag",
+          "name",
+          "native_name",
+          "script",
+          "rtl"
+        ],
+        "title": "LanguageOut",
+        "type": "object"
+      },
       "LoginRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1623,6 +1678,147 @@
           }
         },
         "title": "SendMessageRequest",
+        "type": "object"
+      },
+      "SpeakRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "target_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Language"
+          },
+          "translate_first": {
+            "default": true,
+            "title": "Translate First",
+            "type": "boolean"
+          }
+        },
+        "title": "SpeakRequest",
+        "type": "object"
+      },
+      "SpokenMessage": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "cached": {
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "message_id",
+          "language",
+          "url",
+          "duration_ms",
+          "provider",
+          "available",
+          "cached"
+        ],
+        "title": "SpokenMessage",
+        "type": "object"
+      },
+      "TranslateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "target_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Language"
+          }
+        },
+        "title": "TranslateRequest",
+        "type": "object"
+      },
+      "TranslatedMessage": {
+        "properties": {
+          "cached": {
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "source_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Language"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "translated": {
+            "title": "Translated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "message_id",
+          "language",
+          "source_language",
+          "text",
+          "provider",
+          "cached",
+          "translated"
+        ],
+        "title": "TranslatedMessage",
         "type": "object"
       },
       "UpdateProfileRequest": {
@@ -3398,6 +3594,28 @@
         ]
       }
     },
+    "/v1/languages": {
+      "get": {
+        "description": "Defined in the registry, enabled by configuration.\n\nA language can be defined and switched off, so this returns the\nintersection rather than either one alone.\n\nDeliberately unauthenticated: the sign-up form offers a language picker,\nand someone choosing how to read the interface has not got an account\nyet. Nothing here is private — it is which languages this deployment\nspeaks.",
+        "operationId": "list_languages_v1_languages_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LanguageListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Languages this deployment supports",
+        "tags": [
+          "speech"
+        ]
+      }
+    },
     "/v1/media/attachments/{attachment_id}/url": {
       "get": {
         "operationId": "download_url_v1_media_attachments__attachment_id__url_get",
@@ -3617,6 +3835,120 @@
         "summary": "Edit a message",
         "tags": [
           "messages"
+        ]
+      }
+    },
+    "/v1/messages/{message_id}/speak": {
+      "post": {
+        "operationId": "speak_message_v1_messages__message_id__speak_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeakRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpokenMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Have a message read aloud",
+        "tags": [
+          "speech"
+        ]
+      }
+    },
+    "/v1/messages/{message_id}/translate": {
+      "post": {
+        "operationId": "translate_message_v1_messages__message_id__translate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslatedMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a message in your own language",
+        "tags": [
+          "speech"
         ]
       }
     },

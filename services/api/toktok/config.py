@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     llm_driver: ProviderDriver = "stub"
     tts_driver: ProviderDriver = "stub"
     push_driver: ProviderDriver = "stub"
+    translation_driver: ProviderDriver = "stub"
     storage_driver: ProviderDriver = "s3"
 
     # --- languages (the registry P6 expands) ---

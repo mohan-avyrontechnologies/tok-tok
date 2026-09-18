@@ -11,11 +11,13 @@ import { Thread } from '@/components/chat/thread';
 import { api } from '@/lib/api';
 import { useAuth, useRequireAuth } from '@/lib/auth';
 import type { ConversationSummary } from '@/lib/chat';
+import { useT } from '@/lib/i18n';
 import { useSocket, useSocketEvent } from '@/lib/socket';
 
 export default function ChatPage() {
   const { status } = useRequireAuth();
   const { user } = useAuth();
+  const t = useT();
   const { epoch, emit } = useSocket();
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -124,10 +126,9 @@ export default function ChatPage() {
           </div>
         ) : (
           <div className="hidden flex-1 flex-col items-center justify-center gap-3 bg-ground px-6 text-center md:flex">
-            <p className="text-[18px] font-semibold text-ink">Pick a conversation</p>
+            <p className="text-[18px] font-semibold text-ink">{t('chat.pickOne')}</p>
             <p className="max-w-[36ch] text-[14.5px] text-ink-soft">
-              Or start a new one with someone&rsquo;s email address. Voice messages that
-              find their own recipient arrive in a later phase.
+              {t('chat.pickOneHint')}
             </p>
           </div>
         )}
@@ -165,13 +166,13 @@ export default function ChatPage() {
 
       <footer className="flex items-center justify-between border-t border-rule bg-surface px-4 py-2">
         <span className="truncate text-[13px] text-ink-soft">
-          Signed in as {user?.display_name}
+          {t('chat.signedInAs', { name: user?.display_name ?? '' })}
         </span>
         <Link
           href="/profile"
           className="text-[13px] font-medium text-accent-ink underline-offset-4 hover:underline"
         >
-          Profile
+          {t('chat.profile')}
         </Link>
       </footer>
     </div>

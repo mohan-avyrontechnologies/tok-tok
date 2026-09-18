@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react';
 import { api, errorMessage } from '@/lib/api';
 import type { ConversationSummary } from '@/lib/chat';
 import { formatTime } from '@/lib/chat';
+import { useT } from '@/lib/i18n';
 import { useSocket } from '@/lib/socket';
 import { Button } from '@/components/ui/button';
 
@@ -28,6 +29,7 @@ export function ConversationList({
   loading: boolean;
 }) {
   const { state } = useSocket();
+  const t = useT();
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,14 +71,14 @@ export function ConversationList({
     <aside className="flex w-full shrink-0 flex-col border-r border-rule bg-surface md:w-[21rem]">
       <header className="flex flex-col gap-3 border-b border-rule px-4 py-4">
         <div className="flex items-center justify-between">
-          <h1 className="text-lg font-bold tracking-tight text-ink">Chats</h1>
+          <h1 className="text-lg font-bold tracking-tight text-ink">{t('chat.title')}</h1>
           <div className="flex items-center gap-3">
             <ConnectionBadge state={state} />
             <button
               type="button"
               onClick={onVoiceRoute}
-              title="Send by voice"
-              aria-label="Send by voice"
+              title={t('chat.sendByVoice')}
+              aria-label={t('chat.sendByVoice')}
               className="flex size-7 items-center justify-center rounded-lg bg-accent text-white transition-transform hover:brightness-110 active:scale-95"
             >
               <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
@@ -87,8 +89,8 @@ export function ConversationList({
             <button
               type="button"
               onClick={onNewGroup}
-              title="New group"
-              aria-label="New group"
+              title={t('chat.newGroup')}
+              aria-label={t('chat.newGroup')}
               className="flex size-7 items-center justify-center rounded-lg border border-rule text-ink-mid transition-colors hover:border-accent hover:text-ink"
             >
               <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
@@ -102,12 +104,12 @@ export function ConversationList({
             type="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            placeholder="Start a chat by email"
+            placeholder={t('chat.startByEmail')}
             aria-label="Start a conversation by email address"
             className="h-9 min-w-0 flex-1 rounded-lg border border-rule bg-ground px-3 text-[13.5px] text-ink placeholder:text-ink-soft/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
           />
           <Button type="submit" loading={busy} className="h-9 shrink-0 px-3 text-[13px]">
-            Start
+            {t('chat.start')}
           </Button>
         </form>
         {error && (
@@ -173,7 +175,7 @@ export function ConversationList({
                             ? 'Group updated'
                             : (conversation.last_message?.body ??
                               (conversation.type === 'group'
-                                ? `${conversation.members.length} members`
+                                ? t('chat.memberCount', { count: conversation.members.length })
                                 : 'No messages yet'))}
                       </span>
                       {conversation.unread_count > 0 && (
@@ -194,7 +196,13 @@ export function ConversationList({
 }
 
 function ConnectionBadge({ state }: { state: string }) {
-  const label = state === 'connected' ? 'Live' : state === 'connecting' ? 'Reconnecting' : 'Offline';
+  const t = useT();
+  const label =
+    state === 'connected'
+      ? t('chat.live')
+      : state === 'connecting'
+        ? t('chat.reconnecting')
+        : t('chat.offline');
   const tone =
     state === 'connected'
       ? 'text-success'
@@ -231,12 +239,11 @@ function Avatar({ name, url }: { name: string; url?: string | null }) {
 }
 
 function EmptyList() {
+  const t = useT();
   return (
     <div className="flex flex-col gap-2 px-5 py-10 text-center">
-      <p className="text-[15px] font-semibold text-ink">No conversations yet</p>
-      <p className="text-[13.5px] text-ink-soft">
-        Enter someone&rsquo;s email above to start talking to them.
-      </p>
+      <p className="text-[15px] font-semibold text-ink">{t('chat.noConversations')}</p>
+      <p className="text-[13.5px] text-ink-soft">{t('chat.noConversationsHint')}</p>
     </div>
   );
 }

@@ -57,11 +57,30 @@ async def close_presence_redis() -> None:
         _presence_redis = None
 
 
+def realtime_allowed_origins(settings: Settings) -> str | list[str]:
+    """Which origins may open a socket.
+
+    Socket.IO keeps its own allowlist, separate from the REST middleware.
+    Missing that is a nasty failure to debug: REST keeps working while
+    realtime goes quietly offline, and the only evidence is one line in the
+    server log.
+
+    Locally any origin is accepted, matching the REST policy and for the same
+    reason — Next.js moves ports when 3000 is busy. The origin is also a
+    weaker boundary here than for REST: a socket authenticates with a JWT in
+    its auth payload, not with an ambient cookie the browser attaches by
+    itself. Production keeps the strict list.
+    """
+    if settings.is_production:
+        return list(settings.cors_origins)
+    return "*"
+
+
 def create_sio(settings: Settings) -> socketio.AsyncServer:
     sio = socketio.AsyncServer(
         async_mode="asgi",
         client_manager=socketio.AsyncRedisManager(settings.redis_url),
-        cors_allowed_origins=settings.cors_origins,
+        cors_allowed_origins=realtime_allowed_origins(settings),
         logger=settings.debug,
         engineio_logger=False,
     )
