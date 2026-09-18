@@ -3,10 +3,9 @@
 An AI voice-routed chat platform. You speak in your own language, and Tok-Tok
 works out who the message is for and delivers it there.
 
-**Status: P2 — chat core.** Two people can hold a real-time conversation:
-messages deliver over a socket, presence and typing show live, read receipts
-tick over, and a client that drops offline catches up without losing or
-duplicating anything. Groups arrive in P3, media in P4, voice routing in P5.
+**Status: P3 — groups.** On top of real-time direct chat, groups now work:
+roles, invite links, membership changes and a timeline that records its own
+history. Media arrives in P4, voice routing in P5.
 
 ---
 
@@ -181,11 +180,40 @@ Presence and typing live in Redis with a TTL, never in Postgres — a pod that
 dies without running its disconnect handlers cannot leave someone shown as
 online forever, because the entry simply expires.
 
+## Groups
+
+Three rules are worth knowing because they are easy to get subtly wrong:
+
+- **An admin cannot remove a peer or the owner.** Rank must be *strictly*
+  greater. Two admins who can each remove the other turn a disagreement into
+  a race, and an admin removing the owner would leave a group nobody can
+  manage.
+- **Ownership never disappears.** When an owner leaves, it passes to the
+  longest-standing admin, or failing that the longest-standing member.
+  Transfers demote the old owner in the same statement, so there is never a
+  moment with two owners.
+- **Roles are the owner's alone to hand out**, and the owner cannot demote
+  themselves — that is a transfer, which is a deliberate separate action.
+
+Invite links are bounded on three axes (expiry, use count, revocation),
+because a link that gets forwarded once otherwise lives forever. Every failure
+to join returns the same message, so a stranger cannot use the error to learn
+that a group exists.
+
+### System messages are structured, not prose
+
+When someone is added or a group is renamed, the timeline records
+`{"event": "members_added", "actor_id": …, "target_ids": […]}` — never a
+sentence. Storing "Abhilash added Uday" in English would make it impossible to
+show that line in Telugu to a Telugu reader, which is the whole point of this
+product. The client renders the event in the reader's own language; the same
+database row reads differently for different members of the same group.
+
 ## What is not built yet
 
-No groups, no uploads, no speech. Nine of the thirteen module packages still
-contain only a router and a docstring naming the phase that fills them in.
-That is deliberate: the structure is settled, so each phase is a matter of
-filling in rather than rearranging.
+No uploads, no speech. Nine of the thirteen module packages still contain only
+a router and a docstring naming the phase that fills them in. That is
+deliberate: the structure is settled, so each phase is a matter of filling in
+rather than rearranging.
 
 See the delivery plan for the full phase breakdown.

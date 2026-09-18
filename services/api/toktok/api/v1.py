@@ -15,6 +15,7 @@ from toktok.modules.ai_router.router import router as ai_router
 from toktok.modules.audit.router import router as audit_router
 from toktok.modules.auth.router import router as auth_router
 from toktok.modules.contacts.router import router as contacts_router
+from toktok.modules.conversations.group_router import router as groups_router
 from toktok.modules.conversations.router import router as conversations_router
 from toktok.modules.documents.router import router as documents_router
 from toktok.modules.media.router import router as media_router
@@ -31,6 +32,7 @@ for module_router in (
     users_router,
     contacts_router,
     conversations_router,
+    groups_router,
     messages_router,
     realtime_router,
     media_router,

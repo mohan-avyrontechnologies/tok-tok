@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +65,9 @@ class MessageNewPayload(SocketPayload):
     body: str | None = None
     reply_to_id: str | None = None
     created_at: dt.datetime
+    # Structured payload for system messages ("X added Y"), rendered into the
+    # reader's language by the client.
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class MessageUpdatedPayload(SocketPayload):

@@ -63,6 +63,10 @@
           "id": {
             "type": "string"
           },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object"
+          },
           "reply_to_id": {
             "anyOf": [
               {

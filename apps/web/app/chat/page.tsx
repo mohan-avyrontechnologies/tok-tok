@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 
 import { ConversationList } from '@/components/chat/conversation-list';
+import { GroupPanel } from '@/components/chat/group-panel';
+import { NewGroupDialog } from '@/components/chat/new-group-dialog';
 import { Thread } from '@/components/chat/thread';
 import { api } from '@/lib/api';
 import { useAuth, useRequireAuth } from '@/lib/auth';
@@ -19,6 +21,8 @@ export default function ChatPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [presence, setPresence] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [showGroupPanel, setShowGroupPanel] = useState(false);
+  const [showNewGroup, setShowNewGroup] = useState(false);
 
   const refresh = useCallback(async () => {
     const { data } = await api.GET('/v1/conversations');
@@ -91,8 +95,12 @@ export default function ChatPage() {
             selectedId={selectedId}
             presence={presence}
             loading={loading}
-            onSelect={setSelectedId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              setShowGroupPanel(false);
+            }}
             onOpened={(c) => void openConversation(c)}
+            onNewGroup={() => setShowNewGroup(true)}
           />
         </div>
 
@@ -105,7 +113,11 @@ export default function ChatPage() {
             >
               ← All chats
             </button>
-            <Thread conversation={selected} onActivity={() => void refresh()} />
+            <Thread
+              conversation={selected}
+              onActivity={() => void refresh()}
+              onOpenGroup={() => setShowGroupPanel((open) => !open)}
+            />
           </div>
         ) : (
           <div className="hidden flex-1 flex-col items-center justify-center gap-3 bg-ground px-6 text-center md:flex">
@@ -116,7 +128,30 @@ export default function ChatPage() {
             </p>
           </div>
         )}
+        {selected?.type === 'group' && showGroupPanel && user && (
+          <GroupPanel
+            conversation={selected}
+            viewerId={user.id}
+            onChanged={() => void refresh()}
+            onLeft={() => {
+              setSelectedId(null);
+              setShowGroupPanel(false);
+              void refresh();
+            }}
+            onClose={() => setShowGroupPanel(false)}
+          />
+        )}
       </div>
+
+      {showNewGroup && (
+        <NewGroupDialog
+          onClose={() => setShowNewGroup(false)}
+          onCreated={(conversation) => {
+            setShowNewGroup(false);
+            void openConversation(conversation);
+          }}
+        />
+      )}
 
       <footer className="flex items-center justify-between border-t border-rule bg-surface px-4 py-2">
         <span className="truncate text-[13px] text-ink-soft">

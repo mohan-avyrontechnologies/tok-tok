@@ -51,6 +51,7 @@ async def broadcast_message_new(
         body=message.body,
         reply_to_id=message.reply_to_id,
         created_at=message.created_at,
+        meta=message.meta,
     )
     await sio.emit(
         ServerEvent.MESSAGE_NEW.value,

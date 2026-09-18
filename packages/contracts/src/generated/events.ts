@@ -40,6 +40,9 @@ export interface MessageNewPayload {
   conversation_id: string;
   created_at: string;
   id: string;
+  meta?: {
+    [k: string]: unknown;
+  };
   reply_to_id?: string | null;
   sender_id: string | null;
   seq: number;

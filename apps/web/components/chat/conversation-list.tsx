@@ -14,6 +14,7 @@ export function ConversationList({
   presence,
   onSelect,
   onOpened,
+  onNewGroup,
   loading,
 }: {
   conversations: ConversationSummary[];
@@ -21,6 +22,7 @@ export function ConversationList({
   presence: Record<string, string>;
   onSelect: (id: string) => void;
   onOpened: (conversation: ConversationSummary) => void;
+  onNewGroup: () => void;
   loading: boolean;
 }) {
   const { state } = useSocket();
@@ -66,7 +68,20 @@ export function ConversationList({
       <header className="flex flex-col gap-3 border-b border-rule px-4 py-4">
         <div className="flex items-center justify-between">
           <h1 className="text-lg font-bold tracking-tight text-ink">Chats</h1>
-          <ConnectionBadge state={state} />
+          <div className="flex items-center gap-3">
+            <ConnectionBadge state={state} />
+            <button
+              type="button"
+              onClick={onNewGroup}
+              title="New group"
+              aria-label="New group"
+              className="flex size-7 items-center justify-center rounded-lg border border-rule text-ink-mid transition-colors hover:border-accent hover:text-ink"
+            >
+              <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M12 6v12M6 12h12" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
         <form onSubmit={startConversation} className="flex gap-2">
           <input
@@ -95,9 +110,13 @@ export function ConversationList({
         <ul className="flex flex-col">
           {conversations.map((conversation) => {
             const active = conversation.id === selectedId;
-            const other = conversation.members.find(
-              (m) => m.display_name === conversation.title,
-            );
+            // A direct conversation is titled after the other person, so
+            // that is who the presence dot belongs to. Groups have no single
+            // "other".
+            const other =
+              conversation.type === 'direct'
+                ? conversation.members.find((m) => m.display_name === conversation.title)
+                : undefined;
             const online = other ? presence[other.user_id] === 'online' : false;
 
             return (
@@ -136,7 +155,12 @@ export function ConversationList({
                       <span className="truncate text-[13px] text-ink-soft">
                         {conversation.last_message?.deleted_at
                           ? 'Message deleted'
-                          : (conversation.last_message?.body ?? 'No messages yet')}
+                          : conversation.last_message?.type === 'system'
+                            ? 'Group updated'
+                            : (conversation.last_message?.body ??
+                              (conversation.type === 'group'
+                                ? `${conversation.members.length} members`
+                                : 'No messages yet'))}
                       </span>
                       {conversation.unread_count > 0 && (
                         <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">

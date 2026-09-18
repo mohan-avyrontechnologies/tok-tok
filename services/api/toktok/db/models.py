@@ -220,6 +220,11 @@ class Message(Base, TimestampMixin):
     reply_to_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
     # Set when this message was delivered by the AI router rather than typed.
     routing_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), index=True)
+    # Payload for type='system': {"event": "member_added", "actor": id,
+    # "targets": [...]}. Structured rather than a rendered sentence, because
+    # "Abhilash added Uday" cannot be shown in Telugu to a Telugu reader if
+    # the server already baked it into English.
+    meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     edited_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -270,6 +275,32 @@ class VoiceNote(Base, TimestampMixin):
 # seq N" carries exactly the same information as a row per message, in one
 # row per member instead of members x messages. It also makes catching up
 # after a week one event rather than a thousand.
+
+
+class ConversationInvite(Base, TimestampMixin):
+    """A shareable link that admits someone to a group.
+
+    Deliberately bounded on three axes — expiry, use count, and revocation —
+    because a link that is forwarded once lives forever otherwise, and a
+    group has no way to un-share it.
+    """
+
+    __tablename__ = "conversation_invites"
+
+    id: Mapped[str] = id_column()
+    conversation_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    # High-entropy and unguessable: this is the only thing standing between a
+    # stranger and the group's messages.
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_by_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    max_uses: Mapped[int | None] = mapped_column(Integer)
+    uses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # ---------------------------------------------------------------------------

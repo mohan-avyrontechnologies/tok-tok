@@ -264,4 +264,5 @@ class MessageService:
             created_at=message.created_at,
             edited_at=message.edited_at,
             deleted_at=message.deleted_at,
+            meta=message.meta or {},
         )

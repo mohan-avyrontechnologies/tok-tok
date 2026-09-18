@@ -14,6 +14,7 @@ import {
   type PendingMessage,
 } from '@/lib/chat';
 import { useSocket, useSocketEvent } from '@/lib/socket';
+import { renderSystemMessage } from '@/lib/system-messages';
 import { newId } from '@/lib/ulid';
 import { Button } from '@/components/ui/button';
 
@@ -22,9 +23,11 @@ const TYPING_IDLE_MS = 2500;
 export function Thread({
   conversation,
   onActivity,
+  onOpenGroup,
 }: {
   conversation: ConversationSummary;
   onActivity: () => void;
+  onOpenGroup?: () => void;
 }) {
   const { user } = useAuth();
   const { emit, epoch, state } = useSocket();
@@ -224,7 +227,11 @@ export function Thread({
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-ground">
-      <ThreadHeader conversation={conversation} typingNames={typingNames} />
+      <ThreadHeader
+        conversation={conversation}
+        typingNames={typingNames}
+        onOpenGroup={onOpenGroup}
+      />
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex max-w-[46rem] flex-col gap-1">
@@ -236,20 +243,28 @@ export function Thread({
             const showDay =
               !previous ||
               formatDayLabel(previous.created_at) !== formatDayLabel(message.created_at);
+            if (message.type === 'system') {
+              const text = renderSystemMessage(
+                message,
+                (id) => members[id ?? '']?.display_name ?? 'Someone',
+                user?.preferred_language ?? 'en-IN',
+              );
+              return (
+                <div key={message.id} className="flex flex-col">
+                  {showDay && <DayDivider label={formatDayLabel(message.created_at)} />}
+                  {text && (
+                    <p className="py-1.5 text-center text-[12.5px] text-ink-soft">{text}</p>
+                  )}
+                </div>
+              );
+            }
+
             const mine = message.sender_id === viewerId;
             const seenBy = mine && !message.pending ? readBy(conversation.members, viewerId, message.seq) : [];
 
             return (
               <div key={message.id} className="flex flex-col">
-                {showDay && (
-                  <div className="my-4 flex items-center gap-3">
-                    <span className="h-px flex-1 bg-rule-soft" />
-                    <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-soft">
-                      {formatDayLabel(message.created_at)}
-                    </span>
-                    <span className="h-px flex-1 bg-rule-soft" />
-                  </div>
-                )}
+                {showDay && <DayDivider label={formatDayLabel(message.created_at)} />}
                 <Bubble
                   message={message}
                   mine={mine}
@@ -307,17 +322,31 @@ export function Thread({
   );
 }
 
+function DayDivider({ label }: { label: string }) {
+  return (
+    <div className="my-4 flex items-center gap-3">
+      <span className="h-px flex-1 bg-rule-soft" />
+      <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-soft">
+        {label}
+      </span>
+      <span className="h-px flex-1 bg-rule-soft" />
+    </div>
+  );
+}
+
 function ThreadHeader({
   conversation,
   typingNames,
+  onOpenGroup,
 }: {
   conversation: ConversationSummary;
   typingNames: string[];
+  onOpenGroup?: () => void;
 }) {
   return (
     <header className="flex items-center gap-3 border-b border-rule bg-surface px-4 py-3 sm:px-8">
       <Avatar name={conversation.title ?? '?'} url={conversation.avatar_url} />
-      <div className="flex min-w-0 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-semibold tracking-tight text-ink">
           {conversation.title}
         </span>
@@ -330,8 +359,20 @@ function ThreadHeader({
                 : `${typingNames.length} people are typing`}
             </span>
           )}
+          {typingNames.length === 0 && conversation.type === 'group' && (
+            <span>{conversation.members.length} members</span>
+          )}
         </span>
       </div>
+      {conversation.type === 'group' && onOpenGroup && (
+        <button
+          type="button"
+          onClick={onOpenGroup}
+          className="shrink-0 rounded-lg border border-rule px-2.5 py-1.5 text-[12.5px] font-medium text-ink-mid transition-colors hover:border-accent hover:text-ink"
+        >
+          Members
+        </button>
+      )}
     </header>
   );
 }

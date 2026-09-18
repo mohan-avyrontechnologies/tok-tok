@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +21,10 @@ class MessageOut(BaseModel):
     created_at: dt.datetime
     edited_at: dt.datetime | None
     deleted_at: dt.datetime | None
+    # Populated for type='system': the structured event, so the client can
+    # render it in the reader's own language rather than showing a sentence
+    # the server baked in English.
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class SendMessageRequest(BaseModel):
