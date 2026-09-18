@@ -3,9 +3,10 @@
 An AI voice-routed chat platform. You speak in your own language, and Tok-Tok
 works out who the message is for and delivers it there.
 
-**Status: P4 — media.** Pictures, documents and voice notes send, render and
-download. Voice routing — the feature the microphone is really for — arrives
-in P5.
+**Status: P5 — voice routing.** Say "send this to Abhilash and Uday" and two
+messages go out, one each. Speech recognition itself is still stubbed: the
+pipeline, the recipient resolver and the confirmation flow are real and
+measured, and turning on a real engine is a configuration change.
 
 ---
 
@@ -270,11 +271,68 @@ playback waveform is the shape of what was actually said.
 A recording is a voice note; an audio file someone attaches is a file. Only
 the former carries a duration and a waveform.
 
+## Voice routing
+
+    transcribe -> extract intent -> resolve recipients -> confirm -> deliver
+
+**Nothing is delivered to someone the speaker did not clearly name.** Every
+stage that cannot be certain hands the decision back, and the evidence behind
+each decision is written down so a misroute can be explained rather than
+guessed at.
+
+### The resolver
+
+`toktok/core/resolver.py` is pure — no database, no network, no framework —
+which is what makes its accuracy a measured number rather than an impression.
+Five signals, each catching a different failure:
+
+| signal | catches |
+| --- | --- |
+| exact | the name as typed, after normalising away honorifics |
+| phonetic | what it sounds like, compared *across scripts* |
+| fuzzy | trigram overlap, for slips and half-heard names |
+| embedding | semantic nearness, once real embeddings exist |
+| prior | who this person actually talks to |
+
+They combine as **strongest evidence carries**, not as a weighted average. A
+weighted sum dilutes: someone saying "Mira" for "Meera" is a *perfect*
+phonetic match, and averaging it with a poor spelling overlap buries it.
+
+Cross-script matching works by transliterating both sides to a Latin
+approximation before comparing. `ఉదయ్` becomes "udy", whose metaphone is
+identical to "Uday" — neither is a correct romanisation, but both are
+*consistent*, which is all a comparison needs.
+
+The decision is not just "is the best score high". It is also **"is it clearly
+ahead of the second"**. Two candidates at 0.9 apiece is the most dangerous
+case in the product — maximum confidence and maximum ambiguity at once — so
+separation is checked explicitly and two people called Priya always produce a
+question.
+
+Groups are never sent to unprompted, however certain the name match. One wrong
+word reaches everyone.
+
+### Accuracy
+
+`pytest services/api/tests/test_resolver.py -s` prints the figure. The
+evaluation set covers the cases this product actually meets: Telugu and
+Devanagari names against Latin records, honorifics, nicknames, surnames only,
+mis-hearings, and cases where the correct answer is to decline.
+
+That number covers **name resolution only**. The other half of real accuracy
+is how well speech-to-text heard the name in the first place, which cannot be
+measured until a real engine and real recordings exist — and which is where
+most of the error will actually live.
+
 ## What is not built yet
 
-No speech recognition. Nine of the thirteen module packages still contain only
-a router and a docstring naming the phase that fills them in. That is
-deliberate: the structure is settled, so each phase is a matter of filling in
-rather than rearranging.
+Speech recognition, translation and document understanding. Every AI provider
+still resolves to a stub, so the stack runs with no vendor keys; intent
+extraction falls back to a deliberately conservative rule-based parser that
+recognises explicit routing phrases in English, Hindi and Telugu and declines
+otherwise.
+
+Seven of the thirteen module packages still contain only a router and a
+docstring naming the phase that fills them in.
 
 See the delivery plan for the full phase breakdown.

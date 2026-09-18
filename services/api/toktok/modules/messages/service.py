@@ -68,6 +68,7 @@ class MessageService:
         reply_to_id: str | None = None,
         attachments: list[AttachmentRef] | None = None,
         voice: VoiceNoteInput | None = None,
+        routing_id: str | None = None,
     ) -> tuple[MessageOut, bool]:
         """Return the message and whether it was newly created."""
         await self.conversations.require_can_post(conversation_id, sender_id)
@@ -129,6 +130,10 @@ class MessageService:
             type=message_type,
             body=body,
             reply_to_id=reply_to_id,
+            # Set when the AI router delivered this rather than the user
+            # typing it. Undo needs to find exactly these messages, and the
+            # audit trail needs to point at them.
+            routing_id=routing_id,
         )
         self.db.add(message)
         await self.db.flush()

@@ -1,0 +1,76 @@
+"""Voice routing shapes."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class RoutingCandidateOut(BaseModel):
+    """One possible recipient, with the evidence behind it.
+
+    The per-signal breakdown is sent to the client so the interface can say
+    *why* it thinks this, and so a disputed delivery can be explained rather
+    than argued about.
+    """
+
+    target_id: str
+    target_type: Literal["user", "group"]
+    display_name: str
+    confidence: float
+    # Always emitted, so it is required rather than defaulted: a field with
+    # a default is optional in the generated client, which would make every
+    # call site defend against a shape the server never sends.
+    signals: dict[str, float]
+
+
+class RoutingTargetOut(BaseModel):
+    """One name the speaker said, and who it might be."""
+
+    spoken: str
+    decision: Literal["confident", "ambiguous", "unresolved"]
+    reason: str
+    candidates: list[RoutingCandidateOut]
+
+
+class RoutingOut(BaseModel):
+    id: str
+    transcript: str
+    language: str
+    intent: str
+    message_body: str
+    status: str
+    targets: list[RoutingTargetOut]
+    # False only when every name resolved confidently. The composer shows
+    # chips either way; this decides whether it waits for a tap.
+    requires_confirmation: bool
+    # Non-zero only on an auto-send: how long the sender has to take it back.
+    undo_seconds: int
+
+
+class RouteTranscriptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transcript: Annotated[str, Field(min_length=1, max_length=8000)]
+    language: str | None = None
+    # The voice note this came from, so the audio travels with the message.
+    source_attachment_id: str | None = None
+
+
+class ConfirmRoutingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Who to actually send to. Re-checked against the speaker's own contacts
+    # and groups rather than trusted.
+    target_ids: Annotated[list[str], Field(min_length=1, max_length=8)]
+    # The user may correct the words before sending.
+    message_body: Annotated[str, Field(max_length=8000)] | None = None
+
+
+class RoutingDelivery(BaseModel):
+    routing_id: str
+    message_ids: list[str]
+    conversation_ids: list[str]
+    auto_sent: bool
+    undo_seconds: int

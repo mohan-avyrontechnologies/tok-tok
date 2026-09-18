@@ -376,7 +376,9 @@ class AiRouting(Base, TimestampMixin):
     confidence: Mapped[float | None] = mapped_column(Float)
     # False means we auto-sent on confidence; True means a human confirmed.
     confirmed_by_user: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True)
+    # 32, not 16: "awaiting_confirmation" is 21 characters. The check
+    # constraint below permitted a value the column could not hold.
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False, index=True)
 
     __table_args__ = (
         CheckConstraint(

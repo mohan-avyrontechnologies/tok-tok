@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ConversationList } from '@/components/chat/conversation-list';
 import { GroupPanel } from '@/components/chat/group-panel';
 import { NewGroupDialog } from '@/components/chat/new-group-dialog';
+import { RoutingPanel } from '@/components/chat/routing-panel';
 import { Thread } from '@/components/chat/thread';
 import { api } from '@/lib/api';
 import { useAuth, useRequireAuth } from '@/lib/auth';
@@ -23,6 +24,7 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(true);
   const [showGroupPanel, setShowGroupPanel] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showRouting, setShowRouting] = useState(false);
 
   const refresh = useCallback(async () => {
     const { data } = await api.GET('/v1/conversations');
@@ -101,6 +103,7 @@ export default function ChatPage() {
             }}
             onOpened={(c) => void openConversation(c)}
             onNewGroup={() => setShowNewGroup(true)}
+            onVoiceRoute={() => setShowRouting(true)}
           />
         </div>
 
@@ -142,6 +145,13 @@ export default function ChatPage() {
           />
         )}
       </div>
+
+      {showRouting && (
+        <RoutingPanel
+          onClose={() => setShowRouting(false)}
+          onDelivered={() => void refresh()}
+        />
+      )}
 
       {showNewGroup && (
         <NewGroupDialog

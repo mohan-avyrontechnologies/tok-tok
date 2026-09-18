@@ -24,6 +24,12 @@ dependencies = [
     # --- auth ---
     "pyjwt>=2.9",
     "argon2-cffi>=23.1",
+    # --- name resolution (P5) ---
+    # jellyfish: metaphone, for matching names that sound alike.
+    # unidecode: Telugu and Devanagari to a Latin approximation, which is
+    # what lets a name said in one script match one stored in another.
+    "jellyfish>=1.1",
+    "unidecode>=1.3",
     # --- misc ---
     "python-ulid>=3.0",
     "structlog>=24.4",

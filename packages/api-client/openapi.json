@@ -255,6 +255,37 @@
         "title": "ConfirmAvatarRequest",
         "type": "object"
       },
+      "ConfirmRoutingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "message_body": {
+            "anyOf": [
+              {
+                "maxLength": 8000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Body"
+          },
+          "target_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Target Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "target_ids"
+        ],
+        "title": "ConfirmRoutingRequest",
+        "type": "object"
+      },
       "ContactListResponse": {
         "properties": {
           "contacts": {
@@ -1313,6 +1344,217 @@
         "title": "RenameGroupRequest",
         "type": "object"
       },
+      "RouteTranscriptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "source_attachment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Attachment Id"
+          },
+          "transcript": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Transcript",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transcript"
+        ],
+        "title": "RouteTranscriptRequest",
+        "type": "object"
+      },
+      "RoutingCandidateOut": {
+        "description": "One possible recipient, with the evidence behind it.\n\nThe per-signal breakdown is sent to the client so the interface can say\n*why* it thinks this, and so a disputed delivery can be explained rather\nthan argued about.",
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "signals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Signals",
+            "type": "object"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "target_type": {
+            "enum": [
+              "user",
+              "group"
+            ],
+            "title": "Target Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "target_type",
+          "display_name",
+          "confidence",
+          "signals"
+        ],
+        "title": "RoutingCandidateOut",
+        "type": "object"
+      },
+      "RoutingDelivery": {
+        "properties": {
+          "auto_sent": {
+            "title": "Auto Sent",
+            "type": "boolean"
+          },
+          "conversation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Conversation Ids",
+            "type": "array"
+          },
+          "message_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Message Ids",
+            "type": "array"
+          },
+          "routing_id": {
+            "title": "Routing Id",
+            "type": "string"
+          },
+          "undo_seconds": {
+            "title": "Undo Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routing_id",
+          "message_ids",
+          "conversation_ids",
+          "auto_sent",
+          "undo_seconds"
+        ],
+        "title": "RoutingDelivery",
+        "type": "object"
+      },
+      "RoutingOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "intent": {
+            "title": "Intent",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "message_body": {
+            "title": "Message Body",
+            "type": "string"
+          },
+          "requires_confirmation": {
+            "title": "Requires Confirmation",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/RoutingTargetOut"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "transcript": {
+            "title": "Transcript",
+            "type": "string"
+          },
+          "undo_seconds": {
+            "title": "Undo Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "transcript",
+          "language",
+          "intent",
+          "message_body",
+          "status",
+          "targets",
+          "requires_confirmation",
+          "undo_seconds"
+        ],
+        "title": "RoutingOut",
+        "type": "object"
+      },
+      "RoutingTargetOut": {
+        "description": "One name the speaker said, and who it might be.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/RoutingCandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "decision": {
+            "enum": [
+              "confident",
+              "ambiguous",
+              "unresolved"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "spoken": {
+            "title": "Spoken",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spoken",
+          "decision",
+          "reason",
+          "candidates"
+        ],
+        "title": "RoutingTargetOut",
+        "type": "object"
+      },
       "SendMessageRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1719,6 +1961,237 @@
         "summary": "Readiness probe",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/v1/ai/route": {
+      "post": {
+        "operationId": "route_transcript_v1_ai_route_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteTranscriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Work out who a spoken message is for",
+        "tags": [
+          "ai-router"
+        ]
+      }
+    },
+    "/v1/ai/routings/{routing_id}/cancel": {
+      "post": {
+        "operationId": "cancel_routing_v1_ai_routings__routing_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "routing_id",
+            "required": true,
+            "schema": {
+              "title": "Routing Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Discard a routing without sending",
+        "tags": [
+          "ai-router"
+        ]
+      }
+    },
+    "/v1/ai/routings/{routing_id}/confirm": {
+      "post": {
+        "operationId": "confirm_routing_v1_ai_routings__routing_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "routing_id",
+            "required": true,
+            "schema": {
+              "title": "Routing Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRoutingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingDelivery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Choose the recipients and send",
+        "tags": [
+          "ai-router"
+        ]
+      }
+    },
+    "/v1/ai/routings/{routing_id}/send": {
+      "post": {
+        "operationId": "send_routing_v1_ai_routings__routing_id__send_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "routing_id",
+            "required": true,
+            "schema": {
+              "title": "Routing Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingDelivery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Send a routing the resolver was already sure about",
+        "tags": [
+          "ai-router"
+        ]
+      }
+    },
+    "/v1/ai/routings/{routing_id}/undo": {
+      "post": {
+        "description": "Delete what was just sent, inside the undo window.\n\nOnly applies to messages the feature sent on its own. Something the user\nconfirmed by tapping is theirs, and is deleted the ordinary way.",
+        "operationId": "undo_routing_v1_ai_routings__routing_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "routing_id",
+            "required": true,
+            "schema": {
+              "title": "Routing Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Take back a message that sent on its own",
+        "tags": [
+          "ai-router"
         ]
       }
     },

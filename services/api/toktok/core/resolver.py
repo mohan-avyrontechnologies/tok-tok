@@ -1,0 +1,452 @@
+"""Turning a spoken name into a person.
+
+This is the hardest thing Tok-Tok does, and the thing most likely to lose a
+user's trust, so it lives here as pure functions: no database, no network, no
+framework. Everything it needs arrives as arguments, which means its accuracy
+can be measured on a fixed set of cases rather than guessed at.
+
+The problem is not string matching. Someone speaking Telugu says a name that
+was typed in Latin; someone speaking Hinglish says "Abhi" for "Abhilash";
+two people in the same address book are called Priya. Five signals, each
+catching a different failure:
+
+  exact      the name as typed, after normalising
+  phonetic   what it sounds like, compared across scripts
+  fuzzy      trigram overlap, for slips and partial names
+  embedding  semantic nearness, once real embeddings exist (P6)
+  prior      who this person actually talks to
+
+The scores combine, but the **decision** is not just "is the best score high".
+It is also "is the best score clearly ahead of the second". Two candidates at
+0.9 apiece is the most dangerous case in the whole product: maximum confidence
+and maximum ambiguity at the same time. Separation is checked explicitly.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Literal
+
+import jellyfish
+from unidecode import unidecode
+
+TargetType = Literal["user", "group"]
+Decision = Literal["confident", "ambiguous", "unresolved"]
+
+# ---------------------------------------------------------------------------
+# Evidence ceilings and thresholds
+# ---------------------------------------------------------------------------
+# Each signal is independent evidence that two names denote the same person,
+# so the strongest one carries rather than being averaged with the weak ones.
+# A weighted sum dilutes: someone saying "Mira" for "Meera" is a *perfect*
+# phonetic match, and averaging it with a poor spelling overlap buries it.
+#
+# Each ceiling is how much that kind of evidence is worth when it is total.
+CEILING: dict[str, float] = {
+    # The name as typed. The only signal that cannot be wrong.
+    "exact": 1.00,
+    # Same word once romanised — different characters, same name.
+    # Discounted because transliteration is lossy.
+    "cross_script": 0.95,
+    # Every part of the shorter name sounds like a part of the longer one,
+    # and the spellings are close. "Abhilash Reddy" for "Abhilash".
+    "phonetic_corroborated": 0.90,
+    # Sounds the same but looks quite different. Probably right, worth asking.
+    "phonetic_alone": 0.74,
+    # Spelling overlap only.
+    "fuzzy": 0.85,
+    "embedding": 0.80,
+}
+
+# Above this spelling overlap, a phonetic match counts as corroborated.
+CORROBORATION_FUZZY = 0.30
+
+# The prior multiplies rather than adds. Talking to someone often must never
+# turn a bad name match into a good one — it may only separate two matches
+# that are already equally good.
+PRIOR_INFLUENCE = 0.15
+
+# Below this, we have not recognised the name at all and must ask.
+MIN_CONFIDENCE = 0.55
+
+# At or above this, and clearly ahead, a message may send on its own with an
+# undo window. Deliberately high: the cost of asking is a tap, and the cost of
+# being wrong is a private message delivered to the wrong person.
+AUTO_SEND_CONFIDENCE = 0.82
+
+# How far ahead the winner must be. Without this, two people called Priya both
+# score 0.95 and the higher one wins by a rounding error.
+MIN_SEPARATION = 0.12
+
+# Honorifics and vocative particles that attach to names in the languages this
+# product is for. "Abhilash garu" and "Uday ji" are the same people.
+HONORIFICS = frozenset(
+    {
+        "garu",
+        "ji",
+        "sir",
+        "madam",
+        "ma'am",
+        "anna",
+        "akka",
+        "bhai",
+        "bhaiya",
+        "didi",
+        "sahab",
+        "saheb",
+        "mr",
+        "mrs",
+        "ms",
+        "dr",
+        "shri",
+        "smt",
+    }
+)
+
+_WHITESPACE = re.compile(r"\s+")
+_PUNCTUATION = re.compile(r"[^\w\s]", flags=re.UNICODE)
+
+
+# ---------------------------------------------------------------------------
+# Text shaping
+# ---------------------------------------------------------------------------
+def normalise(text: str) -> str:
+    """Casefold, strip punctuation and honorifics, collapse whitespace.
+
+    NFKC first so that visually identical characters compare equal — Indic
+    scripts have several ways to encode the same syllable.
+    """
+    folded = unicodedata.normalize("NFKC", text).casefold().strip()
+    folded = _PUNCTUATION.sub(" ", folded)
+    words = [w for w in _WHITESPACE.split(folded) if w and w not in HONORIFICS]
+    return " ".join(words)
+
+
+def latinise(text: str) -> str:
+    """A Latin approximation, so scripts can be compared at all.
+
+    ``unidecode`` turns ఉదయ్ into "udy" and अभिलाष into "abhilaass". Neither is
+    a correct romanisation, but both are *consistent*, which is all a
+    comparison needs.
+    """
+    return normalise(unidecode(normalise(text)))
+
+
+def phonetic_key(text: str) -> str:
+    """Metaphone over the whole Latin form, as one string.
+
+    Scoring uses :func:`token_containment` instead, which compares word by
+    word. This stays because it is the clearest way to see *why* two names
+    match when investigating a misroute.
+
+    Applied after transliteration on purpose: metaphone knows nothing about
+    Telugu, but it knows plenty about the Latin approximation of Telugu.
+    """
+    latin = latinise(text)
+    if not latin:
+        return ""
+    return "".join(jellyfish.metaphone(part) for part in latin.split())
+
+
+def trigrams(text: str) -> set[str]:
+    """Padded character trigrams, matching what pg_trgm does in the database."""
+    padded = f"  {text} "
+    return {padded[i : i + 3] for i in range(len(padded) - 2)}
+
+
+def trigram_similarity(left: str, right: str) -> float:
+    """Jaccard over trigram sets — the same measure pg_trgm reports."""
+    if not left or not right:
+        return 0.0
+    a, b = trigrams(left), trigrams(right)
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
+
+
+def phonetic_tokens(text: str) -> tuple[str, ...]:
+    """One metaphone code per word of the Latin form."""
+    latin = latinise(text)
+    return tuple(jellyfish.metaphone(part) for part in latin.split() if part)
+
+
+def token_containment(spoken: str, surface: str) -> float:
+    """How completely the shorter name is contained in the longer, by sound.
+
+    People refer to each other by a *part* of a name — a first name, a
+    surname, a name without the family name their contact card carries. So
+    "Sharma" should match "Priya Sharma", and "Abhilash Reddy" should match
+    "Abhilash", at full strength in both directions.
+
+    Comparing whole strings cannot do this: the extra word drags the score
+    down exactly when the match is obvious to a person.
+    """
+    left, right = phonetic_tokens(spoken), phonetic_tokens(surface)
+    if not left or not right:
+        return 0.0
+
+    shorter, longer = (left, right) if len(left) <= len(right) else (right, left)
+    available = list(longer)
+
+    matched = 0
+    for token in shorter:
+        # Each token of the longer name may only be claimed once, or a
+        # repeated word would match twice.
+        for index, other in enumerate(available):
+            if token and token == other:
+                matched += 1
+                del available[index]
+                break
+
+    return matched / len(shorter)
+
+
+def cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    if not left or not right or len(left) != len(right):
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    norm_left = sum(a * a for a in left) ** 0.5
+    norm_right = sum(b * b for b in right) ** 0.5
+    if norm_left == 0 or norm_right == 0:
+        return 0.0
+    # Clamp: cosine is in [-1, 1] and a negative similarity is just "unrelated".
+    similarity: float = dot / (norm_left * norm_right)
+    return max(0.0, min(1.0, similarity))
+
+
+# ---------------------------------------------------------------------------
+# Candidates
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """Someone or something a message could be routed to."""
+
+    target_id: str
+    target_type: TargetType
+    display_name: str
+    # Every spelling this target answers to, including the display name.
+    name_variants: tuple[str, ...] = ()
+    # How much this speaker talks to them, already normalised to 0..1 by the
+    # caller — the resolver does not know the population it is ranking within.
+    prior: float = 0.0
+    embedding: tuple[float, ...] | None = None
+
+    def surfaces(self) -> tuple[str, ...]:
+        """Everything worth comparing a spoken name against."""
+        seen: list[str] = []
+        for value in (self.display_name, *self.name_variants):
+            cleaned = (value or "").strip()
+            if cleaned and cleaned not in seen:
+                seen.append(cleaned)
+        return tuple(seen)
+
+
+@dataclass(frozen=True, slots=True)
+class ScoredCandidate:
+    candidate: Candidate
+    confidence: float
+    # Kept per candidate so a misroute can be explained afterwards rather than
+    # guessed at. This is what goes into the audit record.
+    signals: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    spoken: str
+    ranked: tuple[ScoredCandidate, ...]
+    decision: Decision
+    reason: str
+
+    @property
+    def best(self) -> ScoredCandidate | None:
+        return self.ranked[0] if self.ranked else None
+
+    @property
+    def requires_confirmation(self) -> bool:
+        return self.decision != "confident"
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+def score_candidate(
+    spoken: str, candidate: Candidate, spoken_embedding: tuple[float, ...] | None = None
+) -> ScoredCandidate:
+    """Score one candidate against a spoken name.
+
+    Every surface the candidate answers to is scored independently and the
+    best one wins: someone whose display name is "Priya Sharma" but who also
+    answers to "Priya" must match "Priya" at full strength, not at the average
+    of their two names.
+    """
+    spoken_norm = normalise(spoken)
+    spoken_latin = latinise(spoken)
+
+    best_signals: dict[str, float] = {
+        "exact": 0.0,
+        "phonetic": 0.0,
+        "fuzzy": 0.0,
+        "embedding": 0.0,
+    }
+    best_base = 0.0
+
+    for surface in candidate.surfaces():
+        surface_norm = normalise(surface)
+        surface_latin = latinise(surface)
+
+        exact = 1.0 if spoken_norm and spoken_norm == surface_norm else 0.0
+        cross_script = 1.0 if not exact and spoken_latin and spoken_latin == surface_latin else 0.0
+        phonetic = token_containment(spoken, surface)
+        fuzzy = trigram_similarity(spoken_latin, surface_latin)
+
+        # Strongest available evidence, each capped by how much that kind of
+        # evidence is worth.
+        evidence = [
+            CEILING["exact"] * exact,
+            CEILING["cross_script"] * cross_script,
+            CEILING["fuzzy"] * fuzzy,
+        ]
+        if phonetic > 0:
+            ceiling = (
+                CEILING["phonetic_corroborated"]
+                if fuzzy >= CORROBORATION_FUZZY
+                else CEILING["phonetic_alone"]
+            )
+            evidence.append(ceiling * phonetic)
+
+        base = max(evidence)
+        if base > best_base:
+            best_base = base
+            best_signals = {
+                "exact": max(exact, cross_script * 0.95),
+                "phonetic": phonetic,
+                "fuzzy": fuzzy,
+                "embedding": 0.0,
+            }
+
+    if spoken_embedding and candidate.embedding:
+        similarity = cosine(spoken_embedding, candidate.embedding)
+        best_signals["embedding"] = similarity
+        best_base = max(best_base, CEILING["embedding"] * similarity)
+
+    prior = max(0.0, min(1.0, candidate.prior))
+    confidence = min(1.0, best_base * (1.0 + PRIOR_INFLUENCE * prior))
+
+    return ScoredCandidate(
+        candidate=candidate,
+        confidence=round(confidence, 4),
+        signals={
+            **{k: round(v, 4) for k, v in best_signals.items()},
+            "prior": round(prior, 4),
+        },
+    )
+
+
+def resolve(
+    spoken: str,
+    candidates: list[Candidate],
+    *,
+    spoken_embedding: tuple[float, ...] | None = None,
+    min_confidence: float = MIN_CONFIDENCE,
+    auto_send_confidence: float = AUTO_SEND_CONFIDENCE,
+    min_separation: float = MIN_SEPARATION,
+) -> Resolution:
+    """Rank candidates and decide whether we are sure enough to act.
+
+    Returns ``confident`` only when the winner is both strong *and* clearly
+    ahead. Everything else is a question for the user, which costs them a tap
+    — far less than a message delivered to the wrong person.
+    """
+    if not spoken.strip():
+        return Resolution(
+            spoken=spoken, ranked=(), decision="unresolved", reason="nothing was said"
+        )
+    if not candidates:
+        return Resolution(
+            spoken=spoken, ranked=(), decision="unresolved", reason="no one to match against"
+        )
+
+    scored = sorted(
+        (score_candidate(spoken, c, spoken_embedding) for c in candidates),
+        key=lambda s: s.confidence,
+        reverse=True,
+    )
+    ranked = tuple(scored[:5])
+    best = ranked[0]
+
+    if best.confidence < min_confidence:
+        return Resolution(
+            spoken=spoken,
+            ranked=ranked,
+            decision="unresolved",
+            reason=f"closest match scored {best.confidence:.2f}, below {min_confidence:.2f}",
+        )
+
+    runner_up = ranked[1].confidence if len(ranked) > 1 else 0.0
+    separation = best.confidence - runner_up
+    if separation < min_separation:
+        return Resolution(
+            spoken=spoken,
+            ranked=ranked,
+            decision="ambiguous",
+            # The dangerous case: high confidence in two different people at
+            # once. Naming both in the reason makes the UI's question obvious.
+            reason=(
+                f"{best.candidate.display_name} and {ranked[1].candidate.display_name} "
+                f"are too close to call ({separation:.2f} apart)"
+            ),
+        )
+
+    if best.confidence < auto_send_confidence:
+        return Resolution(
+            spoken=spoken,
+            ranked=ranked,
+            decision="ambiguous",
+            reason=(
+                f"scored {best.confidence:.2f}, below the "
+                f"{auto_send_confidence:.2f} needed to send unprompted"
+            ),
+        )
+
+    # A group is never sent to unprompted, however certain the name match is.
+    # The blast radius is the whole point: one wrong word reaches everyone.
+    if best.candidate.target_type == "group":
+        return Resolution(
+            spoken=spoken,
+            ranked=ranked,
+            decision="ambiguous",
+            reason="groups are always confirmed before sending",
+        )
+
+    return Resolution(
+        spoken=spoken,
+        ranked=ranked,
+        decision="confident",
+        reason=f"clear match at {best.confidence:.2f}",
+    )
+
+
+def resolve_all(
+    spoken_names: list[str],
+    candidates: list[Candidate],
+    *,
+    min_confidence: float = MIN_CONFIDENCE,
+) -> list[Resolution]:
+    """Resolve several names, never returning the same target twice.
+
+    "Send this to Abhilash and Abhi" must reach one person once. Once a target
+    is taken it is removed from the pool, so the second name resolves to
+    whoever is next best rather than the same person again.
+    """
+    remaining = list(candidates)
+    resolutions: list[Resolution] = []
+
+    for name in spoken_names:
+        resolution = resolve(name, remaining, min_confidence=min_confidence)
+        resolutions.append(resolution)
+        if resolution.decision == "confident" and resolution.best is not None:
+            taken = resolution.best.candidate.target_id
+            remaining = [c for c in remaining if c.target_id != taken]
+
+    return resolutions

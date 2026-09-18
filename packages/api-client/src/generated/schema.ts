@@ -39,6 +39,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ai/route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Work out who a spoken message is for */
+        post: operations["route_transcript_v1_ai_route_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai/routings/{routing_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard a routing without sending */
+        post: operations["cancel_routing_v1_ai_routings__routing_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai/routings/{routing_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Choose the recipients and send */
+        post: operations["confirm_routing_v1_ai_routings__routing_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai/routings/{routing_id}/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a routing the resolver was already sure about */
+        post: operations["send_routing_v1_ai_routings__routing_id__send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai/routings/{routing_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back a message that sent on its own
+         * @description Delete what was just sent, inside the undo window.
+         *
+         *     Only applies to messages the feature sent on its own. Something the user
+         *     confirmed by tapping is theirs, and is deleted the ordinary way.
+         */
+        post: operations["undo_routing_v1_ai_routings__routing_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/login": {
         parameters: {
             query?: never;
@@ -617,6 +708,13 @@ export interface components {
             /** Storage Key */
             storage_key: string;
         };
+        /** ConfirmRoutingRequest */
+        ConfirmRoutingRequest: {
+            /** Message Body */
+            message_body?: string | null;
+            /** Target Ids */
+            target_ids: string[];
+        };
         /** ContactListResponse */
         ContactListResponse: {
             /** Contacts */
@@ -966,6 +1064,91 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** RouteTranscriptRequest */
+        RouteTranscriptRequest: {
+            /** Language */
+            language?: string | null;
+            /** Source Attachment Id */
+            source_attachment_id?: string | null;
+            /** Transcript */
+            transcript: string;
+        };
+        /**
+         * RoutingCandidateOut
+         * @description One possible recipient, with the evidence behind it.
+         *
+         *     The per-signal breakdown is sent to the client so the interface can say
+         *     *why* it thinks this, and so a disputed delivery can be explained rather
+         *     than argued about.
+         */
+        RoutingCandidateOut: {
+            /** Confidence */
+            confidence: number;
+            /** Display Name */
+            display_name: string;
+            /** Signals */
+            signals: {
+                [key: string]: number;
+            };
+            /** Target Id */
+            target_id: string;
+            /**
+             * Target Type
+             * @enum {string}
+             */
+            target_type: "user" | "group";
+        };
+        /** RoutingDelivery */
+        RoutingDelivery: {
+            /** Auto Sent */
+            auto_sent: boolean;
+            /** Conversation Ids */
+            conversation_ids: string[];
+            /** Message Ids */
+            message_ids: string[];
+            /** Routing Id */
+            routing_id: string;
+            /** Undo Seconds */
+            undo_seconds: number;
+        };
+        /** RoutingOut */
+        RoutingOut: {
+            /** Id */
+            id: string;
+            /** Intent */
+            intent: string;
+            /** Language */
+            language: string;
+            /** Message Body */
+            message_body: string;
+            /** Requires Confirmation */
+            requires_confirmation: boolean;
+            /** Status */
+            status: string;
+            /** Targets */
+            targets: components["schemas"]["RoutingTargetOut"][];
+            /** Transcript */
+            transcript: string;
+            /** Undo Seconds */
+            undo_seconds: number;
+        };
+        /**
+         * RoutingTargetOut
+         * @description One name the speaker said, and who it might be.
+         */
+        RoutingTargetOut: {
+            /** Candidates */
+            candidates: components["schemas"]["RoutingCandidateOut"][];
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "confident" | "ambiguous" | "unresolved";
+            /** Reason */
+            reason: string;
+            /** Spoken */
+            spoken: string;
+        };
         /** SendMessageRequest */
         SendMessageRequest: {
             /** Attachments */
@@ -1114,6 +1297,163 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+        };
+    };
+    route_transcript_v1_ai_route_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteTranscriptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_routing_v1_ai_routings__routing_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                routing_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_routing_v1_ai_routings__routing_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                routing_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmRoutingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingDelivery"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_routing_v1_ai_routings__routing_id__send_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                routing_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingDelivery"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    undo_routing_v1_ai_routings__routing_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                routing_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

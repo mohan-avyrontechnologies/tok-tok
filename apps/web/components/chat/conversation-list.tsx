@@ -15,6 +15,7 @@ export function ConversationList({
   onSelect,
   onOpened,
   onNewGroup,
+  onVoiceRoute,
   loading,
 }: {
   conversations: ConversationSummary[];
@@ -23,6 +24,7 @@ export function ConversationList({
   onSelect: (id: string) => void;
   onOpened: (conversation: ConversationSummary) => void;
   onNewGroup: () => void;
+  onVoiceRoute: () => void;
   loading: boolean;
 }) {
   const { state } = useSocket();
@@ -70,6 +72,18 @@ export function ConversationList({
           <h1 className="text-lg font-bold tracking-tight text-ink">Chats</h1>
           <div className="flex items-center gap-3">
             <ConnectionBadge state={state} />
+            <button
+              type="button"
+              onClick={onVoiceRoute}
+              title="Send by voice"
+              aria-label="Send by voice"
+              className="flex size-7 items-center justify-center rounded-lg bg-accent text-white transition-transform hover:brightness-110 active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M6 11a6 6 0 0 0 12 0M12 17v4" strokeLinecap="round" />
+              </svg>
+            </button>
             <button
               type="button"
               onClick={onNewGroup}
