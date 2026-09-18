@@ -1,0 +1,92 @@
+[project]
+name = "tok-tok"
+version = "0.1.0"
+description = "Tok-Tok — AI voice-routed chat platform (workspace root)"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["services/*"]
+
+[tool.uv.sources]
+toktok-api = { workspace = true }
+toktok-worker = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "ruff>=0.14",
+    "mypy>=1.14",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "pytest-cov>=6.0",
+    "httpx>=0.28",
+    "asgi-lifespan>=2.1",
+]
+
+# --------------------------------------------------------------------------
+# Ruff — lint + format. Replaces eslint/prettier for the Python side.
+# --------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["infra/alembic/versions"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "N",         # pep8-naming
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "A",         # builtins shadowing
+    "C4",        # comprehensions
+    "DTZ",       # naive datetimes — we store UTC everywhere
+    "T20",       # no print()
+    "SIM",       # simplify
+    "RUF",
+]
+ignore = [
+    "B008",    # FastAPI's Depends() in defaults is the documented idiom
+    "RUF002",  # en dashes in English prose are deliberate, not homoglyphs
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["toktok", "toktok_worker"]
+
+# --------------------------------------------------------------------------
+# mypy — strict. The Pydantic models plus this recover the safety a
+# TypeScript server would have given for free.
+# --------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+mypy_path = "services/api:services/worker"
+exclude = ["infra/alembic/versions/"]
+
+[[tool.mypy.overrides]]
+module = ["socketio.*", "arq.*", "aioboto3.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# python-socketio ships no type information, so its event decorators are
+# untyped. The handlers themselves are annotated.
+module = ["toktok.realtime.server"]
+disallow_untyped_decorators = false
+
+# --------------------------------------------------------------------------
+# pytest
+# --------------------------------------------------------------------------
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["services/api/tests", "services/worker/tests"]
+pythonpath = ["services/api", "services/worker"]
+addopts = "-q --strict-markers"
+markers = [
+    "integration: requires docker-compose infra to be running",
+]

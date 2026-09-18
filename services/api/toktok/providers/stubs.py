@@ -1,0 +1,109 @@
+"""Deterministic stub adapters.
+
+Every provider defaults to one of these so the whole stack boots, the tests
+run, and P1–P4 proceed with no vendor keys at all. They are honest about
+being stubs: nothing here pretends to be a real transcription.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from toktok.providers.interfaces import (
+    PresignedUpload,
+    PushResult,
+    Speech,
+    StructuredResult,
+    Transcript,
+    Word,
+)
+
+
+class StubAsrProvider:
+    name = "stub"
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        *,
+        mime_type: str,
+        language_hint: str | None = None,
+        phrase_hints: list[str] | None = None,
+    ) -> Transcript:
+        # Length-derived so tests get a stable, non-random value.
+        duration_ms = max(1000, len(audio) // 16)
+        return Transcript(
+            text="[stub transcript — configure TOKTOK_ASR_DRIVER for real speech]",
+            language=language_hint or "en-IN",
+            confidence=0.0,
+            duration_ms=duration_ms,
+            words=[Word(text="stub", start_ms=0, end_ms=duration_ms)],
+        )
+
+
+class StubLlmProvider:
+    name = "stub"
+
+    async def extract(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        max_tokens: int = 1024,
+    ) -> StructuredResult:
+        return StructuredResult(data={}, model="stub", input_tokens=0, output_tokens=0)
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        from toktok.db.models import EMBEDDING_DIM
+
+        return [[0.0] * EMBEDDING_DIM for _ in texts]
+
+
+class StubTtsProvider:
+    name = "stub"
+
+    async def synthesize(self, text: str, *, language: str, voice: str | None = None) -> Speech:
+        return Speech(audio=b"", mime_type="audio/ogg", duration_ms=0)
+
+
+class StubPushProvider:
+    name = "stub"
+
+    async def send(
+        self,
+        *,
+        tokens: list[str],
+        title: str,
+        body: str,
+        data: dict[str, str] | None = None,
+    ) -> PushResult:
+        return PushResult(delivered=list(tokens), invalid_tokens=[])
+
+
+class StubStorageProvider:
+    """In-memory storage, for unit tests that must not touch MinIO."""
+
+    name = "stub"
+
+    def __init__(self) -> None:
+        self._objects: dict[str, bytes] = {}
+
+    async def presign_upload(
+        self, *, storage_key: str, mime_type: str, max_bytes: int
+    ) -> PresignedUpload:
+        return PresignedUpload(
+            url="memory://upload", fields={}, storage_key=storage_key, expires_in=900
+        )
+
+    async def presign_download(self, *, storage_key: str) -> str:
+        return f"memory://{storage_key}"
+
+    async def get_object(self, *, storage_key: str) -> bytes:
+        return self._objects[storage_key]
+
+    async def put_object(self, *, storage_key: str, data: bytes, mime_type: str) -> None:
+        self._objects[storage_key] = data
+
+    async def delete_object(self, *, storage_key: str) -> None:
+        self._objects.pop(storage_key, None)

@@ -1,0 +1,150 @@
+"""Provider contracts.
+
+Every external capability is a ``Protocol`` with one adapter per vendor, so
+switching an ASR engine per language is a registry lookup rather than a
+refactor. Nothing outside ``providers/`` imports a vendor SDK.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+
+# ---------------------------------------------------------------------------
+# Speech to text
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Word:
+    text: str
+    start_ms: int
+    end_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class Transcript:
+    text: str
+    language: str
+    confidence: float
+    duration_ms: int
+    words: list[Word] = field(default_factory=list)
+
+
+@runtime_checkable
+class AsrProvider(Protocol):
+    name: str
+
+    async def transcribe(
+        self,
+        audio: bytes,
+        *,
+        mime_type: str,
+        language_hint: str | None = None,
+        # Contact names passed to the recogniser as hints. This is the single
+        # biggest lever on proper-name accuracy in code-mixed speech.
+        phrase_hints: list[str] | None = None,
+    ) -> Transcript: ...
+
+
+# ---------------------------------------------------------------------------
+# Language understanding
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class StructuredResult:
+    data: dict[str, Any]
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+
+@runtime_checkable
+class LlmProvider(Protocol):
+    name: str
+
+    async def extract(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        max_tokens: int = 1024,
+    ) -> StructuredResult:
+        """Return output validated against ``schema``.
+
+        Implementations must use the vendor's tool/structured-output mode.
+        Parsing prose is not an acceptable fallback — a malformed result is
+        an error, not something to salvage.
+        """
+        ...
+
+    async def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+# ---------------------------------------------------------------------------
+# Speech synthesis
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Speech:
+    audio: bytes
+    mime_type: str
+    duration_ms: int
+
+
+@runtime_checkable
+class TtsProvider(Protocol):
+    name: str
+
+    async def synthesize(self, text: str, *, language: str, voice: str | None = None) -> Speech: ...
+
+
+# ---------------------------------------------------------------------------
+# Object storage
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class PresignedUpload:
+    url: str
+    fields: dict[str, str]
+    storage_key: str
+    expires_in: int
+
+
+@runtime_checkable
+class StorageProvider(Protocol):
+    name: str
+
+    async def presign_upload(
+        self, *, storage_key: str, mime_type: str, max_bytes: int
+    ) -> PresignedUpload: ...
+
+    async def presign_download(self, *, storage_key: str) -> str: ...
+
+    async def get_object(self, *, storage_key: str) -> bytes: ...
+
+    async def put_object(self, *, storage_key: str, data: bytes, mime_type: str) -> None: ...
+
+    async def delete_object(self, *, storage_key: str) -> None: ...
+
+
+# ---------------------------------------------------------------------------
+# Push notifications
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class PushResult:
+    delivered: list[str]
+    # Tokens the provider rejected as permanently invalid — these get pruned
+    # from the devices table rather than retried.
+    invalid_tokens: list[str]
+
+
+@runtime_checkable
+class PushProvider(Protocol):
+    name: str
+
+    async def send(
+        self,
+        *,
+        tokens: list[str],
+        title: str,
+        body: str,
+        data: dict[str, str] | None = None,
+    ) -> PushResult: ...

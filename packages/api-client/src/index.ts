@@ -1,0 +1,54 @@
+/**
+ * The typed HTTP client, shared by the web app and (later) the native apps.
+ *
+ * `schema.ts` is generated from the backend's OpenAPI document; this file is
+ * the small hand-written layer around it — base URL, auth header, and the
+ * error shape. Nothing here duplicates a request or response type.
+ */
+import createClient, { type Middleware } from 'openapi-fetch';
+
+import type { paths } from './generated/schema';
+
+export type { paths } from './generated/schema';
+
+/** The one error body every endpoint returns (see `toktok.api.errors`). */
+export interface ApiError {
+  code: string;
+  message: string;
+}
+
+export interface CreateApiOptions {
+  baseUrl: string;
+  /**
+   * Called before each request. Returning `null` sends the request
+   * unauthenticated, which is correct for sign-in and health.
+   */
+  getAccessToken?: () => string | null | Promise<string | null>;
+  /**
+   * Invoked on a 401 so the caller can refresh and retry. Kept as a callback
+   * rather than built in, because web stores the refresh token in a cookie
+   * and native stores it in the keychain.
+   */
+  onUnauthorized?: () => void | Promise<void>;
+}
+
+export function createApi({ baseUrl, getAccessToken, onUnauthorized }: CreateApiOptions) {
+  const client = createClient<paths>({ baseUrl });
+
+  const auth: Middleware = {
+    async onRequest({ request }) {
+      const token = await getAccessToken?.();
+      if (token) request.headers.set('Authorization', `Bearer ${token}`);
+      return request;
+    },
+    async onResponse({ response }) {
+      if (response.status === 401) await onUnauthorized?.();
+      return response;
+    },
+  };
+
+  client.use(auth);
+  return client;
+}
+
+export type ApiClient = ReturnType<typeof createApi>;

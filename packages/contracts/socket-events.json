@@ -1,0 +1,476 @@
+{
+  "clientEvents": {
+    "message:read": "MessageReadPayload",
+    "message:send": "MessageSendPayload",
+    "typing:ping": "TypingPingPayload"
+  },
+  "schema": {
+    "additionalProperties": false,
+    "definitions": {
+      "MessageNewPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reply_to_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "sender_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "text",
+              "voice",
+              "image",
+              "file",
+              "system"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "sender_id",
+          "seq",
+          "type",
+          "created_at"
+        ],
+        "title": "MessageNewPayload",
+        "type": "object"
+      },
+      "MessageReadPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "last_read_seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "last_read_seq"
+        ],
+        "title": "MessageReadPayload",
+        "type": "object"
+      },
+      "MessageSendPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reply_to_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "type": {
+            "default": "text",
+            "enum": [
+              "text",
+              "voice",
+              "image",
+              "file"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id"
+        ],
+        "title": "MessageSendPayload",
+        "type": "object"
+      },
+      "MessageUpdatedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "edited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "seq"
+        ],
+        "title": "MessageUpdatedPayload",
+        "type": "object"
+      },
+      "PresenceUpdatePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "status": {
+            "enum": [
+              "online",
+              "away",
+              "offline"
+            ],
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "status"
+        ],
+        "title": "PresenceUpdatePayload",
+        "type": "object"
+      },
+      "ReceiptUpdatePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "last_delivered_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "last_read_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "user_id"
+        ],
+        "title": "ReceiptUpdatePayload",
+        "type": "object"
+      },
+      "RoutingCandidate": {
+        "additionalProperties": false,
+        "description": "One resolved recipient, with the evidence behind it.\n\n``confidence`` below the auto-send threshold means the composer must ask\nrather than send. The per-signal breakdown is kept so a misroute can be\nexplained after the fact instead of guessed at.",
+        "properties": {
+          "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "signals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_type": {
+            "enum": [
+              "user",
+              "group"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_type",
+          "target_id",
+          "display_name",
+          "confidence"
+        ],
+        "title": "RoutingCandidate",
+        "type": "object"
+      },
+      "RoutingSuggestionPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/definitions/RoutingCandidate"
+            },
+            "type": "array"
+          },
+          "language": {
+            "type": "string"
+          },
+          "message_body": {
+            "type": "string"
+          },
+          "requires_confirmation": {
+            "type": "boolean"
+          },
+          "routing_id": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "routing_id",
+          "transcript",
+          "language",
+          "message_body",
+          "candidates",
+          "requires_confirmation"
+        ],
+        "title": "RoutingSuggestionPayload",
+        "type": "object"
+      },
+      "TypingPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "user_id"
+        ],
+        "title": "TypingPayload",
+        "type": "object"
+      },
+      "TypingPingPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id"
+        ],
+        "title": "TypingPingPayload",
+        "type": "object"
+      },
+      "VoiceTranscribedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "type": "number"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "conversation_id",
+          "transcript",
+          "language",
+          "confidence"
+        ],
+        "title": "VoiceTranscribedPayload",
+        "type": "object"
+      }
+    },
+    "properties": {
+      "MessageNewPayload": {
+        "$ref": "#/definitions/MessageNewPayload"
+      },
+      "MessageReadPayload": {
+        "$ref": "#/definitions/MessageReadPayload"
+      },
+      "MessageSendPayload": {
+        "$ref": "#/definitions/MessageSendPayload"
+      },
+      "MessageUpdatedPayload": {
+        "$ref": "#/definitions/MessageUpdatedPayload"
+      },
+      "PresenceUpdatePayload": {
+        "$ref": "#/definitions/PresenceUpdatePayload"
+      },
+      "ReceiptUpdatePayload": {
+        "$ref": "#/definitions/ReceiptUpdatePayload"
+      },
+      "RoutingCandidate": {
+        "$ref": "#/definitions/RoutingCandidate"
+      },
+      "RoutingSuggestionPayload": {
+        "$ref": "#/definitions/RoutingSuggestionPayload"
+      },
+      "TypingPayload": {
+        "$ref": "#/definitions/TypingPayload"
+      },
+      "TypingPingPayload": {
+        "$ref": "#/definitions/TypingPingPayload"
+      },
+      "VoiceTranscribedPayload": {
+        "$ref": "#/definitions/VoiceTranscribedPayload"
+      }
+    },
+    "required": [
+      "MessageNewPayload",
+      "MessageReadPayload",
+      "MessageSendPayload",
+      "MessageUpdatedPayload",
+      "PresenceUpdatePayload",
+      "ReceiptUpdatePayload",
+      "RoutingCandidate",
+      "RoutingSuggestionPayload",
+      "TypingPayload",
+      "TypingPingPayload",
+      "VoiceTranscribedPayload"
+    ],
+    "title": "SocketPayloadRegistry",
+    "type": "object"
+  },
+  "serverEvents": {
+    "message:new": "MessageNewPayload",
+    "message:updated": "MessageUpdatedPayload",
+    "presence:update": "PresenceUpdatePayload",
+    "receipt:update": "ReceiptUpdatePayload",
+    "routing:suggestion": "RoutingSuggestionPayload",
+    "typing:start": "TypingPayload",
+    "typing:stop": "TypingPayload",
+    "voice:transcribed": "VoiceTranscribedPayload"
+  }
+}

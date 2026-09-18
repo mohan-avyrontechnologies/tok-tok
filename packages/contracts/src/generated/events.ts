@@ -1,0 +1,137 @@
+/**
+ * GENERATED FILE — DO NOT EDIT.
+ *
+ * Produced by `npm run generate` from the Pydantic models in
+ * services/api. Change the Python models, then regenerate.
+ */
+
+export interface SocketPayloadRegistry {
+  MessageNewPayload: MessageNewPayload;
+  MessageReadPayload: MessageReadPayload;
+  MessageSendPayload: MessageSendPayload;
+  MessageUpdatedPayload: MessageUpdatedPayload;
+  PresenceUpdatePayload: PresenceUpdatePayload;
+  ReceiptUpdatePayload: ReceiptUpdatePayload;
+  RoutingCandidate: RoutingCandidate;
+  RoutingSuggestionPayload: RoutingSuggestionPayload;
+  TypingPayload: TypingPayload;
+  TypingPingPayload: TypingPingPayload;
+  VoiceTranscribedPayload: VoiceTranscribedPayload;
+}
+export interface MessageNewPayload {
+  body?: string | null;
+  conversation_id: string;
+  created_at: string;
+  id: string;
+  reply_to_id?: string | null;
+  sender_id: string | null;
+  seq: number;
+  type: 'text' | 'voice' | 'image' | 'file' | 'system';
+}
+export interface MessageReadPayload {
+  conversation_id: string;
+  last_read_seq: number;
+}
+export interface MessageSendPayload {
+  attachment_ids?: string[];
+  body?: string | null;
+  conversation_id: string;
+  id: string;
+  reply_to_id?: string | null;
+  type?: 'text' | 'voice' | 'image' | 'file';
+}
+export interface MessageUpdatedPayload {
+  body?: string | null;
+  conversation_id: string;
+  deleted_at?: string | null;
+  edited_at?: string | null;
+  id: string;
+  seq: number;
+}
+export interface PresenceUpdatePayload {
+  last_seen_at?: string | null;
+  status: 'online' | 'away' | 'offline';
+  user_id: string;
+}
+export interface ReceiptUpdatePayload {
+  conversation_id: string;
+  last_delivered_seq?: number | null;
+  last_read_seq?: number | null;
+  user_id: string;
+}
+/**
+ * One resolved recipient, with the evidence behind it.
+ *
+ * ``confidence`` below the auto-send threshold means the composer must ask
+ * rather than send. The per-signal breakdown is kept so a misroute can be
+ * explained after the fact instead of guessed at.
+ */
+export interface RoutingCandidate {
+  confidence: number;
+  display_name: string;
+  signals?: {
+    [k: string]: number;
+  };
+  target_id: string;
+  target_type: 'user' | 'group';
+}
+export interface RoutingSuggestionPayload {
+  candidates: RoutingCandidate[];
+  language: string;
+  message_body: string;
+  requires_confirmation: boolean;
+  routing_id: string;
+  transcript: string;
+}
+export interface TypingPayload {
+  conversation_id: string;
+  user_id: string;
+}
+export interface TypingPingPayload {
+  conversation_id: string;
+}
+export interface VoiceTranscribedPayload {
+  confidence: number;
+  conversation_id: string;
+  language: string;
+  message_id: string;
+  transcript: string;
+}
+
+/** Events the server emits, mapped to their payload type. */
+export interface ServerEvents {
+  'message:new': MessageNewPayload;
+  'message:updated': MessageUpdatedPayload;
+  'presence:update': PresenceUpdatePayload;
+  'receipt:update': ReceiptUpdatePayload;
+  'routing:suggestion': RoutingSuggestionPayload;
+  'typing:start': TypingPayload;
+  'typing:stop': TypingPayload;
+  'voice:transcribed': VoiceTranscribedPayload;
+}
+
+/** Events the server accepts, mapped to their payload type. */
+export interface ClientEvents {
+  'message:read': MessageReadPayload;
+  'message:send': MessageSendPayload;
+  'typing:ping': TypingPingPayload;
+}
+
+export const SERVER_EVENTS = [
+  "message:new",
+  "message:updated",
+  "presence:update",
+  "receipt:update",
+  "routing:suggestion",
+  "typing:start",
+  "typing:stop",
+  "voice:transcribed"
+] as const;
+export const CLIENT_EVENTS = [
+  "message:read",
+  "message:send",
+  "typing:ping"
+] as const;
+
+export type ServerEventName = keyof ServerEvents;
+export type ClientEventName = keyof ClientEvents;

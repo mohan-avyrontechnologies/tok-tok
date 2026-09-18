@@ -1,0 +1,39 @@
+[project]
+name = "toktok-api"
+version = "0.1.0"
+description = "Tok-Tok API — FastAPI REST /v1 + Socket.IO realtime on one ASGI app"
+requires-python = ">=3.11"
+dependencies = [
+    # --- web ---
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "python-multipart>=0.0.12",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "email-validator>=2.2",
+    # --- realtime ---
+    "python-socketio>=5.11",
+    "redis>=5.2",
+    # --- persistence ---
+    "sqlalchemy[asyncio]>=2.0.35",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "pgvector>=0.3.6",
+    # --- jobs ---
+    "arq>=0.26",
+    # --- auth ---
+    "pyjwt>=2.9",
+    "argon2-cffi>=23.1",
+    # --- misc ---
+    "python-ulid>=3.0",
+    "structlog>=24.4",
+    "httpx>=0.27",
+    "aioboto3>=13.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["toktok"]

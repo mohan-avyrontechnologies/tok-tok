@@ -1,0 +1,113 @@
+"""Password hashing and JWT minting.
+
+Pure functions taking explicit arguments — no settings import, no request
+context — so they are unit-testable in isolation and reusable anywhere.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import secrets
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
+
+from toktok.core.errors import AuthenticationError
+
+TokenType = Literal["access", "refresh"]
+
+# Argon2id with library defaults, which track the OWASP guidance.
+_hasher = PasswordHasher()
+
+
+def hash_password(password: str) -> str:
+    return _hasher.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        _hasher.verify(password_hash, password)
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+    return True
+
+
+def needs_rehash(password_hash: str) -> bool:
+    """True when the stored hash used weaker parameters than we now use."""
+    return _hasher.check_needs_rehash(password_hash)
+
+
+def new_refresh_token_value() -> str:
+    """Opaque high-entropy value. Stored hashed, handed out once."""
+    return secrets.token_urlsafe(48)
+
+
+@dataclass(frozen=True, slots=True)
+class TokenClaims:
+    subject: str
+    token_type: TokenType
+    jti: str
+    issued_at: dt.datetime
+    expires_at: dt.datetime
+
+
+def create_token(
+    *,
+    subject: str,
+    token_type: TokenType,
+    secret: str,
+    algorithm: str,
+    ttl_seconds: int,
+    jti: str,
+    extra_claims: dict[str, Any] | None = None,
+    now: dt.datetime | None = None,
+) -> str:
+    issued_at = now or dt.datetime.now(dt.UTC)
+    expires_at = issued_at + dt.timedelta(seconds=ttl_seconds)
+    payload: dict[str, Any] = {
+        "sub": subject,
+        "typ": token_type,
+        "jti": jti,
+        "iat": int(issued_at.timestamp()),
+        "exp": int(expires_at.timestamp()),
+        **(extra_claims or {}),
+    }
+    return jwt.encode(payload, secret, algorithm=algorithm)
+
+
+def decode_token(
+    token: str,
+    *,
+    secret: str,
+    algorithm: str,
+    expected_type: TokenType | None = None,
+) -> TokenClaims:
+    """Decode and validate a token.
+
+    Raises ``AuthenticationError`` for anything wrong — expiry, signature,
+    or a refresh token presented where an access token was required. That
+    last check is what stops a stolen refresh token being used as a bearer.
+    """
+    try:
+        payload = jwt.decode(token, secret, algorithms=[algorithm])
+    except jwt.ExpiredSignatureError as exc:
+        raise AuthenticationError("That session has expired.") from exc
+    except jwt.InvalidTokenError as exc:
+        raise AuthenticationError("That token is not valid.") from exc
+
+    token_type = payload.get("typ")
+    if token_type not in ("access", "refresh"):
+        raise AuthenticationError("That token is not valid.")
+    if expected_type is not None and token_type != expected_type:
+        raise AuthenticationError("That token is not valid for this request.")
+
+    return TokenClaims(
+        subject=str(payload["sub"]),
+        token_type=token_type,
+        jti=str(payload.get("jti", "")),
+        issued_at=dt.datetime.fromtimestamp(payload["iat"], tz=dt.UTC),
+        expires_at=dt.datetime.fromtimestamp(payload["exp"], tz=dt.UTC),
+    )

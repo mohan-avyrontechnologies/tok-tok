@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+@import '@toktok/tokens/tokens.css';
+
+/*
+ * Bridge the design tokens into Tailwind v4's theme so `bg-surface`,
+ * `text-ink-soft` and friends resolve to the same values React Native will
+ * read from the tokens package. One palette, two consumers.
+ */
+@theme inline {
+  --color-ground: var(--tt-color-ground);
+  --color-surface: var(--tt-color-surface);
+  --color-surface-raised: var(--tt-color-surface-raised);
+  --color-ink: var(--tt-color-ink);
+  --color-ink-mid: var(--tt-color-ink-mid);
+  --color-ink-soft: var(--tt-color-ink-soft);
+  --color-rule: var(--tt-color-rule);
+  --color-rule-soft: var(--tt-color-rule-soft);
+  --color-accent: var(--tt-color-accent);
+  --color-accent-ink: var(--tt-color-accent-ink);
+  --color-accent-wash: var(--tt-color-accent-wash);
+  --color-bubble-self: var(--tt-color-bubble-self);
+  --color-bubble-other: var(--tt-color-bubble-other);
+  --color-danger: var(--tt-color-danger);
+  --color-danger-wash: var(--tt-color-danger-wash);
+  --color-success: var(--tt-color-success);
+  --color-presence: var(--tt-color-presence);
+
+  --radius-bubble: var(--tt-radius-bubble);
+
+  --font-sans: ui-sans-serif, 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', monospace;
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--tt-color-ground);
+  color: var(--tt-color-ink-mid);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

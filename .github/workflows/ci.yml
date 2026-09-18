@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TOKTOK_DATABASE_URL: postgresql+asyncpg://toktok:toktok@localhost:5432/toktok
+  TOKTOK_REDIS_URL: redis://localhost:6379/0
+  TOKTOK_S3_ENDPOINT_URL: http://localhost:9000
+  TOKTOK_STORAGE_DRIVER: stub
+  TOKTOK_TEST_INFRA: "1"
+
+jobs:
+  backend:
+    name: Backend — lint, types, tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: toktok
+          POSTGRES_PASSWORD: toktok
+          POSTGRES_DB: toktok
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U toktok -d toktok"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - run: uv python install 3.12
+      - run: uv sync --all-packages --frozen
+
+      # The service container runs no init script, so create the extensions
+      # the schema depends on before migrating.
+      - name: Create Postgres extensions
+        run: |
+          PGPASSWORD=toktok psql -h localhost -U toktok -d toktok \
+            -c "CREATE EXTENSION IF NOT EXISTS vector;" \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;" \
+            -c "CREATE EXTENSION IF NOT EXISTS unaccent;"
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Types
+        run: uv run mypy services
+
+      - name: Migrate
+        run: uv run alembic upgrade head
+
+      # Proves the committed migration and the models have not diverged —
+      # the failure mode that otherwise surfaces on a production deploy.
+      - name: Migration matches models
+        run: uv run alembic check
+
+      - name: Tests
+        run: uv run pytest
+
+  frontend:
+    name: Frontend — contract, types, build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - run: uv python install 3.12
+      - run: uv sync --all-packages --frozen
+      - run: npm ci
+
+      - name: Build design tokens
+        run: npm run build --workspace @toktok/tokens
+
+      # The polyglot seam: Pydantic models are the source of truth, and the
+      # committed TypeScript must match what they generate. A field renamed on
+      # the server without regenerating fails here rather than in production.
+      - name: Generated client is up to date
+        run: npm run generate:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build web
+        run: npm run build --workspace @toktok/web

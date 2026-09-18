@@ -1,0 +1,134 @@
+"""Application settings.
+
+Everything is read from the environment with a ``TOKTOK_`` prefix so the API,
+the worker and any future service share one source of configuration truth.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated, Literal
+
+from pydantic import BeforeValidator, Field, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _split_csv(value: object) -> object:
+    """Accept ``a,b,c`` as well as a JSON array for list-typed settings.
+
+    pydantic-settings JSON-decodes complex types inside the source, before any
+    validator runs, which makes ordinary ``.env`` files awkward. ``NoDecode``
+    suppresses that so the raw string reaches this validator and both
+    spellings work.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            import json
+
+            return json.loads(text)
+        return [item.strip() for item in text.split(",") if item.strip()]
+    return value
+
+
+CsvList = Annotated[list[str], NoDecode, BeforeValidator(_split_csv)]
+
+# Kept as a module constant so the startup guard can compare against it by
+# identity rather than repeating the literal.
+DEV_JWT_SECRET = "dev-only-insecure-secret-replace-before-any-shared-environment"
+MIN_JWT_SECRET_BYTES = 32
+
+Environment = Literal["local", "test", "staging", "production"]
+ProviderDriver = Literal["stub", "anthropic", "google", "sarvam", "firebase", "s3"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="TOKTOK_",
+        env_file=(".env", "../../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # --- app ---
+    env: Environment = "local"
+    debug: bool = False
+    api_port: int = 8000
+    cors_origins: CsvList = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    # --- postgres ---
+    database_url: str = "postgresql+asyncpg://toktok:toktok@localhost:5432/toktok"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_echo: bool = False
+
+    # --- redis: presence, socket.io manager, arq queue ---
+    redis_url: str = "redis://localhost:6379/0"
+
+    # --- object storage ---
+    s3_endpoint_url: str | None = "http://localhost:9000"
+    s3_region: str = "us-east-1"
+    s3_bucket: str = "toktok-media"
+    s3_access_key: str = "toktok"
+    s3_secret_key: str = "toktok-secret"
+    s3_public_url: str | None = "http://localhost:9000"
+    s3_presign_ttl_seconds: int = 900
+
+    # --- auth ---
+    jwt_secret: str = DEV_JWT_SECRET
+    jwt_algorithm: str = "HS256"
+    access_token_ttl_seconds: int = 900
+    refresh_token_ttl_seconds: int = 2_592_000
+
+    # --- AI providers: every one defaults to a stub so the stack runs keyless ---
+    asr_driver: ProviderDriver = "stub"
+    llm_driver: ProviderDriver = "stub"
+    tts_driver: ProviderDriver = "stub"
+    push_driver: ProviderDriver = "stub"
+    storage_driver: ProviderDriver = "s3"
+
+    # --- languages (the registry P6 expands) ---
+    default_language: str = "en-IN"
+    supported_languages: CsvList = Field(default_factory=lambda: ["en-IN", "hi-IN", "te-IN"])
+
+    # --- observability ---
+    log_level: str = "INFO"
+    log_json: bool = False
+
+    @model_validator(mode="after")
+    def _guard_shared_environments(self) -> Settings:
+        """Refuse to start a shared environment with development defaults.
+
+        A placeholder JWT secret reaching staging would let anyone mint a
+        valid token for any account. Catching it at import time is the only
+        point where it is still cheap.
+        """
+        if self.env in ("staging", "production"):
+            if self.jwt_secret == DEV_JWT_SECRET:
+                raise ValueError(
+                    "TOKTOK_JWT_SECRET is still the development placeholder. "
+                    "Generate one with: "
+                    'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+                )
+            if len(self.jwt_secret) < MIN_JWT_SECRET_BYTES:
+                raise ValueError(
+                    f"TOKTOK_JWT_SECRET must be at least {MIN_JWT_SECRET_BYTES} "
+                    f"characters for {self.jwt_algorithm}."
+                )
+            if self.debug:
+                raise ValueError("TOKTOK_DEBUG must be false outside local development.")
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.env in ("staging", "production")
+
+    @property
+    def sync_database_url(self) -> str:
+        """Alembic runs sync; strip the asyncpg driver for it."""
+        return self.database_url.replace("+asyncpg", "")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

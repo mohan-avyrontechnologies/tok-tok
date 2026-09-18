@@ -1,0 +1,391 @@
+"""The schema.
+
+One module rather than one file per table: the whole data model fits on a
+couple of screens and reads better as a single narrative, and Alembic gets a
+single import target. Split it when it stops fitting.
+
+Presence and typing state deliberately do not appear here — they live in
+Redis with a TTL, because writing them to Postgres at chat frequency would
+be the first thing to fall over.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from toktok.core.ids import ID_LENGTH
+from toktok.db.base import Base, TimestampMixin, id_column
+
+# Matches the default embedding width we generate in P7. Changing this is a
+# migration plus a re-embed, so it is a constant rather than a setting.
+EMBEDDING_DIM = 1536
+
+
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+class User(Base, TimestampMixin):
+    __tablename__ = "users"
+
+    id: Mapped[str] = id_column()
+    email: Mapped[str | None] = mapped_column(String(320), unique=True, index=True)
+    phone: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    preferred_language: Mapped[str] = mapped_column(String(16), default="en-IN")
+    platform_role: Mapped[str] = mapped_column(String(16), default="user", index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    profile: Mapped[Profile | None] = relationship(back_populates="user", uselist=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "email IS NOT NULL OR phone IS NOT NULL",
+            name="identity_present",
+        ),
+    )
+
+
+class Profile(Base, TimestampMixin):
+    __tablename__ = "profiles"
+
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # Alternate spellings and transliterations of the display name. This is the
+    # column the voice recipient resolver leans on hardest: "Abhilash" spoken in
+    # Telugu will never match a Latin-stored name on equality.
+    name_variants: Mapped[list[str]] = mapped_column(
+        ARRAY(String(120)), default=list, nullable=False
+    )
+    avatar_url: Mapped[str | None] = mapped_column(String(1024))
+    status_text: Mapped[str | None] = mapped_column(String(255))
+
+    user: Mapped[User] = relationship(back_populates="profile")
+
+    __table_args__ = (
+        # Trigram index over the spoken-name surface, for fuzzy resolution.
+        Index(
+            "ix_profiles_display_name_trgm",
+            "display_name",
+            postgresql_using="gin",
+            postgresql_ops={"display_name": "gin_trgm_ops"},
+        ),
+    )
+
+
+class RefreshToken(Base, TimestampMixin):
+    """Rotating refresh tokens.
+
+    Stored hashed, one row per issued token, revoked on use. ``replaced_by``
+    makes reuse detectable: if a token that was already rotated comes back,
+    the whole chain is compromised and gets revoked.
+    """
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    replaced_by_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+    ip_address: Mapped[str | None] = mapped_column(String(64))
+
+
+class Contact(Base, TimestampMixin):
+    """The address book voice routing resolves against."""
+
+    __tablename__ = "contacts"
+
+    id: Mapped[str] = id_column()
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    contact_user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    nickname: Mapped[str | None] = mapped_column(String(120))
+    # Recency/frequency prior for the resolver: who this user actually talks to.
+    interaction_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    last_interaction_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("owner_id", "contact_user_id", name="uq_contacts_owner_contact"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Conversations and messages
+# ---------------------------------------------------------------------------
+class Conversation(Base, TimestampMixin):
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = id_column()
+    type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    title: Mapped[str | None] = mapped_column(String(160))
+    avatar_url: Mapped[str | None] = mapped_column(String(1024))
+    created_by_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Monotonic counter handed out to messages. Lives here so assigning a
+    # sequence is one row lock rather than a scan of the messages table.
+    last_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    last_message_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+    members: Mapped[list[ConversationMember]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint("type IN ('direct', 'group')", name="valid_type"),
+        Index(
+            "ix_conversations_title_trgm",
+            "title",
+            postgresql_using="gin",
+            postgresql_ops={"title": "gin_trgm_ops"},
+        ),
+    )
+
+
+class ConversationMember(Base, TimestampMixin):
+    __tablename__ = "conversation_members"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
+    muted_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_read_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    joined_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    conversation: Mapped[Conversation] = relationship(back_populates="members")
+
+    __table_args__ = (
+        CheckConstraint("role IN ('owner', 'admin', 'member')", name="valid_role"),
+        Index("ix_conversation_members_user_archived", "user_id", "archived"),
+    )
+
+
+class Message(Base, TimestampMixin):
+    __tablename__ = "messages"
+
+    # Client-generated ULID. The client mints it, renders optimistically, and
+    # retries with the same value — which is what makes send idempotent.
+    id: Mapped[str] = mapped_column(String(ID_LENGTH), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    sender_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    type: Mapped[str] = mapped_column(String(16), nullable=False)
+    body: Mapped[str | None] = mapped_column(Text)
+    reply_to_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
+    # Set when this message was delivered by the AI router rather than typed.
+    routing_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), index=True)
+    edited_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("type IN ('text', 'voice', 'image', 'file', 'system')", name="valid_type"),
+        UniqueConstraint("conversation_id", "seq", name="uq_messages_conversation_seq"),
+        # The sync query: everything after a client's last known sequence.
+        Index("ix_messages_conversation_seq_desc", "conversation_id", "seq"),
+    )
+
+
+class Attachment(Base, TimestampMixin):
+    __tablename__ = "attachments"
+
+    id: Mapped[str] = id_column()
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255))
+    # Width/height for images, page count for documents, and so on.
+    meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+
+    __table_args__ = (CheckConstraint("kind IN ('image', 'audio', 'document')", name="valid_kind"),)
+
+
+class VoiceNote(Base, TimestampMixin):
+    __tablename__ = "voice_notes"
+
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Downsampled amplitude peaks, so the client draws the waveform without
+    # decoding the audio first.
+    waveform_peaks: Mapped[list[float]] = mapped_column(ARRAY(Float), default=list, nullable=False)
+    transcript: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(String(16))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    transcribed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Receipt(Base):
+    __tablename__ = "receipts"
+
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    delivered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# Documents (P7)
+# ---------------------------------------------------------------------------
+class Document(Base, TimestampMixin):
+    __tablename__ = "documents"
+
+    id: Mapped[str] = id_column()
+    attachment_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("attachments.id", ondelete="CASCADE"), unique=True
+    )
+    page_count: Mapped[int | None] = mapped_column(Integer)
+    extracted_text: Mapped[str | None] = mapped_column(Text)
+    ocr_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    language: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'ready', 'failed')", name="valid_status"
+        ),
+    )
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+
+    id: Mapped[str] = id_column()
+    document_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    page: Mapped[int | None] = mapped_column(Integer)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "ordinal", name="uq_document_chunks_doc_ordinal"),
+        # HNSW over cosine distance — the index P7's grounded answers query.
+        Index(
+            "ix_document_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# AI routing (P5) — the audit surface that makes accuracy measurable
+# ---------------------------------------------------------------------------
+class AiRouting(Base, TimestampMixin):
+    __tablename__ = "ai_routings"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    source_attachment_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
+    transcript: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(String(16))
+    intent: Mapped[str | None] = mapped_column(String(32))
+    message_body: Mapped[str | None] = mapped_column(Text)
+    # Every candidate the resolver scored, with its per-signal breakdown.
+    # Keeping the losers is what lets us debug a misroute after the fact.
+    candidates: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    chosen_ids: Mapped[list[str]] = mapped_column(
+        ARRAY(String(ID_LENGTH)), default=list, nullable=False
+    )
+    confidence: Mapped[float | None] = mapped_column(Float)
+    # False means we auto-sent on confidence; True means a human confirmed.
+    confirmed_by_user: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'awaiting_confirmation', 'sent', 'cancelled', 'failed')",
+            name="valid_status",
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Delivery and oversight
+# ---------------------------------------------------------------------------
+class Device(Base, TimestampMixin):
+    __tablename__ = "devices"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    push_token: Mapped[str] = mapped_column(String(512), unique=True)
+    last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("platform IN ('web', 'android', 'ios')", name="valid_platform"),
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[str] = id_column()
+    actor_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), index=True)
+    meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # No updated_at: the audit log is append-only by design.
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )

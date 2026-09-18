@@ -1,0 +1,165 @@
+"""The socket contract.
+
+Event names and payload shapes are declared here once. ``scripts/generate-client``
+exports these models as JSON Schema and generates TypeScript into
+``packages/contracts``, so web and (later) React Native share exactly this
+vocabulary. A renamed field breaks the client build rather than production.
+
+Socket payloads never appear in the OpenAPI document, which is why they need
+their own export path.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ServerEvent(StrEnum):
+    """Events the server emits."""
+
+    MESSAGE_NEW = "message:new"
+    MESSAGE_UPDATED = "message:updated"
+    RECEIPT_UPDATE = "receipt:update"
+    TYPING_START = "typing:start"
+    TYPING_STOP = "typing:stop"
+    PRESENCE_UPDATE = "presence:update"
+    VOICE_TRANSCRIBED = "voice:transcribed"
+    ROUTING_SUGGESTION = "routing:suggestion"
+
+
+class ClientEvent(StrEnum):
+    """Events the server accepts."""
+
+    MESSAGE_SEND = "message:send"
+    MESSAGE_READ = "message:read"
+    TYPING_PING = "typing:ping"
+
+
+# ---------------------------------------------------------------------------
+# Payloads
+# ---------------------------------------------------------------------------
+class SocketPayload(BaseModel):
+    """Base for every socket payload.
+
+    ``extra="forbid"`` is not just server-side strictness: it puts
+    ``additionalProperties: false`` into the exported JSON Schema, which is
+    what stops the generated TypeScript falling back to an index signature
+    and silently accepting fields that do not exist.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MessageNewPayload(SocketPayload):
+    id: str
+    conversation_id: str
+    sender_id: str | None
+    seq: int
+    type: Literal["text", "voice", "image", "file", "system"]
+    body: str | None = None
+    reply_to_id: str | None = None
+    created_at: dt.datetime
+
+
+class MessageUpdatedPayload(SocketPayload):
+    id: str
+    conversation_id: str
+    seq: int
+    body: str | None = None
+    edited_at: dt.datetime | None = None
+    deleted_at: dt.datetime | None = None
+
+
+class ReceiptUpdatePayload(SocketPayload):
+    conversation_id: str
+    user_id: str
+    # Receipts advance a watermark rather than naming each message, so a
+    # client catching up after a week is one event, not a thousand.
+    last_delivered_seq: int | None = None
+    last_read_seq: int | None = None
+
+
+class TypingPayload(SocketPayload):
+    conversation_id: str
+    user_id: str
+
+
+class PresenceUpdatePayload(SocketPayload):
+    user_id: str
+    status: Literal["online", "away", "offline"]
+    last_seen_at: dt.datetime | None = None
+
+
+class VoiceTranscribedPayload(SocketPayload):
+    message_id: str
+    conversation_id: str
+    transcript: str
+    language: str
+    confidence: float
+
+
+class RoutingCandidate(SocketPayload):
+    """One resolved recipient, with the evidence behind it.
+
+    ``confidence`` below the auto-send threshold means the composer must ask
+    rather than send. The per-signal breakdown is kept so a misroute can be
+    explained after the fact instead of guessed at.
+    """
+
+    target_type: Literal["user", "group"]
+    target_id: str
+    display_name: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    signals: dict[str, float] = Field(default_factory=dict)
+
+
+class RoutingSuggestionPayload(SocketPayload):
+    routing_id: str
+    transcript: str
+    language: str
+    message_body: str
+    candidates: list[RoutingCandidate]
+    requires_confirmation: bool
+
+
+class MessageSendPayload(SocketPayload):
+    # Client-minted ULID: the same value on every retry, which is what makes
+    # send idempotent when the socket drops mid-flight.
+    id: str
+    conversation_id: str
+    type: Literal["text", "voice", "image", "file"] = "text"
+    body: str | None = None
+    reply_to_id: str | None = None
+    attachment_ids: list[str] = Field(default_factory=list)
+
+
+class MessageReadPayload(SocketPayload):
+    conversation_id: str
+    last_read_seq: int
+
+
+class TypingPingPayload(SocketPayload):
+    conversation_id: str
+
+
+# Consumed by the client generator. Keep in sync with the event enums above.
+SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
+    ServerEvent.MESSAGE_NEW: MessageNewPayload,
+    ServerEvent.MESSAGE_UPDATED: MessageUpdatedPayload,
+    ServerEvent.RECEIPT_UPDATE: ReceiptUpdatePayload,
+    ServerEvent.TYPING_START: TypingPayload,
+    ServerEvent.TYPING_STOP: TypingPayload,
+    ServerEvent.PRESENCE_UPDATE: PresenceUpdatePayload,
+    ServerEvent.VOICE_TRANSCRIBED: VoiceTranscribedPayload,
+    ServerEvent.ROUTING_SUGGESTION: RoutingSuggestionPayload,
+}
+
+CLIENT_EVENT_PAYLOADS: dict[ClientEvent, type[BaseModel]] = {
+    ClientEvent.MESSAGE_SEND: MessageSendPayload,
+    ClientEvent.MESSAGE_READ: MessageReadPayload,
+    ClientEvent.TYPING_PING: TypingPingPayload,
+}

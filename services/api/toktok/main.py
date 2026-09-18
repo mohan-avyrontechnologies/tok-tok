@@ -1,0 +1,88 @@
+"""ASGI entrypoint.
+
+REST and Socket.IO are one application. ``api_app`` is the FastAPI instance —
+the OpenAPI generator imports that. ``app`` is what uvicorn serves: the
+Socket.IO wrapper with FastAPI behind it, so both protocols share a process,
+a port and an auth path.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import socketio
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from redis.asyncio import Redis
+
+from toktok.api.errors import register_exception_handlers
+from toktok.api.v1 import api_v1
+from toktok.config import Settings, get_settings
+from toktok.db.session import dispose_engine, init_engine
+from toktok.logging import configure_logging, get_logger
+from toktok.modules.health.router import router as health_router
+from toktok.realtime.server import SOCKETIO_PATH, create_sio
+
+log = get_logger(__name__)
+
+VERSION = "0.1.0"
+
+DESCRIPTION = """
+Tok-Tok API — an AI voice-routed chat platform.
+
+This document is generated from the Pydantic models and is the single source
+of truth for every client. The TypeScript client in `packages/api-client` is
+generated from it; do not hand-write a request type against this API.
+"""
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        init_engine(settings)
+        app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        log.info("api.startup", env=settings.env, version=VERSION)
+        try:
+            yield
+        finally:
+            await app.state.redis.aclose()
+            await dispose_engine()
+            log.info("api.shutdown")
+
+    app = FastAPI(
+        title="Tok-Tok API",
+        description=DESCRIPTION,
+        version=VERSION,
+        lifespan=lifespan,
+        docs_url="/docs" if not settings.is_production else None,
+        redoc_url=None,
+        openapi_url="/openapi.json",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    register_exception_handlers(app)
+
+    # Probes sit outside /v1: they describe the process, not the product.
+    app.include_router(health_router)
+    app.include_router(api_v1)
+
+    return app
+
+
+api_app = create_app()
+sio = create_sio(get_settings())
+
+# Socket.IO wraps FastAPI and forwards the lifespan scope to it, so FastAPI's
+# startup and shutdown still run.
+app = socketio.ASGIApp(sio, other_asgi_app=api_app, socketio_path=SOCKETIO_PATH)
