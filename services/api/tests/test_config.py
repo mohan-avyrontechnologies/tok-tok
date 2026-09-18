@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -52,6 +53,42 @@ class TestSharedEnvironmentGuard:
         settings = build(env="production", jwt_secret=GOOD_SECRET)
         assert settings.is_production
         assert settings.debug is False
+
+
+class TestCorsOrigins:
+    """Local development must not break when Next.js moves ports.
+
+    When 3000 is busy Next silently starts on 3001, and a strict allowlist
+    then rejects every request from it — which the browser reports as a bare
+    "ERR_FAILED" with no mention of CORS. Locally that is a papercut for no
+    security gain; in production the origin is a real boundary.
+    """
+
+    def test_local_accepts_any_localhost_port(self) -> None:
+        pattern = build(env="local").cors_origin_regex
+        assert pattern is not None
+
+        matcher = re.compile(pattern)
+        for origin in (
+            "http://localhost:3000",
+            "http://localhost:3002",
+            "http://127.0.0.1:8080",
+        ):
+            assert matcher.fullmatch(origin), origin
+
+    def test_local_still_rejects_other_hosts(self) -> None:
+        matcher = re.compile(build(env="local").cors_origin_regex or "")
+        for origin in (
+            "http://evil.example",
+            "https://localhost.evil.example",
+            "http://notlocalhost:3000",
+        ):
+            assert not matcher.fullmatch(origin), origin
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_production_has_no_wildcard(self, env: str) -> None:
+        settings = build(env=env, jwt_secret=GOOD_SECRET)
+        assert settings.cors_origin_regex is None
 
 
 class TestDerivedValues:

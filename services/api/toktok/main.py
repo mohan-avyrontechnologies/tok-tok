@@ -71,6 +71,9 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
+        # Local development also accepts any localhost port, because Next.js
+        # moves ports when 3000 is busy. Production gets the strict list only.
+        allow_origin_regex=settings.cors_origin_regex,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

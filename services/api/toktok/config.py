@@ -124,6 +124,24 @@ class Settings(BaseSettings):
         return self.env in ("staging", "production")
 
     @property
+    def cors_origin_regex(self) -> str | None:
+        """Accept any localhost port during local development.
+
+        Next.js silently moves to the next free port when 3000 is taken, and
+        the backend then rejects every request from it — which surfaces in the
+        browser as a bare "ERR_FAILED" with no hint that CORS was the cause.
+        Pinning the allowlist to one port makes the dev setup fragile for no
+        security gain, because anything already running on the developer's own
+        machine could reach the API regardless.
+
+        Local only. Staging and production keep the strict list, where the
+        origin genuinely is a security boundary.
+        """
+        if self.is_production:
+            return None
+        return r"http://(localhost|127\.0\.0\.1)(:\d+)?"
+
+    @property
     def sync_database_url(self) -> str:
         """Alembic runs sync; strip the asyncpg driver for it."""
         return self.database_url.replace("+asyncpg", "")

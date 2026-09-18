@@ -85,10 +85,11 @@ It is deliberately a short allowlist rather than `*`, because the session
 cookie is sent with credentials and a wildcard would let any page on the
 machine use it.
 
-**If port 3000 is already taken**, Next.js will quietly start on the next free
-port — and the backend will then reject its requests, because that origin is
-not on the CORS allowlist. Free 3000, or set both `PORT` and
-`TOKTOK_CORS_ORIGINS` to match.
+**If port 3000 is already taken**, Next.js quietly starts on the next free
+port. Local development accepts any `localhost` origin for exactly this
+reason — otherwise every request fails with a bare `ERR_FAILED` that says
+nothing about CORS being the cause. Staging and production keep the strict
+allowlist, where the origin genuinely is a security boundary.
 
 `GET /ready` reports Postgres, Redis and object storage individually and returns
 503 if any is down, so a load balancer and a deploy gate both see the failure.
