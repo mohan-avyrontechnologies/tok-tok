@@ -3,9 +3,10 @@
 An AI voice-routed chat platform. You speak in your own language, and Tok-Tok
 works out who the message is for and delivers it there.
 
-**Status: P1 — identity.** You can create an account, sign in on more than one
-device, and edit your profile, including the name variants voice routing will
-search in P5. The chat interface arrives in P2 and voice routing in P5.
+**Status: P2 — chat core.** Two people can hold a real-time conversation:
+messages deliver over a socket, presence and typing show live, read receipts
+tick over, and a client that drops offline catches up without losing or
+duplicating anything. Groups arrive in P3, media in P4, voice routing in P5.
 
 ---
 
@@ -153,11 +154,38 @@ out and retries. Without the grace window, a user's own app signs them out of
 every device. The web client also single-flights its refresh so concurrent
 callers share one request.
 
+## How messages stay consistent
+
+Three properties carry the whole chat surface, and each is enforced in one
+place:
+
+**Sequences are gapless and unique per conversation.** `seq` is what clients
+sync against, so a duplicate means someone sees a message twice and a hole
+means someone misses one forever. Assignment is a single atomic
+`UPDATE … SET last_seq = last_seq + 1 RETURNING`, which takes a row lock — not
+a read followed by a write, which hands two concurrent senders the same number.
+
+**Send is idempotent.** The client mints the message id (a ULID) before
+sending and reuses it on every retry, so a message that may or may not have
+arrived can be retried safely down either the socket or the HTTP fallback.
+
+**Catching up is one query.** A client returning from offline asks
+`GET /v1/conversations/{id}/messages?after_seq=N` and replays exactly the gap.
+The web client merges history, live pushes and its own optimistic sends by id,
+so overlapping sources cannot produce duplicates.
+
+Deletes are soft for the same reason: removing the row would leave a hole in
+every client's sync position.
+
+Presence and typing live in Redis with a TTL, never in Postgres — a pod that
+dies without running its disconnect handlers cannot leave someone shown as
+online forever, because the entry simply expires.
+
 ## What is not built yet
 
-No conversations, no messages, no uploads, no speech. Eleven of the thirteen
-module packages still contain only a router and a docstring naming the phase
-that fills them in. That is deliberate: the structure is settled, so each phase
-is a matter of filling in rather than rearranging.
+No groups, no uploads, no speech. Nine of the thirteen module packages still
+contain only a router and a docstring naming the phase that fills them in.
+That is deliberate: the structure is settled, so each phase is a matter of
+filling in rather than rearranging.
 
 See the delivery plan for the full phase breakdown.

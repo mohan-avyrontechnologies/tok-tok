@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Annotated
 
+import socketio
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
@@ -47,6 +48,20 @@ async def get_redis(request: Request) -> Redis:
 
 
 RedisDep = Annotated[Redis, Depends(get_redis)]
+
+
+async def get_sio(request: Request) -> socketio.AsyncServer:
+    """The Socket.IO server, so an HTTP mutation can broadcast.
+
+    A message sent over HTTP must reach other devices exactly as one sent over
+    the socket does — the web client uses the socket when connected and falls
+    back to HTTP when it is not.
+    """
+    sio: socketio.AsyncServer = request.app.state.sio
+    return sio
+
+
+SioDep = Annotated["socketio.AsyncServer", Depends(get_sio)]
 
 
 async def get_token_claims(

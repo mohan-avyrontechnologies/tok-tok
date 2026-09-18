@@ -19,7 +19,7 @@ export default function SignInPage() {
 
   // Someone with a live session should not be looking at a sign-in form.
   useEffect(() => {
-    if (status === 'authenticated') router.replace('/profile');
+    if (status === 'authenticated') router.replace('/chat');
   }, [status, router]);
 
   async function handleSubmit(event: FormEvent) {
@@ -28,7 +28,7 @@ export default function SignInPage() {
     setSubmitting(true);
     try {
       await signIn(email, password);
-      router.replace('/profile');
+      router.replace('/chat');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not sign in.');
       setSubmitting(false);

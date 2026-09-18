@@ -1,0 +1,267 @@
+"""Messages.
+
+Two properties this module has to guarantee, because everything above it
+depends on them:
+
+**Sequences are gapless and unique per conversation.** ``seq`` is what clients
+sync against, so a duplicate or a hole means a client either sees a message
+twice or silently misses one forever. Assignment is a single atomic UPDATE
+that increments and returns under a row lock, not a read-then-write.
+
+**Send is idempotent.** The client mints the message id before sending and
+reuses it on every retry, so a reply that never arrived can be retried safely.
+Sending an id that already exists returns the existing message rather than
+creating a second one or raising.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
+from toktok.core.ids import is_valid_id, new_id
+from toktok.core.permissions import can_delete_message, can_edit_message
+from toktok.db.models import Contact, Conversation, ConversationMember, Message
+from toktok.logging import get_logger
+from toktok.modules.conversations.service import ConversationService
+from toktok.modules.messages.schemas import MessageOut, MessagePage
+
+log = get_logger(__name__)
+
+MAX_BODY_LENGTH = 8000
+MAX_PAGE_SIZE = 200
+
+
+class MessageService:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+        self.conversations = ConversationService(db)
+
+    # -- sending ----------------------------------------------------------
+    async def send(
+        self,
+        *,
+        conversation_id: str,
+        sender_id: str,
+        message_id: str | None,
+        body: str | None,
+        message_type: str = "text",
+        reply_to_id: str | None = None,
+    ) -> tuple[MessageOut, bool]:
+        """Return the message and whether it was newly created."""
+        await self.conversations.require_can_post(conversation_id, sender_id)
+
+        message_id = message_id or new_id()
+        if not is_valid_id(message_id):
+            raise ValidationError("That message id is not valid.")
+
+        # Idempotent retry: the same id means the same message.
+        existing = await self.db.scalar(select(Message).where(Message.id == message_id))
+        if existing is not None:
+            if existing.conversation_id != conversation_id or existing.sender_id != sender_id:
+                # A client reusing someone else's id, deliberately or by
+                # accident, must not be able to overwrite or read their message.
+                raise PermissionDeniedError("That message id is already in use.")
+            return self._to_out(existing), False
+
+        if message_type == "text":
+            cleaned = (body or "").strip()
+            if not cleaned:
+                raise ValidationError("A message cannot be empty.")
+            if len(cleaned) > MAX_BODY_LENGTH:
+                raise ValidationError(f"Messages are limited to {MAX_BODY_LENGTH:,} characters.")
+            body = cleaned
+
+        if reply_to_id is not None:
+            parent = await self.db.scalar(
+                select(Message.id).where(
+                    Message.id == reply_to_id, Message.conversation_id == conversation_id
+                )
+            )
+            if parent is None:
+                raise ValidationError("You can only reply to a message in this conversation.")
+
+        seq = await self._next_seq(conversation_id)
+        now = dt.datetime.now(dt.UTC)
+
+        message = Message(
+            id=message_id,
+            conversation_id=conversation_id,
+            sender_id=sender_id,
+            seq=seq,
+            type=message_type,
+            body=body,
+            reply_to_id=reply_to_id,
+        )
+        self.db.add(message)
+
+        await self.db.execute(
+            update(Conversation)
+            .where(Conversation.id == conversation_id)
+            .values(last_message_at=now)
+        )
+
+        # The sender has by definition read their own message.
+        await self.conversations.mark_read(conversation_id, sender_id, seq)
+        await self._bump_interaction(conversation_id, sender_id)
+
+        await self.db.flush()
+        await self.db.refresh(message)
+
+        log.info("messages.sent", conversation_id=conversation_id, seq=seq)
+        return self._to_out(message), True
+
+    async def _next_seq(self, conversation_id: str) -> int:
+        """Atomically claim the next sequence number.
+
+        One statement: the UPDATE takes a row lock on the conversation, so two
+        concurrent senders serialise here and can never be handed the same
+        number. A SELECT followed by an UPDATE would hand both of them the
+        same value under load, and the unique constraint would turn a routine
+        send into an error.
+        """
+        seq = await self.db.scalar(
+            update(Conversation)
+            .where(Conversation.id == conversation_id)
+            .values(last_seq=Conversation.last_seq + 1)
+            .returning(Conversation.last_seq)
+        )
+        if seq is None:  # pragma: no cover - membership implies existence
+            raise NotFoundError("That conversation does not exist.")
+        return int(seq)
+
+    async def _bump_interaction(self, conversation_id: str, sender_id: str) -> None:
+        """Nudge the contact prior P5's resolver reads.
+
+        Sending to someone is the strongest available signal that you talk to
+        them, which is exactly what the recipient resolver needs when a spoken
+        name is ambiguous.
+        """
+        recipients = (
+            select(ConversationMember.user_id)
+            .where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.user_id != sender_id,
+            )
+            .scalar_subquery()
+        )
+
+        await self.db.execute(
+            update(Contact)
+            .where(
+                Contact.owner_id == sender_id,
+                Contact.contact_user_id.in_(recipients),
+            )
+            .values(
+                interaction_score=Contact.interaction_score + 1.0,
+                last_interaction_at=dt.datetime.now(dt.UTC),
+            )
+        )
+
+    # -- reading ----------------------------------------------------------
+    async def history(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        after_seq: int | None = None,
+        before_seq: int | None = None,
+        limit: int = 50,
+    ) -> MessagePage:
+        """Two directions from one endpoint.
+
+        ``after_seq`` is the reconnect path: give me everything I missed, in
+        order, oldest first. ``before_seq`` is the scrollback path: give me the
+        page above what I am looking at, newest first internally but returned
+        oldest-first so the client never has to reverse anything.
+        """
+        await self.conversations.require_member(conversation_id, user_id)
+        limit = max(1, min(limit, MAX_PAGE_SIZE))
+
+        stmt = select(Message).where(Message.conversation_id == conversation_id)
+
+        if after_seq is not None:
+            stmt = stmt.where(Message.seq > after_seq).order_by(Message.seq.asc())
+        elif before_seq is not None:
+            stmt = stmt.where(Message.seq < before_seq).order_by(Message.seq.desc())
+        else:
+            stmt = stmt.order_by(Message.seq.desc())
+
+        # One extra row tells us whether another page exists without a count.
+        rows = list(await self.db.scalars(stmt.limit(limit + 1)))
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+
+        if after_seq is None:
+            rows.reverse()
+
+        conversation = await self.db.scalar(
+            select(Conversation).where(Conversation.id == conversation_id)
+        )
+        return MessagePage(
+            messages=[self._to_out(m) for m in rows],
+            has_more=has_more,
+            conversation_last_seq=conversation.last_seq if conversation else 0,
+        )
+
+    # -- editing ----------------------------------------------------------
+    async def edit(self, *, message_id: str, user_id: str, body: str) -> MessageOut:
+        message = await self._load_visible(message_id, user_id)
+
+        if not can_edit_message(actor_id=user_id, author_id=message.sender_id or ""):
+            raise PermissionDeniedError("You can only edit your own messages.")
+        if message.deleted_at is not None:
+            raise ValidationError("That message was deleted.")
+        if message.type != "text":
+            raise ValidationError("Only text messages can be edited.")
+
+        cleaned = body.strip()
+        if not cleaned:
+            raise ValidationError("A message cannot be empty.")
+        if len(cleaned) > MAX_BODY_LENGTH:
+            raise ValidationError(f"Messages are limited to {MAX_BODY_LENGTH:,} characters.")
+
+        message.body = cleaned
+        message.edited_at = dt.datetime.now(dt.UTC)
+        await self.db.flush()
+        return self._to_out(message)
+
+    async def delete(self, *, message_id: str, user_id: str) -> MessageOut:
+        message = await self._load_visible(message_id, user_id)
+        role = await self.conversations.role_in(message.conversation_id, user_id)
+
+        if not can_delete_message(actor_id=user_id, author_id=message.sender_id or "", role=role):
+            raise PermissionDeniedError("You cannot delete that message.")
+
+        # Soft delete: the sequence number has to stay, or every client's sync
+        # position develops a hole.
+        message.deleted_at = dt.datetime.now(dt.UTC)
+        message.body = None
+        await self.db.flush()
+        return self._to_out(message)
+
+    async def _load_visible(self, message_id: str, user_id: str) -> Message:
+        message = await self.db.scalar(select(Message).where(Message.id == message_id))
+        if message is None:
+            raise NotFoundError("That message does not exist.")
+        # Membership check before anything else is revealed about it.
+        await self.conversations.require_member(message.conversation_id, user_id)
+        return message
+
+    @staticmethod
+    def _to_out(message: Message) -> MessageOut:
+        return MessageOut(
+            id=message.id,
+            conversation_id=message.conversation_id,
+            sender_id=message.sender_id,
+            seq=message.seq,
+            type=message.type,
+            body=message.body,
+            reply_to_id=message.reply_to_id,
+            created_at=message.created_at,
+            edited_at=message.edited_at,
+            deleted_at=message.deleted_at,
+        )

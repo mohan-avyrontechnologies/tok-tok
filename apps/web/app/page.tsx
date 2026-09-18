@@ -16,7 +16,7 @@ export default function HomePage() {
   const router = useRouter();
 
   useEffect(() => {
-    if (status === 'authenticated') router.replace('/profile');
+    if (status === 'authenticated') router.replace('/chat');
     if (status === 'anonymous') router.replace('/sign-in');
   }, [status, router]);
 

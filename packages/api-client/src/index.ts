@@ -9,7 +9,9 @@ import createClient, { type Middleware } from 'openapi-fetch';
 
 import type { paths } from './generated/schema';
 
-export type { paths } from './generated/schema';
+// `components` carries the schema types (MessageOut, ConversationSummary, …)
+// that callers build their own view models from.
+export type { components, paths } from './generated/schema';
 
 /** The one error body every endpoint returns (see `toktok.api.errors`). */
 export interface ApiError {

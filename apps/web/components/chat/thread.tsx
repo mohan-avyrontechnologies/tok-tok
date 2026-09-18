@@ -1,0 +1,468 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+
+import { api, errorMessage } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import {
+  formatDayLabel,
+  formatTime,
+  highestSeq,
+  mergeMessages,
+  readBy,
+  type ConversationSummary,
+  type PendingMessage,
+} from '@/lib/chat';
+import { useSocket, useSocketEvent } from '@/lib/socket';
+import { newId } from '@/lib/ulid';
+import { Button } from '@/components/ui/button';
+
+const TYPING_IDLE_MS = 2500;
+
+export function Thread({
+  conversation,
+  onActivity,
+}: {
+  conversation: ConversationSummary;
+  onActivity: () => void;
+}) {
+  const { user } = useAuth();
+  const { emit, epoch, state } = useSocket();
+
+  const [messages, setMessages] = useState<PendingMessage[]>([]);
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [typingUsers, setTypingUsers] = useState<Record<string, number>>({});
+  const [loading, setLoading] = useState(true);
+
+  const bottom = useRef<HTMLDivElement>(null);
+  const typingSentAt = useRef(0);
+  const conversationId = conversation.id;
+  const viewerId = user?.id ?? '';
+
+  const members = useMemo(
+    () => Object.fromEntries(conversation.members.map((m) => [m.user_id, m])),
+    [conversation.members],
+  );
+
+  // --- loading and resync ---------------------------------------------
+  // Keyed on `epoch` as well as the conversation: every reconnect re-runs
+  // this, which is exactly the "catch up on what I missed" path. Nothing
+  // clever is needed because history and live delivery merge by id.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+
+    void (async () => {
+      const { data, error: failure } = await api.GET(
+        '/v1/conversations/{conversation_id}/messages',
+        { params: { path: { conversation_id: conversationId }, query: { limit: 100 } } },
+      );
+      if (cancelled) return;
+      if (failure || !data) {
+        setError(errorMessage(failure, 'Could not load this conversation.'));
+        setLoading(false);
+        return;
+      }
+      setMessages((current) => mergeMessages(current, data.messages));
+      setLoading(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, epoch]);
+
+  // --- live delivery ---------------------------------------------------
+  useSocketEvent('message:new', (payload) => {
+    if (payload.conversation_id !== conversationId) return;
+    setMessages((current) => mergeMessages(current, [payload as PendingMessage]));
+    onActivity();
+    // The sender stopped typing by definition once the message arrived.
+    setTypingUsers((current) => {
+      const { [payload.sender_id ?? '']: _removed, ...rest } = current;
+      return rest;
+    });
+  });
+
+  useSocketEvent('message:updated', (payload) => {
+    if (payload.conversation_id !== conversationId) return;
+    setMessages((current) =>
+      current.map((m) =>
+        m.id === payload.id
+          ? {
+              ...m,
+              body: payload.body ?? null,
+              edited_at: payload.edited_at ?? null,
+              deleted_at: payload.deleted_at ?? null,
+            }
+          : m,
+      ),
+    );
+  });
+
+  useSocketEvent('typing:start', (payload) => {
+    if (payload.conversation_id !== conversationId || payload.user_id === viewerId) return;
+    setTypingUsers((current) => ({ ...current, [payload.user_id]: Date.now() }));
+  });
+
+  useSocketEvent('typing:stop', (payload) => {
+    if (payload.conversation_id !== conversationId) return;
+    setTypingUsers((current) => {
+      const { [payload.user_id]: _removed, ...rest } = current;
+      return rest;
+    });
+  });
+
+  // A typing indicator with no expiry sticks forever when someone closes
+  // their laptop mid-sentence.
+  useEffect(() => {
+    if (Object.keys(typingUsers).length === 0) return;
+    const timer = setInterval(() => {
+      const cutoff = Date.now() - TYPING_IDLE_MS * 2;
+      setTypingUsers((current) =>
+        Object.fromEntries(Object.entries(current).filter(([, at]) => at > cutoff)),
+      );
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [typingUsers]);
+
+  // --- read receipts ---------------------------------------------------
+  const lastSeq = highestSeq(messages);
+  useEffect(() => {
+    if (lastSeq === 0 || state !== 'connected') return;
+    void emit('message:read', { conversation_id: conversationId, last_read_seq: lastSeq });
+  }, [lastSeq, conversationId, emit, state]);
+
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length]);
+
+  // --- sending ---------------------------------------------------------
+  const send = useCallback(
+    async (body: string, existingId?: string) => {
+      const id = existingId ?? newId();
+      const optimistic: PendingMessage = {
+        id,
+        conversation_id: conversationId,
+        sender_id: viewerId,
+        seq: 0,
+        type: 'text',
+        body,
+        reply_to_id: null,
+        created_at: new Date().toISOString(),
+        edited_at: null,
+        deleted_at: null,
+        pending: true,
+      };
+      setMessages((current) => mergeMessages(current, [optimistic]));
+
+      // The same id over the socket or over HTTP: send is idempotent, so a
+      // retry down either path cannot produce a second message.
+      const ack = await emit('message:send', {
+        id,
+        conversation_id: conversationId,
+        type: 'text',
+        body,
+        attachment_ids: [],
+      });
+
+      if (ack.ok && ack.data) {
+        setMessages((current) =>
+          mergeMessages(current, [{ ...(ack.data as PendingMessage), pending: false }]),
+        );
+        onActivity();
+        return;
+      }
+
+      // Socket unavailable or the ack was lost — fall back to HTTP with the
+      // same id.
+      const { data, error: failure } = await api.POST(
+        '/v1/conversations/{conversation_id}/messages',
+        {
+          params: { path: { conversation_id: conversationId } },
+          body: { id, body, type: 'text' },
+        },
+      );
+
+      if (failure || !data) {
+        setMessages((current) =>
+          current.map((m) => (m.id === id ? { ...m, pending: false, failed: true } : m)),
+        );
+        setError(errorMessage(failure, ack.message ?? 'That message did not send.'));
+        return;
+      }
+
+      setMessages((current) => mergeMessages(current, [{ ...data, pending: false }]));
+      onActivity();
+    },
+    [conversationId, emit, onActivity, viewerId],
+  );
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    const body = draft.trim();
+    if (!body) return;
+    setDraft('');
+    setError(null);
+    await send(body);
+  }
+
+  function handleDraftChange(value: string) {
+    setDraft(value);
+    const now = Date.now();
+    // Throttled: one ping per idle window, not one per keystroke.
+    if (value && now - typingSentAt.current > TYPING_IDLE_MS) {
+      typingSentAt.current = now;
+      void emit('typing:ping', { conversation_id: conversationId });
+    }
+  }
+
+  const typingNames = Object.keys(typingUsers)
+    .map((id) => members[id]?.display_name)
+    .filter(Boolean) as string[];
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col bg-ground">
+      <ThreadHeader conversation={conversation} typingNames={typingNames} />
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+        <div className="mx-auto flex max-w-[46rem] flex-col gap-1">
+          {loading && <ThreadSkeleton />}
+          {!loading && messages.length === 0 && <EmptyThread name={conversation.title} />}
+
+          {messages.map((message, index) => {
+            const previous = messages[index - 1];
+            const showDay =
+              !previous ||
+              formatDayLabel(previous.created_at) !== formatDayLabel(message.created_at);
+            const mine = message.sender_id === viewerId;
+            const seenBy = mine && !message.pending ? readBy(conversation.members, viewerId, message.seq) : [];
+
+            return (
+              <div key={message.id} className="flex flex-col">
+                {showDay && (
+                  <div className="my-4 flex items-center gap-3">
+                    <span className="h-px flex-1 bg-rule-soft" />
+                    <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-soft">
+                      {formatDayLabel(message.created_at)}
+                    </span>
+                    <span className="h-px flex-1 bg-rule-soft" />
+                  </div>
+                )}
+                <Bubble
+                  message={message}
+                  mine={mine}
+                  senderName={members[message.sender_id ?? '']?.display_name}
+                  seenCount={seenBy.length}
+                  onRetry={() => void send(message.body ?? '', message.id)}
+                />
+              </div>
+            );
+          })}
+          <div ref={bottom} />
+        </div>
+      </div>
+
+      <form
+        onSubmit={handleSubmit}
+        className="border-t border-rule bg-surface px-4 py-3 sm:px-8"
+      >
+        <div className="mx-auto flex max-w-[46rem] flex-col gap-2">
+          {error && (
+            <p role="alert" className="text-[13px] text-danger">
+              {error}
+            </p>
+          )}
+          <div className="flex items-end gap-2">
+            <input
+              value={draft}
+              onChange={(event) => handleDraftChange(event.target.value)}
+              placeholder={`Message ${conversation.title ?? ''}`}
+              aria-label="Message"
+              className="h-11 flex-1 rounded-full border border-rule bg-ground px-4 text-[15px] text-ink transition-[border-color,box-shadow] duration-150 placeholder:text-ink-soft/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+            />
+            {/* The microphone is the product's primary control. It is visible
+                from P2 so the interface is honest about what it becomes,
+                and disabled until P4 builds recording. */}
+            <button
+              type="button"
+              disabled
+              title="Voice messages arrive in P4"
+              aria-label="Record a voice message (not available yet)"
+              className="flex size-11 shrink-0 items-center justify-center rounded-full border border-rule text-ink-soft opacity-50"
+            >
+              <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M6 11a6 6 0 0 0 12 0M12 17v4" strokeLinecap="round" />
+              </svg>
+            </button>
+            <Button type="submit" disabled={!draft.trim()} className="shrink-0 rounded-full">
+              Send
+            </Button>
+          </div>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function ThreadHeader({
+  conversation,
+  typingNames,
+}: {
+  conversation: ConversationSummary;
+  typingNames: string[];
+}) {
+  return (
+    <header className="flex items-center gap-3 border-b border-rule bg-surface px-4 py-3 sm:px-8">
+      <Avatar name={conversation.title ?? '?'} url={conversation.avatar_url} />
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate font-semibold tracking-tight text-ink">
+          {conversation.title}
+        </span>
+        <span className="h-4 text-[12.5px] text-ink-soft" aria-live="polite">
+          {typingNames.length > 0 && (
+            <span className="flex items-center gap-1.5 text-accent-ink">
+              <TypingDots />
+              {typingNames.length === 1
+                ? `${typingNames[0]} is typing`
+                : `${typingNames.length} people are typing`}
+            </span>
+          )}
+        </span>
+      </div>
+    </header>
+  );
+}
+
+function TypingDots() {
+  return (
+    <span aria-hidden className="flex items-center gap-[3px]">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="tt-dot size-1.5 rounded-full bg-current"
+          style={{ animationDelay: `${i * 160}ms` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+function Bubble({
+  message,
+  mine,
+  senderName,
+  seenCount,
+  onRetry,
+}: {
+  message: PendingMessage;
+  mine: boolean;
+  senderName?: string;
+  seenCount: number;
+  onRetry: () => void;
+}) {
+  if (message.deleted_at) {
+    return (
+      <div className={`flex ${mine ? 'justify-end' : 'justify-start'} py-0.5`}>
+        <span className="rounded-bubble border border-dashed border-rule px-3.5 py-2 text-[14px] italic text-ink-soft">
+          This message was deleted
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`flex ${mine ? 'justify-end' : 'justify-start'} py-0.5`}>
+      <div
+        className={[
+          'tt-bubble max-w-[min(34rem,78%)] rounded-bubble px-3.5 py-2 text-[15px] leading-relaxed',
+          mine
+            ? 'bg-bubble-self text-ink'
+            : 'border border-rule bg-bubble-other text-ink',
+          message.failed ? 'border border-danger' : '',
+        ].join(' ')}
+      >
+        {!mine && senderName && (
+          <p className="mb-0.5 text-[12.5px] font-semibold text-accent-ink">{senderName}</p>
+        )}
+        <p className="whitespace-pre-wrap break-words">{message.body}</p>
+        <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-ink-soft">
+          {message.edited_at && <span>edited</span>}
+          <span>{formatTime(message.created_at)}</span>
+          {mine && <Status message={message} seenCount={seenCount} onRetry={onRetry} />}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Status({
+  message,
+  seenCount,
+  onRetry,
+}: {
+  message: PendingMessage;
+  seenCount: number;
+  onRetry: () => void;
+}) {
+  if (message.failed) {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        className="font-semibold text-danger underline-offset-2 hover:underline"
+      >
+        Retry
+      </button>
+    );
+  }
+  if (message.pending) return <span aria-label="Sending">·</span>;
+  // Ticks: one for delivered to the server, two once someone has read it.
+  return (
+    <span aria-label={seenCount > 0 ? 'Read' : 'Sent'} className={seenCount > 0 ? 'text-accent-ink' : ''}>
+      {seenCount > 0 ? '✓✓' : '✓'}
+    </span>
+  );
+}
+
+function Avatar({ name, url }: { name: string; url?: string | null }) {
+  if (url) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={url} alt="" className="size-9 shrink-0 rounded-full object-cover" />;
+  }
+  return (
+    <span
+      aria-hidden
+      className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-wash text-sm font-semibold text-accent-ink"
+    >
+      {name.trim().charAt(0).toUpperCase() || '?'}
+    </span>
+  );
+}
+
+function EmptyThread({ name }: { name: string | null }) {
+  return (
+    <div className="flex flex-col items-center gap-2 py-16 text-center">
+      <p className="text-[17px] font-semibold text-ink">No messages yet</p>
+      <p className="max-w-[32ch] text-[14.5px] text-ink-soft">
+        Say hello to {name ?? 'them'}. Everything you send here is delivered instantly.
+      </p>
+    </div>
+  );
+}
+
+function ThreadSkeleton() {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-3 py-4">
+      {[70, 45, 60, 35].map((width, i) => (
+        <div
+          key={i}
+          className={`h-9 animate-pulse rounded-bubble bg-surface-raised ${i % 2 ? 'self-end' : 'self-start'}`}
+          style={{ width: `${width}%` }}
+        />
+      ))}
+    </div>
+  );
+}

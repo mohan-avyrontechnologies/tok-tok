@@ -20,14 +20,14 @@ from sqlalchemy import text
 
 from toktok.config import Settings, get_settings
 from toktok.db.session import init_engine, session_scope
-from toktok.main import create_app
+from toktok.main import create_app, sio
 from toktok.providers.registry import reset_provider_cache
 
 # Every table the identity surface can touch. Truncating is faster than
 # recreating the schema and keeps the pgvector and trigram indexes in place.
 TRUNCATE_SQL = text(
     "TRUNCATE TABLE refresh_tokens, profiles, contacts, conversation_members, "
-    "receipts, voice_notes, attachments, messages, conversations, "
+    "voice_notes, attachments, messages, conversations, "
     "document_chunks, documents, ai_routings, devices, audit_log, users "
     "RESTART IDENTITY CASCADE"
 )
@@ -85,7 +85,7 @@ async def client(clean_state: None) -> AsyncIterator[AsyncClient]:
     ``LifespanManager`` runs startup and shutdown so the database engine and
     Redis client exist, exactly as they would in production.
     """
-    app = create_app()
+    app = create_app(sio=sio)
     async with LifespanManager(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http:
@@ -99,7 +99,7 @@ async def second_device(client: AsyncClient) -> AsyncIterator[AsyncClient]:
     This is what "signs in on a second device" actually means: a different
     browser with no knowledge of the first one's session.
     """
-    app = create_app()
+    app = create_app(sio=sio)
     async with LifespanManager(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http:
@@ -135,3 +135,29 @@ async def register(
 
 def auth_headers(session: dict[str, Any]) -> dict[str, str]:
     return {"Authorization": f"Bearer {session['access_token']}"}
+
+
+async def open_direct(
+    http: AsyncClient, session: dict[str, Any], other_user_id: str
+) -> dict[str, Any]:
+    response = await http.post(
+        "/v1/conversations/direct",
+        json={"user_id": other_user_id},
+        headers=auth_headers(session),
+    )
+    assert response.status_code == 200, response.text
+    return response.json()  # type: ignore[no-any-return]
+
+
+async def send(
+    http: AsyncClient,
+    session: dict[str, Any],
+    conversation_id: str,
+    body: str,
+    **extra: Any,
+) -> Any:
+    return await http.post(
+        f"/v1/conversations/{conversation_id}/messages",
+        json={"body": body, **extra},
+        headers=auth_headers(session),
+    )

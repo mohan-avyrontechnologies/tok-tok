@@ -23,7 +23,7 @@ export default function SignUpPage() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (status === 'authenticated') router.replace('/profile');
+    if (status === 'authenticated') router.replace('/chat');
   }, [status, router]);
 
   // Mirrors the server's rule so the person is told before they submit, not
@@ -37,7 +37,7 @@ export default function SignUpPage() {
     setSubmitting(true);
     try {
       await signUp({ email, password, displayName, preferredLanguage: language });
-      router.replace('/profile');
+      router.replace('/chat');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not create the account.');
       setSubmitting(false);

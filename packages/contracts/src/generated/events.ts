@@ -6,6 +6,8 @@
  */
 
 export interface SocketPayloadRegistry {
+  ConversationCreatedPayload: ConversationCreatedPayload;
+  ConversationJoinPayload: ConversationJoinPayload;
   MessageNewPayload: MessageNewPayload;
   MessageReadPayload: MessageReadPayload;
   MessageSendPayload: MessageSendPayload;
@@ -17,6 +19,21 @@ export interface SocketPayloadRegistry {
   TypingPayload: TypingPayload;
   TypingPingPayload: TypingPingPayload;
   VoiceTranscribedPayload: VoiceTranscribedPayload;
+}
+/**
+ * Someone opened a conversation that includes you.
+ *
+ * Sockets join their conversation rooms at connect time, so a conversation
+ * created afterwards has no room membership for anyone who was already
+ * online. This tells them to join, which is what makes "message someone for
+ * the first time" arrive live rather than on their next reload.
+ */
+export interface ConversationCreatedPayload {
+  conversation_id: string;
+  created_by: string;
+}
+export interface ConversationJoinPayload {
+  conversation_id: string;
 }
 export interface MessageNewPayload {
   body?: string | null;
@@ -100,6 +117,7 @@ export interface VoiceTranscribedPayload {
 
 /** Events the server emits, mapped to their payload type. */
 export interface ServerEvents {
+  'conversation:created': ConversationCreatedPayload;
   'message:new': MessageNewPayload;
   'message:updated': MessageUpdatedPayload;
   'presence:update': PresenceUpdatePayload;
@@ -112,12 +130,14 @@ export interface ServerEvents {
 
 /** Events the server accepts, mapped to their payload type. */
 export interface ClientEvents {
+  'conversation:join': ConversationJoinPayload;
   'message:read': MessageReadPayload;
   'message:send': MessageSendPayload;
   'typing:ping': TypingPingPayload;
 }
 
 export const SERVER_EVENTS = [
+  "conversation:created",
   "message:new",
   "message:updated",
   "presence:update",
@@ -128,6 +148,7 @@ export const SERVER_EVENTS = [
   "voice:transcribed"
 ] as const;
 export const CLIENT_EVENTS = [
+  "conversation:join",
   "message:read",
   "message:send",
   "typing:ping"

@@ -1,5 +1,6 @@
 {
   "clientEvents": {
+    "conversation:join": "ConversationJoinPayload",
     "message:read": "MessageReadPayload",
     "message:send": "MessageSendPayload",
     "typing:ping": "TypingPingPayload"
@@ -7,6 +8,37 @@
   "schema": {
     "additionalProperties": false,
     "definitions": {
+      "ConversationCreatedPayload": {
+        "additionalProperties": false,
+        "description": "Someone opened a conversation that includes you.\n\nSockets join their conversation rooms at connect time, so a conversation\ncreated afterwards has no room membership for anyone who was already\nonline. This tells them to join, which is what makes \"message someone for\nthe first time\" arrive live rather than on their next reload.",
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "created_by"
+        ],
+        "title": "ConversationCreatedPayload",
+        "type": "object"
+      },
+      "ConversationJoinPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id"
+        ],
+        "title": "ConversationJoinPayload",
+        "type": "object"
+      },
       "MessageNewPayload": {
         "additionalProperties": false,
         "properties": {
@@ -413,6 +445,12 @@
       }
     },
     "properties": {
+      "ConversationCreatedPayload": {
+        "$ref": "#/definitions/ConversationCreatedPayload"
+      },
+      "ConversationJoinPayload": {
+        "$ref": "#/definitions/ConversationJoinPayload"
+      },
       "MessageNewPayload": {
         "$ref": "#/definitions/MessageNewPayload"
       },
@@ -448,6 +486,8 @@
       }
     },
     "required": [
+      "ConversationCreatedPayload",
+      "ConversationJoinPayload",
       "MessageNewPayload",
       "MessageReadPayload",
       "MessageSendPayload",
@@ -464,6 +504,7 @@
     "type": "object"
   },
   "serverEvents": {
+    "conversation:created": "ConversationCreatedPayload",
     "message:new": "MessageNewPayload",
     "message:updated": "MessageUpdatedPayload",
     "presence:update": "PresenceUpdatePayload",

@@ -29,6 +29,7 @@ class ServerEvent(StrEnum):
     PRESENCE_UPDATE = "presence:update"
     VOICE_TRANSCRIBED = "voice:transcribed"
     ROUTING_SUGGESTION = "routing:suggestion"
+    CONVERSATION_CREATED = "conversation:created"
 
 
 class ClientEvent(StrEnum):
@@ -37,6 +38,7 @@ class ClientEvent(StrEnum):
     MESSAGE_SEND = "message:send"
     MESSAGE_READ = "message:read"
     TYPING_PING = "typing:ping"
+    CONVERSATION_JOIN = "conversation:join"
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +128,19 @@ class RoutingSuggestionPayload(SocketPayload):
     requires_confirmation: bool
 
 
+class ConversationCreatedPayload(SocketPayload):
+    """Someone opened a conversation that includes you.
+
+    Sockets join their conversation rooms at connect time, so a conversation
+    created afterwards has no room membership for anyone who was already
+    online. This tells them to join, which is what makes "message someone for
+    the first time" arrive live rather than on their next reload.
+    """
+
+    conversation_id: str
+    created_by: str
+
+
 class MessageSendPayload(SocketPayload):
     # Client-minted ULID: the same value on every retry, which is what makes
     # send idempotent when the socket drops mid-flight.
@@ -146,6 +161,10 @@ class TypingPingPayload(SocketPayload):
     conversation_id: str
 
 
+class ConversationJoinPayload(SocketPayload):
+    conversation_id: str
+
+
 # Consumed by the client generator. Keep in sync with the event enums above.
 SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.MESSAGE_NEW: MessageNewPayload,
@@ -156,10 +175,12 @@ SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.PRESENCE_UPDATE: PresenceUpdatePayload,
     ServerEvent.VOICE_TRANSCRIBED: VoiceTranscribedPayload,
     ServerEvent.ROUTING_SUGGESTION: RoutingSuggestionPayload,
+    ServerEvent.CONVERSATION_CREATED: ConversationCreatedPayload,
 }
 
 CLIENT_EVENT_PAYLOADS: dict[ClientEvent, type[BaseModel]] = {
     ClientEvent.MESSAGE_SEND: MessageSendPayload,
     ClientEvent.MESSAGE_READ: MessageReadPayload,
     ClientEvent.TYPING_PING: TypingPingPayload,
+    ClientEvent.CONVERSATION_JOIN: ConversationJoinPayload,
 }

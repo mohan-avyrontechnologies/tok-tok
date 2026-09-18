@@ -146,6 +146,11 @@ class Conversation(Base, TimestampMixin):
 
     id: Mapped[str] = id_column()
     type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    # For a direct conversation, the two member ids sorted and joined. A unique
+    # index on it is what makes "open the chat with Uday" idempotent: two
+    # simultaneous opens collide on the constraint instead of quietly creating
+    # two conversations that then diverge. NULL for groups.
+    direct_key: Mapped[str | None] = mapped_column(String(56), unique=True)
     title: Mapped[str | None] = mapped_column(String(160))
     avatar_url: Mapped[str | None] = mapped_column(String(1024))
     created_by_id: Mapped[str | None] = mapped_column(
@@ -186,6 +191,7 @@ class ConversationMember(Base, TimestampMixin):
     muted_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_read_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    last_delivered_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     joined_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     conversation: Mapped[Conversation] = relationship(back_populates="members")
@@ -259,17 +265,11 @@ class VoiceNote(Base, TimestampMixin):
     transcribed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class Receipt(Base):
-    __tablename__ = "receipts"
-
-    message_id: Mapped[str] = mapped_column(
-        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
-    )
-    user_id: Mapped[str] = mapped_column(
-        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
-    )
-    delivered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-    read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+# A per-message receipts table was in the original design. Watermarks on
+# conversation_members replace it: a conversation is linear, so "read up to
+# seq N" carries exactly the same information as a row per message, in one
+# row per member instead of members x messages. It also makes catching up
+# after a week one event rather than a thousand.
 
 
 # ---------------------------------------------------------------------------

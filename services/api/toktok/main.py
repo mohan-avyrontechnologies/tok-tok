@@ -22,7 +22,7 @@ from toktok.config import Settings, get_settings
 from toktok.db.session import dispose_engine, init_engine
 from toktok.logging import configure_logging, get_logger
 from toktok.modules.health.router import router as health_router
-from toktok.realtime.server import SOCKETIO_PATH, create_sio
+from toktok.realtime.server import SOCKETIO_PATH, close_presence_redis, create_sio
 
 log = get_logger(__name__)
 
@@ -37,7 +37,10 @@ generated from it; do not hand-write a request type against this API.
 """
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    sio: socketio.AsyncServer | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
 
@@ -45,11 +48,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         init_engine(settings)
         app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        app.state.sio = sio if sio is not None else create_sio(settings)
         log.info("api.startup", env=settings.env, version=VERSION)
         try:
             yield
         finally:
             await app.state.redis.aclose()
+            await close_presence_redis()
             await dispose_engine()
             log.info("api.shutdown")
 
@@ -80,8 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-api_app = create_app()
 sio = create_sio(get_settings())
+api_app = create_app(sio=sio)
 
 # Socket.IO wraps FastAPI and forwards the lifespan scope to it, so FastAPI's
 # startup and shutdown still run.
