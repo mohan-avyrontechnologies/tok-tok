@@ -3,6 +3,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 
+import { AuthProvider } from '@/lib/auth';
+
 export function Providers({ children }: { children: ReactNode }) {
   // Created in state so each browser session gets one client and Fast Refresh
   // does not throw the cache away on every edit.
@@ -19,5 +21,9 @@ export function Providers({ children }: { children: ReactNode }) {
       }),
   );
 
-  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>{children}</AuthProvider>
+    </QueryClientProvider>
+  );
 }

@@ -3,10 +3,9 @@
 An AI voice-routed chat platform. You speak in your own language, and Tok-Tok
 works out who the message is for and delivers it there.
 
-**Status: P0 — foundation.** The infrastructure, the backend skeleton, the
-schema, the worker, the generated client and the web shell are in place. There
-is no product surface yet; the chat interface arrives in P2 and voice routing
-in P5.
+**Status: P1 — identity.** You can create an account, sign in on more than one
+device, and edit your profile, including the name variants voice routing will
+search in P5. The chat interface arrives in P2 and voice routing in P5.
 
 ---
 
@@ -110,9 +109,9 @@ becomes an accident:
 
 - **Languages** — `en-IN`, `hi-IN`, `te-IN` seeded in `TOKTOK_SUPPORTED_LANGUAGES`.
   Nothing depends on the list yet; P6 turns it into a real registry.
-- **Sign-in** — the schema supports email *or* phone, with a check constraint
-  requiring at least one. P1 implements email and password first; phone OTP fits
-  without a migration.
+- **Sign-in** — email and password, with Argon2id hashing and a 10-character
+  minimum. The schema supports email *or* phone behind a check constraint, so
+  phone OTP fits later without a migration.
 - **Hosting** — nothing assumes a platform. Compose locally, and the API,
   worker and web app are three ordinary processes.
 - **AI providers** — every provider defaults to a stub adapter, so the whole
@@ -126,11 +125,39 @@ A shared-environment guard refuses to start with the placeholder JWT secret,
 a secret under 32 characters, or debug enabled when `TOKTOK_ENV` is `staging`
 or `production`.
 
-## What P0 does not include
+## How sessions work
 
-No authentication endpoints, no conversations, no messages, no uploads, no
-speech. Twelve of the thirteen module packages contain a router and a docstring
-naming the phase that fills them in. That is deliberate: the structure is
-settled, so each phase is a matter of filling in rather than rearranging.
+Access tokens are short-lived (15 minutes) and live only in a JavaScript
+variable — never localStorage, never a readable cookie. The long-lived refresh
+token is delivered differently per platform, in exactly one place
+(`_respond` in `toktok/modules/auth/router.py`):
+
+- **Web** gets an httpOnly cookie scoped to `/v1/auth`. The page cannot read
+  it, so a script injected into the app can act while it runs but cannot walk
+  away with a durable session.
+- **Native** gets the token in the response body and stores it in the platform
+  keychain, because there is no cookie jar we control.
+
+Refresh tokens rotate: presenting one revokes it and issues a replacement.
+Three cases are distinguished, and the difference matters:
+
+| What came back | Meaning | What happens |
+| --- | --- | --- |
+| A token revoked by signing out | A stale client retrying | Rejected. Other sessions untouched. |
+| A rotated token, within 15s | Two of the user's own requests raced | Rejected. Other sessions untouched. |
+| A rotated token, after 15s | Stolen token or cloned device | **Every session for that user ends.** |
+
+The middle row exists because a client can honestly race itself — React
+StrictMode double-invokes effects, two tabs restore at once, a request times
+out and retries. Without the grace window, a user's own app signs them out of
+every device. The web client also single-flights its refresh so concurrent
+callers share one request.
+
+## What is not built yet
+
+No conversations, no messages, no uploads, no speech. Eleven of the thirteen
+module packages still contain only a router and a docstring naming the phase
+that fills them in. That is deliberate: the structure is settled, so each phase
+is a matter of filling in rather than rearranging.
 
 See the delivery plan for the full phase breakdown.

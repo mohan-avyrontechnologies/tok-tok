@@ -10,14 +10,27 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
+from sqlalchemy import text
 
 from toktok.config import Settings, get_settings
+from toktok.db.session import init_engine, session_scope
 from toktok.main import create_app
 from toktok.providers.registry import reset_provider_cache
+
+# Every table the identity surface can touch. Truncating is faster than
+# recreating the schema and keeps the pgvector and trigram indexes in place.
+TRUNCATE_SQL = text(
+    "TRUNCATE TABLE refresh_tokens, profiles, contacts, conversation_members, "
+    "receipts, voice_notes, attachments, messages, conversations, "
+    "document_chunks, documents, ai_routings, devices, audit_log, users "
+    "RESTART IDENTITY CASCADE"
+)
 
 
 @pytest.fixture(scope="session")
@@ -36,18 +49,89 @@ def _infra_available() -> bool:
     return os.environ.get("TOKTOK_TEST_INFRA", "0") == "1"
 
 
+def requires_infra() -> None:
+    if not _infra_available():
+        pytest.skip("set TOKTOK_TEST_INFRA=1 with docker-compose running")
+
+
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    """An HTTP client bound to the app in-process.
+async def clean_state() -> AsyncIterator[None]:
+    """Empty database and cleared rate-limit counters before each test.
+
+    Rate limits are keyed by client address, and every test shares one, so
+    without clearing them the eleventh login test would fail for the wrong
+    reason.
+    """
+    requires_infra()
+    cfg = get_settings()
+    init_engine(cfg)
+
+    async with session_scope() as db:
+        await db.execute(TRUNCATE_SQL)
+
+    redis: Redis = Redis.from_url(cfg.redis_url, decode_responses=True)
+    keys = [key async for key in redis.scan_iter("ratelimit:*")]
+    if keys:
+        await redis.delete(*keys)
+    await redis.aclose()
+
+    yield
+
+
+@pytest.fixture
+async def client(clean_state: None) -> AsyncIterator[AsyncClient]:
+    """An HTTP client bound to the app in-process, with its own cookie jar.
 
     ``LifespanManager`` runs startup and shutdown so the database engine and
     Redis client exist, exactly as they would in production.
     """
-    if not _infra_available():
-        pytest.skip("set TOKTOK_TEST_INFRA=1 with docker-compose running")
-
     app = create_app()
     async with LifespanManager(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http:
             yield http
+
+
+@pytest.fixture
+async def second_device(client: AsyncClient) -> AsyncIterator[AsyncClient]:
+    """A separate client sharing the app but not the cookie jar.
+
+    This is what "signs in on a second device" actually means: a different
+    browser with no knowledge of the first one's session.
+    """
+    app = create_app()
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as http:
+            yield http
+
+
+# --- helpers ---------------------------------------------------------------
+DEFAULT_PASSWORD = "a-perfectly-fine-passphrase"
+
+
+async def register(
+    http: AsyncClient,
+    *,
+    email: str = "abhilash@example.com",
+    password: str = DEFAULT_PASSWORD,
+    display_name: str = "Abhilash",
+    platform: str = "web",
+    **extra: Any,
+) -> dict[str, Any]:
+    response = await http.post(
+        "/v1/auth/register",
+        json={
+            "email": email,
+            "password": password,
+            "display_name": display_name,
+            "platform": platform,
+            **extra,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()  # type: ignore[no-any-return]
+
+
+def auth_headers(session: dict[str, Any]) -> dict[str, str]:
+    return {"Authorization": f"Bearer {session['access_token']}"}

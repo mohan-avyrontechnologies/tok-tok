@@ -7,6 +7,7 @@ context — so they are unit-testable in isolation and reusable anywhere.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import secrets
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -43,6 +44,25 @@ def needs_rehash(password_hash: str) -> bool:
 def new_refresh_token_value() -> str:
     """Opaque high-entropy value. Stored hashed, handed out once."""
     return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(value: str) -> str:
+    """Hash a refresh token for storage.
+
+    SHA-256 rather than Argon2 on purpose. Argon2 is slow by design because
+    passwords are low-entropy and guessable; a 384-bit random token is not,
+    so there is nothing to brute-force and the cost would buy no security.
+    It would, however, be paid on every token refresh by every client.
+
+    The database still never holds a usable token: a leaked table yields
+    hashes, and a hash cannot be presented to the refresh endpoint.
+    """
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def constant_time_equals(left: str, right: str) -> bool:
+    """Compare two secrets without leaking their similarity through timing."""
+    return secrets.compare_digest(left, right)
 
 
 @dataclass(frozen=True, slots=True)

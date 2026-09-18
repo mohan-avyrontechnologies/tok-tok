@@ -20,6 +20,11 @@ export interface ApiError {
 export interface CreateApiOptions {
   baseUrl: string;
   /**
+   * Browsers must opt in to sending the refresh cookie cross-origin. Native
+   * clients have no cookie jar we control and leave this alone.
+   */
+  credentials?: RequestCredentials;
+  /**
    * Called before each request. Returning `null` sends the request
    * unauthenticated, which is correct for sign-in and health.
    */
@@ -32,8 +37,13 @@ export interface CreateApiOptions {
   onUnauthorized?: () => void | Promise<void>;
 }
 
-export function createApi({ baseUrl, getAccessToken, onUnauthorized }: CreateApiOptions) {
-  const client = createClient<paths>({ baseUrl });
+export function createApi({
+  baseUrl,
+  credentials,
+  getAccessToken,
+  onUnauthorized,
+}: CreateApiOptions) {
+  const client = createClient<paths>({ baseUrl, credentials });
 
   const auth: Middleware = {
     async onRequest({ request }) {
