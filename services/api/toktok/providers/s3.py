@@ -11,7 +11,7 @@ from typing import Any, cast
 import aioboto3
 
 from toktok.config import Settings
-from toktok.providers.interfaces import PresignedUpload
+from toktok.providers.interfaces import PresignedUpload, StoredObject
 
 
 class S3StorageProvider:
@@ -62,6 +62,22 @@ class S3StorageProvider:
                 ExpiresIn=self._settings.s3_presign_ttl_seconds,
             )
         return cast(str, url)
+
+    async def head_object(self, *, storage_key: str) -> StoredObject | None:
+        async with self._client() as client:
+            try:
+                response = await client.head_object(
+                    Bucket=self._settings.s3_bucket, Key=storage_key
+                )
+            except Exception:
+                # Any failure here means "we cannot confirm this object", which
+                # must be treated as absent rather than assumed fine.
+                return None
+        return StoredObject(
+            storage_key=storage_key,
+            size_bytes=int(response.get("ContentLength", 0)),
+            mime_type=str(response.get("ContentType") or "application/octet-stream"),
+        )
 
     async def get_object(self, *, storage_key: str) -> bytes:
         async with self._client() as client:

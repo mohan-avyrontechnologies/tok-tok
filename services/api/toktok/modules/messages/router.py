@@ -12,7 +12,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
-from toktok.api.deps import CurrentUserId, DbSession, SioDep
+from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
+from toktok.modules.media.service import MediaService
 from toktok.modules.messages.schemas import (
     EditMessageRequest,
     MessageOut,
@@ -20,13 +21,18 @@ from toktok.modules.messages.schemas import (
     SendMessageRequest,
 )
 from toktok.modules.messages.service import MessageService
+from toktok.providers.interfaces import StorageProvider
+from toktok.providers.registry import get_storage_provider
 from toktok.realtime.broadcast import broadcast_message_new, broadcast_message_updated
 
 router = APIRouter(tags=["messages"])
 
 
-def _service(db: DbSession) -> MessageService:
-    return MessageService(db)
+StorageDep = Annotated[StorageProvider, Depends(get_storage_provider)]
+
+
+def _service(db: DbSession, settings: SettingsDep, storage: StorageDep) -> MessageService:
+    return MessageService(db, MediaService(db, settings, storage))
 
 
 ServiceDep = Annotated[MessageService, Depends(_service)]
@@ -80,6 +86,8 @@ async def send_message(
         body=body.body,
         message_type=body.type,
         reply_to_id=body.reply_to_id,
+        attachments=body.attachments,
+        voice=body.voice,
     )
     if created:
         # Only on first creation. Re-broadcasting an idempotent retry would

@@ -42,6 +42,13 @@
       "MessageNewPayload": {
         "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
           "body": {
             "anyOf": [
               {
@@ -100,6 +107,18 @@
               "system"
             ],
             "type": "string"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

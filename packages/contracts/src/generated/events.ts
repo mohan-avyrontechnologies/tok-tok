@@ -36,6 +36,9 @@ export interface ConversationJoinPayload {
   conversation_id: string;
 }
 export interface MessageNewPayload {
+  attachments?: {
+    [k: string]: unknown;
+  }[];
   body?: string | null;
   conversation_id: string;
   created_at: string;
@@ -47,6 +50,9 @@ export interface MessageNewPayload {
   sender_id: string | null;
   seq: number;
   type: 'text' | 'voice' | 'image' | 'file' | 'system';
+  voice?: {
+    [k: string]: unknown;
+  } | null;
 }
 export interface MessageReadPayload {
   conversation_id: string;

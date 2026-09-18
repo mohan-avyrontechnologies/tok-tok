@@ -24,10 +24,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import is_valid_id, new_id
 from toktok.core.permissions import can_delete_message, can_edit_message
-from toktok.db.models import Contact, Conversation, ConversationMember, Message
+from toktok.db.models import (
+    Attachment,
+    Contact,
+    Conversation,
+    ConversationMember,
+    Message,
+    VoiceNote,
+)
 from toktok.logging import get_logger
 from toktok.modules.conversations.service import ConversationService
-from toktok.modules.messages.schemas import MessageOut, MessagePage
+from toktok.modules.media.service import MediaService
+from toktok.modules.messages.schemas import (
+    AttachmentRef,
+    MessageOut,
+    MessagePage,
+    VoiceNoteInput,
+    VoiceNoteOut,
+)
 
 log = get_logger(__name__)
 
@@ -36,9 +50,11 @@ MAX_PAGE_SIZE = 200
 
 
 class MessageService:
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(self, db: AsyncSession, media: MediaService | None = None) -> None:
         self.db = db
         self.conversations = ConversationService(db)
+        # Optional so callers that only deal in text need not wire storage.
+        self.media = media
 
     # -- sending ----------------------------------------------------------
     async def send(
@@ -50,6 +66,8 @@ class MessageService:
         body: str | None,
         message_type: str = "text",
         reply_to_id: str | None = None,
+        attachments: list[AttachmentRef] | None = None,
+        voice: VoiceNoteInput | None = None,
     ) -> tuple[MessageOut, bool]:
         """Return the message and whether it was newly created."""
         await self.conversations.require_can_post(conversation_id, sender_id)
@@ -65,7 +83,9 @@ class MessageService:
                 # A client reusing someone else's id, deliberately or by
                 # accident, must not be able to overwrite or read their message.
                 raise PermissionDeniedError("That message id is already in use.")
-            return self._to_out(existing), False
+            return await self._to_out_full(existing), False
+
+        attachments = attachments or []
 
         if message_type == "text":
             cleaned = (body or "").strip()
@@ -74,6 +94,20 @@ class MessageService:
             if len(cleaned) > MAX_BODY_LENGTH:
                 raise ValidationError(f"Messages are limited to {MAX_BODY_LENGTH:,} characters.")
             body = cleaned
+        else:
+            # A media message with nothing attached is a message with nothing
+            # in it — a caption alone does not make it a picture.
+            if not attachments:
+                raise ValidationError("That message has no file attached.")
+            if self.media is None:  # pragma: no cover - wiring error
+                raise ValidationError("Attachments are not available here.")
+            # Captions are optional, but still bounded.
+            body = (body or "").strip() or None
+            if body is not None and len(body) > MAX_BODY_LENGTH:
+                raise ValidationError(f"Captions are limited to {MAX_BODY_LENGTH:,} characters.")
+
+        if message_type == "voice" and voice is None:
+            raise ValidationError("A voice message needs its duration.")
 
         if reply_to_id is not None:
             parent = await self.db.scalar(
@@ -97,6 +131,28 @@ class MessageService:
             reply_to_id=reply_to_id,
         )
         self.db.add(message)
+        await self.db.flush()
+
+        # Attach only after the message exists, and only after storage has
+        # confirmed what is actually there. A failure here rolls the whole
+        # send back rather than leaving a message pointing at nothing.
+        if attachments and self.media is not None:
+            for ref in attachments:
+                await self.media.attach(
+                    message=message,
+                    user_id=sender_id,
+                    storage_key=ref.storage_key,
+                    original_filename=ref.original_filename,
+                )
+
+        if voice is not None:
+            self.db.add(
+                VoiceNote(
+                    message_id=message.id,
+                    duration_ms=voice.duration_ms,
+                    waveform_peaks=list(voice.waveform_peaks),
+                )
+            )
 
         await self.db.execute(
             update(Conversation)
@@ -111,8 +167,8 @@ class MessageService:
         await self.db.flush()
         await self.db.refresh(message)
 
-        log.info("messages.sent", conversation_id=conversation_id, seq=seq)
-        return self._to_out(message), True
+        log.info("messages.sent", conversation_id=conversation_id, seq=seq, type=message_type)
+        return await self._to_out_full(message), True
 
     async def _next_seq(self, conversation_id: str) -> int:
         """Atomically claim the next sequence number.
@@ -202,7 +258,7 @@ class MessageService:
             select(Conversation).where(Conversation.id == conversation_id)
         )
         return MessagePage(
-            messages=[self._to_out(m) for m in rows],
+            messages=[await self._to_out_full(m) for m in rows],
             has_more=has_more,
             conversation_last_seq=conversation.last_seq if conversation else 0,
         )
@@ -227,7 +283,7 @@ class MessageService:
         message.body = cleaned
         message.edited_at = dt.datetime.now(dt.UTC)
         await self.db.flush()
-        return self._to_out(message)
+        return await self._to_out_full(message)
 
     async def delete(self, *, message_id: str, user_id: str) -> MessageOut:
         message = await self._load_visible(message_id, user_id)
@@ -240,8 +296,11 @@ class MessageService:
         # position develops a hole.
         message.deleted_at = dt.datetime.now(dt.UTC)
         message.body = None
+        # The file goes too: deleting a message must not leave the picture
+        # reachable to anyone still holding a download link.
+        await self._purge_attachments(message.id)
         await self.db.flush()
-        return self._to_out(message)
+        return await self._to_out_full(message)
 
     async def _load_visible(self, message_id: str, user_id: str) -> Message:
         message = await self.db.scalar(select(Message).where(Message.id == message_id))
@@ -250,6 +309,40 @@ class MessageService:
         # Membership check before anything else is revealed about it.
         await self.conversations.require_member(message.conversation_id, user_id)
         return message
+
+    async def _purge_attachments(self, message_id: str) -> None:
+        rows = list(
+            await self.db.scalars(select(Attachment).where(Attachment.message_id == message_id))
+        )
+        for attachment in rows:
+            if self.media is not None:
+                await self.media.storage.delete_object(storage_key=attachment.storage_key)
+            await self.db.delete(attachment)
+
+    async def _to_out_full(self, message: Message) -> MessageOut:
+        """Message plus whatever is attached to it."""
+        out = self._to_out(message)
+
+        attachment_rows = list(
+            await self.db.scalars(
+                select(Attachment)
+                .where(Attachment.message_id == message.id)
+                .order_by(Attachment.created_at.asc())
+            )
+        )
+        if attachment_rows and self.media is not None:
+            out.attachments = [await self.media.to_out(a) for a in attachment_rows]
+
+        if message.type == "voice":
+            note = await self.db.scalar(select(VoiceNote).where(VoiceNote.message_id == message.id))
+            if note is not None:
+                out.voice = VoiceNoteOut(
+                    duration_ms=note.duration_ms,
+                    waveform_peaks=list(note.waveform_peaks),
+                    transcript=note.transcript,
+                    language=note.language,
+                )
+        return out
 
     @staticmethod
     def _to_out(message: Message) -> MessageOut:

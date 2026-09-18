@@ -101,6 +101,20 @@ class TtsProvider(Protocol):
 # Object storage
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
+class StoredObject:
+    """What storage says about an object.
+
+    The server reads size and content type from here rather than believing
+    the client, because a client that uploaded a 40 MB executable can still
+    claim it sent a 2 KB PNG.
+    """
+
+    storage_key: str
+    size_bytes: int
+    mime_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class PresignedUpload:
     url: str
     fields: dict[str, str]
@@ -117,6 +131,10 @@ class StorageProvider(Protocol):
     ) -> PresignedUpload: ...
 
     async def presign_download(self, *, storage_key: str) -> str: ...
+
+    async def head_object(self, *, storage_key: str) -> StoredObject | None:
+        """Metadata for an uploaded object, or None if it is not there."""
+        ...
 
     async def get_object(self, *, storage_key: str) -> bytes: ...
 

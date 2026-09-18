@@ -52,6 +52,8 @@ async def broadcast_message_new(
         reply_to_id=message.reply_to_id,
         created_at=message.created_at,
         meta=message.meta,
+        attachments=[a.model_dump(mode="json") for a in message.attachments],
+        voice=message.voice.model_dump(mode="json") if message.voice else None,
     )
     await sio.emit(
         ServerEvent.MESSAGE_NEW.value,

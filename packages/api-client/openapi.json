@@ -61,6 +61,82 @@
         "title": "ArchiveRequest",
         "type": "object"
       },
+      "AttachmentOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "audio",
+              "document"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "mime_type": {
+            "title": "Mime Type",
+            "type": "string"
+          },
+          "original_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Filename"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "mime_type",
+          "size_bytes",
+          "original_filename"
+        ],
+        "title": "AttachmentOut",
+        "type": "object"
+      },
+      "AttachmentRef": {
+        "additionalProperties": false,
+        "description": "What the client names after uploading.\n\nOnly the key and the original filename: everything else about the object\nis read back from storage, because the client's claims are not evidence.",
+        "properties": {
+          "original_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Filename"
+          },
+          "storage_key": {
+            "title": "Storage Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "storage_key"
+        ],
+        "title": "AttachmentRef",
+        "type": "object"
+      },
       "AuthSession": {
         "description": "What a client receives after registering, signing in, or refreshing.",
         "properties": {
@@ -488,6 +564,24 @@
         "title": "CreateInviteRequest",
         "type": "object"
       },
+      "DownloadUrl": {
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "title": "DownloadUrl",
+        "type": "object"
+      },
       "EditMessageRequest": {
         "additionalProperties": false,
         "properties": {
@@ -701,6 +795,13 @@
       },
       "MessageOut": {
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentOut"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
           "body": {
             "anyOf": [
               {
@@ -790,6 +891,16 @@
             ],
             "title": "Type",
             "type": "string"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceNoteOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1205,6 +1316,14 @@
       "SendMessageRequest": {
         "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentRef"
+            },
+            "maxItems": 10,
+            "title": "Attachments",
+            "type": "array"
+          },
           "body": {
             "anyOf": [
               {
@@ -1240,10 +1359,25 @@
             "title": "Reply To Id"
           },
           "type": {
-            "const": "text",
             "default": "text",
+            "enum": [
+              "text",
+              "image",
+              "file",
+              "voice"
+            ],
             "title": "Type",
             "type": "string"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceNoteInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "SendMessageRequest",
@@ -1307,6 +1441,69 @@
           }
         },
         "title": "UpdateProfileRequest",
+        "type": "object"
+      },
+      "UploadTicket": {
+        "description": "Everything the client needs to POST the file straight to storage.",
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "audio",
+              "document"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "storage_key": {
+            "title": "Storage Key",
+            "type": "string"
+          },
+          "upload_url": {
+            "title": "Upload Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_url",
+          "fields",
+          "storage_key",
+          "expires_in",
+          "kind"
+        ],
+        "title": "UploadTicket",
+        "type": "object"
+      },
+      "UploadTicketRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mime_type": {
+            "title": "Mime Type",
+            "type": "string"
+          },
+          "size_bytes": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 52428800.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mime_type",
+          "size_bytes"
+        ],
+        "title": "UploadTicketRequest",
         "type": "object"
       },
       "UserSummary": {
@@ -1399,6 +1596,73 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VoiceNoteInput": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 600000.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "waveform_peaks": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 512,
+            "title": "Waveform Peaks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "duration_ms"
+        ],
+        "title": "VoiceNoteInput",
+        "type": "object"
+      },
+      "VoiceNoteOut": {
+        "properties": {
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "transcript": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transcript"
+          },
+          "waveform_peaks": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Waveform Peaks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "duration_ms",
+          "waveform_peaks"
+        ],
+        "title": "VoiceNoteOut",
         "type": "object"
       }
     },
@@ -2658,6 +2922,126 @@
         "summary": "Hand the group over to someone else",
         "tags": [
           "groups"
+        ]
+      }
+    },
+    "/v1/media/attachments/{attachment_id}/url": {
+      "get": {
+        "operationId": "download_url_v1_media_attachments__attachment_id__url_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Thumbnails fall back to the original until the worker has run.",
+            "in": "query",
+            "name": "variant",
+            "required": false,
+            "schema": {
+              "default": "original",
+              "description": "Thumbnails fall back to the original until the worker has run.",
+              "enum": [
+                "original",
+                "thumbnail"
+              ],
+              "title": "Variant",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadUrl"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "A short-lived link to download a file",
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/v1/media/conversations/{conversation_id}/uploads": {
+      "post": {
+        "operationId": "create_upload_ticket_v1_media_conversations__conversation_id__uploads_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get a ticket to upload a file straight to storage",
+        "tags": [
+          "media"
         ]
       }
     },

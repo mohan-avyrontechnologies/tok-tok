@@ -400,6 +400,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/media/attachments/{attachment_id}/url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A short-lived link to download a file */
+        get: operations["download_url_v1_media_attachments__attachment_id__url_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/media/conversations/{conversation_id}/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Get a ticket to upload a file straight to storage */
+        post: operations["create_upload_ticket_v1_media_conversations__conversation_id__uploads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/messages/{message_id}": {
         parameters: {
             query?: never;
@@ -494,6 +528,39 @@ export interface components {
         ArchiveRequest: {
             /** Archived */
             archived: boolean;
+        };
+        /** AttachmentOut */
+        AttachmentOut: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "image" | "audio" | "document";
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            };
+            /** Mime Type */
+            mime_type: string;
+            /** Original Filename */
+            original_filename: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /**
+         * AttachmentRef
+         * @description What the client names after uploading.
+         *
+         *     Only the key and the original filename: everything else about the object
+         *     is read back from storage, because the client's claims are not evidence.
+         */
+        AttachmentRef: {
+            /** Original Filename */
+            original_filename?: string | null;
+            /** Storage Key */
+            storage_key: string;
         };
         /**
          * AuthSession
@@ -640,6 +707,13 @@ export interface components {
             /** Max Uses */
             max_uses?: number | null;
         };
+        /** DownloadUrl */
+        DownloadUrl: {
+            /** Expires In */
+            expires_in: number;
+            /** Url */
+            url: string;
+        };
         /** EditMessageRequest */
         EditMessageRequest: {
             /** Body */
@@ -724,6 +798,8 @@ export interface components {
         };
         /** MessageOut */
         MessageOut: {
+            /** Attachments */
+            attachments?: components["schemas"]["AttachmentOut"][];
             /** Body */
             body: string | null;
             /** Conversation Id */
@@ -754,6 +830,7 @@ export interface components {
              * @enum {string}
              */
             type: "text" | "voice" | "image" | "file" | "system";
+            voice?: components["schemas"]["VoiceNoteOut"] | null;
         };
         /** MessagePage */
         MessagePage: {
@@ -891,6 +968,8 @@ export interface components {
         };
         /** SendMessageRequest */
         SendMessageRequest: {
+            /** Attachments */
+            attachments?: components["schemas"]["AttachmentRef"][];
             /** Body */
             body?: string | null;
             /** Id */
@@ -900,9 +979,10 @@ export interface components {
             /**
              * Type
              * @default text
-             * @constant
+             * @enum {string}
              */
-            type: "text";
+            type: "text" | "image" | "file" | "voice";
+            voice?: components["schemas"]["VoiceNoteInput"] | null;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -914,6 +994,34 @@ export interface components {
             preferred_language?: string | null;
             /** Status Text */
             status_text?: string | null;
+        };
+        /**
+         * UploadTicket
+         * @description Everything the client needs to POST the file straight to storage.
+         */
+        UploadTicket: {
+            /** Expires In */
+            expires_in: number;
+            /** Fields */
+            fields: {
+                [key: string]: string;
+            };
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "image" | "audio" | "document";
+            /** Storage Key */
+            storage_key: string;
+            /** Upload Url */
+            upload_url: string;
+        };
+        /** UploadTicketRequest */
+        UploadTicketRequest: {
+            /** Mime Type */
+            mime_type: string;
+            /** Size Bytes */
+            size_bytes: number;
         };
         /** UserSummary */
         UserSummary: {
@@ -942,6 +1050,24 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VoiceNoteInput */
+        VoiceNoteInput: {
+            /** Duration Ms */
+            duration_ms: number;
+            /** Waveform Peaks */
+            waveform_peaks?: number[];
+        };
+        /** VoiceNoteOut */
+        VoiceNoteOut: {
+            /** Duration Ms */
+            duration_ms: number;
+            /** Language */
+            language?: string | null;
+            /** Transcript */
+            transcript?: string | null;
+            /** Waveform Peaks */
+            waveform_peaks: number[];
         };
     };
     responses: never;
@@ -1768,6 +1894,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversationSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_url_v1_media_attachments__attachment_id__url_get: {
+        parameters: {
+            query?: {
+                /** @description Thumbnails fall back to the original until the worker has run. */
+                variant?: "original" | "thumbnail";
+            };
+            header?: never;
+            path: {
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadUrl"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_upload_ticket_v1_media_conversations__conversation_id__uploads_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadTicketRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadTicket"];
                 };
             };
             /** @description Validation Error */

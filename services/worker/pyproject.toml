@@ -7,6 +7,7 @@ dependencies = [
     "toktok-api",
     "arq>=0.26",
     "structlog>=24.4",
+    "pillow>=11.0",
 ]
 
 [build-system]

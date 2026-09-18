@@ -68,6 +68,10 @@ class MessageNewPayload(SocketPayload):
     # Structured payload for system messages ("X added Y"), rendered into the
     # reader's language by the client.
     meta: dict[str, Any] = Field(default_factory=dict)
+    # Files on the message, and voice metadata, so a picture or a voice note
+    # renders on arrival without a follow-up fetch.
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    voice: dict[str, Any] | None = None
 
 
 class MessageUpdatedPayload(SocketPayload):

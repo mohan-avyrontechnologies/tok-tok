@@ -20,6 +20,7 @@ from toktok.config import get_settings
 from toktok.db.session import dispose_engine, init_engine
 from toktok.logging import configure_logging, get_logger
 from toktok_worker.tasks.health import ping
+from toktok_worker.tasks.media import generate_thumbnail
 
 log = get_logger(__name__)
 
@@ -40,7 +41,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """Discovered by ``arq toktok_worker.main.WorkerSettings``."""
 
-    functions: ClassVar[list[Any]] = [ping]
+    functions: ClassVar[list[Any]] = [ping, generate_thumbnail]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)

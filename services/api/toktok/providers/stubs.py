@@ -13,6 +13,7 @@ from toktok.providers.interfaces import (
     PresignedUpload,
     PushResult,
     Speech,
+    StoredObject,
     StructuredResult,
     Transcript,
     Word,
@@ -88,6 +89,7 @@ class StubStorageProvider:
 
     def __init__(self) -> None:
         self._objects: dict[str, bytes] = {}
+        self._types: dict[str, str] = {}
 
     async def presign_upload(
         self, *, storage_key: str, mime_type: str, max_bytes: int
@@ -104,6 +106,17 @@ class StubStorageProvider:
 
     async def put_object(self, *, storage_key: str, data: bytes, mime_type: str) -> None:
         self._objects[storage_key] = data
+        self._types[storage_key] = mime_type
+
+    async def head_object(self, *, storage_key: str) -> StoredObject | None:
+        if storage_key not in self._objects:
+            return None
+        return StoredObject(
+            storage_key=storage_key,
+            size_bytes=len(self._objects[storage_key]),
+            mime_type=self._types.get(storage_key, "application/octet-stream"),
+        )
 
     async def delete_object(self, *, storage_key: str) -> None:
         self._objects.pop(storage_key, None)
+        self._types.pop(storage_key, None)

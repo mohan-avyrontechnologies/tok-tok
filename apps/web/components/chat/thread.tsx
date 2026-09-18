@@ -13,10 +13,11 @@ import {
   type ConversationSummary,
   type PendingMessage,
 } from '@/lib/chat';
+import { AttachmentView } from '@/components/chat/attachments';
+import { Composer, type OutgoingFile } from '@/components/chat/composer';
 import { useSocket, useSocketEvent } from '@/lib/socket';
 import { renderSystemMessage } from '@/lib/system-messages';
 import { newId } from '@/lib/ulid';
-import { Button } from '@/components/ui/button';
 
 const TYPING_IDLE_MS = 2500;
 
@@ -33,7 +34,6 @@ export function Thread({
   const { emit, epoch, state } = useSocket();
 
   const [messages, setMessages] = useState<PendingMessage[]>([]);
-  const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [typingUsers, setTypingUsers] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -202,17 +202,66 @@ export function Thread({
     [conversationId, emit, onActivity, viewerId],
   );
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    const body = draft.trim();
-    if (!body) return;
-    setDraft('');
-    setError(null);
-    await send(body);
-  }
+  const sendFile = useCallback(
+    async (outgoing: OutgoingFile, storageKey: string) => {
+      const id = newId();
+      // Only a recording — which carries duration and peaks — is a voice
+      // message. Everything else is a file.
+      const messageType = outgoing.kind === 'image' ? 'image' : outgoing.voice ? 'voice' : 'file';
+
+      // No optimistic bubble for files: the upload has already finished by the
+      // time this runs, so the wait is over and a placeholder would flash.
+      const ack = await emit('message:send', {
+        id,
+        conversation_id: conversationId,
+        type: messageType,
+        attachments: [
+          { storage_key: storageKey, original_filename: outgoing.filename ?? null },
+        ],
+        voice: outgoing.voice
+          ? {
+              duration_ms: outgoing.voice.durationMs,
+              waveform_peaks: outgoing.voice.peaks,
+            }
+          : null,
+      } as never);
+
+      if (ack.ok && ack.data) {
+        setMessages((current) =>
+          mergeMessages(current, [{ ...(ack.data as PendingMessage), pending: false }]),
+        );
+        onActivity();
+        return;
+      }
+
+      // Same id down the HTTP path, so a retry cannot post the file twice.
+      const { data, error: failure } = await api.POST(
+        '/v1/conversations/{conversation_id}/messages',
+        {
+          params: { path: { conversation_id: conversationId } },
+          body: {
+            id,
+            type: messageType,
+            attachments: [
+              { storage_key: storageKey, original_filename: outgoing.filename ?? null },
+            ],
+            voice: outgoing.voice
+              ? { duration_ms: outgoing.voice.durationMs, waveform_peaks: outgoing.voice.peaks }
+              : null,
+          } as never,
+        },
+      );
+
+      if (failure || !data) {
+        throw new Error(errorMessage(failure, ack.message ?? 'That file did not send.'));
+      }
+      setMessages((current) => mergeMessages(current, [{ ...data, pending: false }]));
+      onActivity();
+    },
+    [conversationId, emit, onActivity],
+  );
 
   function handleDraftChange(value: string) {
-    setDraft(value);
     const now = Date.now();
     // Throttled: one ping per idle window, not one per keystroke.
     if (value && now - typingSentAt.current > TYPING_IDLE_MS) {
@@ -279,45 +328,13 @@ export function Thread({
         </div>
       </div>
 
-      <form
-        onSubmit={handleSubmit}
-        className="border-t border-rule bg-surface px-4 py-3 sm:px-8"
-      >
-        <div className="mx-auto flex max-w-[46rem] flex-col gap-2">
-          {error && (
-            <p role="alert" className="text-[13px] text-danger">
-              {error}
-            </p>
-          )}
-          <div className="flex items-end gap-2">
-            <input
-              value={draft}
-              onChange={(event) => handleDraftChange(event.target.value)}
-              placeholder={`Message ${conversation.title ?? ''}`}
-              aria-label="Message"
-              className="h-11 flex-1 rounded-full border border-rule bg-ground px-4 text-[15px] text-ink transition-[border-color,box-shadow] duration-150 placeholder:text-ink-soft/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
-            />
-            {/* The microphone is the product's primary control. It is visible
-                from P2 so the interface is honest about what it becomes,
-                and disabled until P4 builds recording. */}
-            <button
-              type="button"
-              disabled
-              title="Voice messages arrive in P4"
-              aria-label="Record a voice message (not available yet)"
-              className="flex size-11 shrink-0 items-center justify-center rounded-full border border-rule text-ink-soft opacity-50"
-            >
-              <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="9" y="3" width="6" height="11" rx="3" />
-                <path d="M6 11a6 6 0 0 0 12 0M12 17v4" strokeLinecap="round" />
-              </svg>
-            </button>
-            <Button type="submit" disabled={!draft.trim()} className="shrink-0 rounded-full">
-              Send
-            </Button>
-          </div>
-        </div>
-      </form>
+      <Composer
+        conversationId={conversationId}
+        placeholder={`Message ${conversation.title ?? ''}`}
+        onSendText={(body) => send(body)}
+        onSendFile={sendFile}
+        onTyping={handleDraftChange}
+      />
     </section>
   );
 }
@@ -428,7 +445,12 @@ function Bubble({
         {!mine && senderName && (
           <p className="mb-0.5 text-[12.5px] font-semibold text-accent-ink">{senderName}</p>
         )}
-        <p className="whitespace-pre-wrap break-words">{message.body}</p>
+        {message.attachments?.map((attachment) => (
+          <div key={attachment.id} className="mb-1.5">
+            <AttachmentView attachment={attachment} voice={message.voice} mine={mine} />
+          </div>
+        ))}
+        {message.body && <p className="whitespace-pre-wrap break-words">{message.body}</p>}
         <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-ink-soft">
           {message.edited_at && <span>edited</span>}
           <span>{formatTime(message.created_at)}</span>

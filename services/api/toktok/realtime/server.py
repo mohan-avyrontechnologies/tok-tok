@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 import socketio
+from pydantic import ValidationError as PydanticValidationError
 from redis.asyncio import Redis
 
 from toktok.config import Settings
@@ -24,7 +25,10 @@ from toktok.core.security import decode_token
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
 from toktok.modules.conversations.service import ConversationService
+from toktok.modules.media.service import MediaService
+from toktok.modules.messages.schemas import AttachmentRef, VoiceNoteInput
 from toktok.modules.messages.service import MessageService
+from toktok.providers.registry import get_storage_provider
 from toktok.realtime import presence
 from toktok.realtime.broadcast import (
     broadcast_message_new,
@@ -150,14 +154,26 @@ def create_sio(settings: Settings) -> socketio.AsyncServer:
             return ack_error("That message was not valid.", "validation_error")
 
         try:
+            attachments = [
+                AttachmentRef.model_validate(ref) for ref in (data.get("attachments") or [])
+            ]
+            raw_voice = data.get("voice")
+            voice = VoiceNoteInput.model_validate(raw_voice) if raw_voice else None
+        except PydanticValidationError:
+            return ack_error("That attachment was not valid.", "validation_error")
+
+        try:
             async with session_scope() as db:
-                message, created = await MessageService(db).send(
+                media = MediaService(db, settings, get_storage_provider())
+                message, created = await MessageService(db, media).send(
                     conversation_id=str(conversation_id),
                     sender_id=user_id,
                     message_id=str(message_id) if message_id else None,
                     body=data.get("body"),
                     message_type=str(data.get("type") or "text"),
                     reply_to_id=data.get("reply_to_id"),
+                    attachments=attachments,
+                    voice=voice,
                 )
         except TokTokError as exc:
             return ack_error(exc.message, exc.code)

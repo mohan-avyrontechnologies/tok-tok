@@ -7,7 +7,20 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from toktok.modules.media.rules import MAX_VOICE_DURATION_MS, MAX_WAVEFORM_PEAKS
+from toktok.modules.media.schemas import AttachmentOut
+
 MessageType = Literal["text", "voice", "image", "file", "system"]
+
+
+class VoiceNoteOut(BaseModel):
+    duration_ms: int
+    # Downsampled amplitude peaks, so the client draws the waveform without
+    # decoding the audio first.
+    waveform_peaks: list[float]
+    # Filled in by P5's transcription pipeline; null until then.
+    transcript: str | None = None
+    language: str | None = None
 
 
 class MessageOut(BaseModel):
@@ -25,6 +38,30 @@ class MessageOut(BaseModel):
     # render it in the reader's own language rather than showing a sentence
     # the server baked in English.
     meta: dict[str, Any] = Field(default_factory=dict)
+    attachments: list[AttachmentOut] = Field(default_factory=list)
+    voice: VoiceNoteOut | None = None
+
+
+class AttachmentRef(BaseModel):
+    """What the client names after uploading.
+
+    Only the key and the original filename: everything else about the object
+    is read back from storage, because the client's claims are not evidence.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    storage_key: str
+    original_filename: str | None = None
+
+
+class VoiceNoteInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    duration_ms: Annotated[int, Field(gt=0, le=MAX_VOICE_DURATION_MS)]
+    waveform_peaks: Annotated[list[float], Field(max_length=MAX_WAVEFORM_PEAKS)] = Field(
+        default_factory=list
+    )
 
 
 class SendMessageRequest(BaseModel):
@@ -35,8 +72,11 @@ class SendMessageRequest(BaseModel):
     # server assigns one, but then a retry creates a duplicate.
     id: str | None = None
     body: Annotated[str, Field(max_length=8000)] | None = None
-    type: Literal["text"] = "text"
+    type: Literal["text", "image", "file", "voice"] = "text"
     reply_to_id: str | None = None
+    # Keys from upload tickets. At most a handful: a message is not an album.
+    attachments: Annotated[list[AttachmentRef], Field(max_length=10)] = Field(default_factory=list)
+    voice: VoiceNoteInput | None = None
 
 
 class EditMessageRequest(BaseModel):
