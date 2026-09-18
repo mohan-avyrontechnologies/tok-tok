@@ -2,7 +2,7 @@
   "name": "tok-tok",
   "private": true,
   "version": "0.1.0",
-  "description": "Tok-Tok — AI voice-routed chat platform",
+  "description": "Tok-Tok \u2014 AI voice-routed chat platform",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -19,7 +19,7 @@
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "infra:reset": "docker compose -f infra/docker-compose.yml down -v",
-    "api:dev": "python -m uv run --project . uvicorn toktok.main:app --app-dir services/api --reload --port 8000",
+    "api:dev": "python -m uv run --project . uvicorn toktok.main:app --app-dir services/api --reload --host 127.0.0.1 --port 8000",
     "worker:dev": "python -m uv run --project . arq toktok_worker.main.WorkerSettings",
     "db:migrate": "python -m uv run --project . alembic upgrade head",
     "db:revision": "python -m uv run --project . alembic revision --autogenerate -m",
@@ -28,7 +28,10 @@
     "py:typecheck": "python -m uv run --project . mypy services",
     "py:test": "python -m uv run --project . pytest",
     "generate": "node scripts/generate-client.mjs",
-    "generate:check": "node scripts/generate-client.mjs --check"
+    "generate:check": "node scripts/generate-client.mjs --check",
+    "dev:web": "npm run dev --workspace @toktok/web",
+    "dev:api": "python -m uv run --project . uvicorn toktok.main:app --app-dir services/api --reload --host 127.0.0.1 --port 8000",
+    "dev:worker": "python -m uv run --project . arq toktok_worker.main.WorkerSettings"
   },
   "devDependencies": {
     "openapi-typescript": "^7.9.1",

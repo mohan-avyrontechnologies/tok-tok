@@ -62,13 +62,32 @@ npm run build --workspace @toktok/tokens   # tokens must build before the web ap
 npm run generate              # regenerate the TS client from the Python models
 ```
 
-Then, in three terminals:
+### Running the two services
+
+The frontend and the backend are separate services and always have been. They
+share nothing but the HTTP and Socket.IO contract, which is exactly what makes
+the mobile apps a drop-in later. Run each in its own terminal and restart
+either without touching the other:
 
 ```bash
-npm run api:dev        # http://localhost:8000  (docs at /docs)
-npm run worker:dev     # ARQ consumers
-npm run dev            # http://localhost:3000
+npm run dev:api        # FastAPI  -> http://localhost:8000  (docs at /docs)
+npm run dev:worker     # ARQ consumers
+npm run dev:web        # Next.js  -> http://localhost:3000
 ```
+
+The frontend finds the backend through `apps/web/.env.local`
+(`NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`) — Next.js reads env from its own
+directory, not the repository root, so copy `apps/web/.env.example` there.
+
+The backend's `TOKTOK_CORS_ORIGINS` must list the frontend's origin exactly.
+It is deliberately a short allowlist rather than `*`, because the session
+cookie is sent with credentials and a wildcard would let any page on the
+machine use it.
+
+**If port 3000 is already taken**, Next.js will quietly start on the next free
+port — and the backend will then reject its requests, because that origin is
+not on the CORS allowlist. Free 3000, or set both `PORT` and
+`TOKTOK_CORS_ORIGINS` to match.
 
 `GET /ready` reports Postgres, Redis and object storage individually and returns
 503 if any is down, so a load balancer and a deploy gate both see the failure.
