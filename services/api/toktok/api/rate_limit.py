@@ -70,3 +70,8 @@ class RateLimit:
 login_rate_limit = RateLimit(scope="auth:login", limit=10, window_seconds=300)
 register_rate_limit = RateLimit(scope="auth:register", limit=5, window_seconds=3600)
 refresh_rate_limit = RateLimit(scope="auth:refresh", limit=60, window_seconds=300)
+
+# Speech recognition is a paid call against an external engine, and the audio
+# arrives on the request rather than through a presigned upload. A person
+# routing messages by voice speaks a few times a minute; a loop does not.
+transcribe_rate_limit = RateLimit(scope="ai:transcribe", limit=30, window_seconds=300)

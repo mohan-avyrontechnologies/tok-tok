@@ -230,6 +230,32 @@
         "title": "AvatarUploadTicket",
         "type": "object"
       },
+      "Body_transcribe_v1_ai_transcribe_post": {
+        "properties": {
+          "audio": {
+            "contentMediaType": "application/octet-stream",
+            "description": "The recorded utterance.",
+            "title": "Audio",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "title": "Body_transcribe_v1_ai_transcribe_post",
+        "type": "object"
+      },
       "ChangeRoleRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1753,6 +1779,45 @@
         "title": "SpokenMessage",
         "type": "object"
       },
+      "TranscriptOut": {
+        "description": "What the recogniser heard.\n\n``stub`` is part of the contract rather than an implementation detail:\nwith no engine configured the pipeline still runs end to end, and the\ninterface has to be able to say \"type what you said\" instead of showing\nplaceholder text as though it were heard speech.",
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "stub": {
+            "title": "Stub",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "language",
+          "confidence",
+          "duration_ms",
+          "provider",
+          "stub"
+        ],
+        "title": "TranscriptOut",
+        "type": "object"
+      },
       "TranslateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2386,6 +2451,53 @@
           }
         ],
         "summary": "Take back a message that sent on its own",
+        "tags": [
+          "ai-router"
+        ]
+      }
+    },
+    "/v1/ai/transcribe": {
+      "post": {
+        "description": "The first stage of the pipeline.\n\nKept separate from ``/route`` rather than folded into one call, because\nthe speaker gets to see and correct the words before anything is\nresolved — a misheard name should be fixable before it becomes a\ndelivery rather than after.\n\nThe engine is chosen per language: whichever adapter hears Telugu best\nis not necessarily the one that hears Hindi best.",
+        "operationId": "transcribe_v1_ai_transcribe_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_transcribe_v1_ai_transcribe_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscriptOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Turn a recorded utterance into words",
         "tags": [
           "ai-router"
         ]

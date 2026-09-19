@@ -14,10 +14,11 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from sqlalchemy import select
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
+from toktok.api.rate_limit import transcribe_rate_limit
 from toktok.core.errors import ValidationError
 from toktok.db.models import AiRouting, Conversation, Message
 from toktok.modules.ai_router.schemas import (
@@ -25,13 +26,22 @@ from toktok.modules.ai_router.schemas import (
     RouteTranscriptRequest,
     RoutingDelivery,
     RoutingOut,
+    TranscriptOut,
 )
-from toktok.modules.ai_router.service import UNDO_WINDOW_SECONDS, VoiceRoutingService
+from toktok.modules.ai_router.service import (
+    MAX_UTTERANCE_BYTES,
+    UNDO_WINDOW_SECONDS,
+    VoiceRoutingService,
+)
 from toktok.modules.conversations.service import ConversationService
 from toktok.modules.media.service import MediaService
 from toktok.modules.messages.service import MessageService
 from toktok.providers.interfaces import LlmProvider, StorageProvider
-from toktok.providers.registry import get_llm_provider, get_storage_provider
+from toktok.providers.registry import (
+    get_asr_provider,
+    get_llm_provider,
+    get_storage_provider,
+)
 from toktok.realtime.broadcast import (
     broadcast_conversation_created,
     broadcast_message_new,
@@ -113,6 +123,52 @@ async def _deliver(
         conversation_ids=conversation_ids,
         auto_sent=auto_sent,
         undo_seconds=UNDO_WINDOW_SECONDS if auto_sent else 0,
+    )
+
+
+@router.post(
+    "/transcribe",
+    response_model=TranscriptOut,
+    status_code=status.HTTP_200_OK,
+    summary="Turn a recorded utterance into words",
+    dependencies=[Depends(transcribe_rate_limit)],
+)
+async def transcribe(
+    service: ServiceDep,
+    user_id: CurrentUserId,
+    audio: Annotated[UploadFile, File(description="The recorded utterance.")],
+    language: Annotated[str | None, Form()] = None,
+) -> TranscriptOut:
+    """The first stage of the pipeline.
+
+    Kept separate from ``/route`` rather than folded into one call, because
+    the speaker gets to see and correct the words before anything is
+    resolved — a misheard name should be fixable before it becomes a
+    delivery rather than after.
+
+    The engine is chosen per language: whichever adapter hears Telugu best
+    is not necessarily the one that hears Hindi best.
+    """
+    # Bounded read. Trusting a client-declared length would let one request
+    # pull an arbitrary amount of audio into memory.
+    raw = await audio.read(MAX_UTTERANCE_BYTES + 1)
+    asr = get_asr_provider(language)
+    result = await service.transcribe(
+        user_id=user_id,
+        audio=raw,
+        mime_type=audio.content_type or "",
+        asr=asr,
+        language=language,
+    )
+    return TranscriptOut(
+        text=result.text,
+        language=result.language,
+        confidence=result.confidence,
+        duration_ms=result.duration_ms,
+        provider=asr.name,
+        # Said plainly so the interface can ask for typed words rather than
+        # presenting a placeholder as though it were heard speech.
+        stub=asr.name == "stub",
     )
 
 

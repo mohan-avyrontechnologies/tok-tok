@@ -93,6 +93,69 @@ body {
   animation: tt-bubble-in 220ms var(--tt-ease-standard) both;
 }
 
+/* ---------------------------------------------------------------------
+   Auth screen entrance.
+
+   One keyframe, reused with a per-element delay, rather than a keyframe per
+   element. Elements arrive in reading order so the eye is led down the form
+   instead of everything appearing at once.
+   --------------------------------------------------------------------- */
+@keyframes tt-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tt-reveal {
+  animation: tt-reveal 520ms var(--tt-ease-standard) both;
+  animation-delay: var(--tt-reveal-delay, 0ms);
+}
+
+/* The brand panel arrives from the side it lives on, so the two halves of
+   the split feel like one movement rather than two. */
+@keyframes tt-reveal-left {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tt-reveal-left {
+  animation: tt-reveal-left 620ms var(--tt-ease-standard) both;
+  animation-delay: var(--tt-reveal-delay, 0ms);
+}
+
+/* A slow drift behind the hero. Barely visible, and that is the point: it
+   keeps the panel from reading as a flat rectangle without asking for
+   attention the form needs. */
+@keyframes tt-aurora {
+  0%,
+  100% {
+    transform: translate3d(-4%, -2%, 0) scale(1.05);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.15);
+    opacity: 0.75;
+  }
+}
+
+.tt-aurora {
+  animation: tt-aurora 18s ease-in-out infinite;
+  /* Promoted deliberately: this layer is large and always moving, and
+     compositing it once beats repainting it every frame. */
+  will-change: transform, opacity;
+}
+
 @keyframes tt-rise {
   from {
     opacity: 0;
@@ -108,6 +171,26 @@ body {
   animation: tt-rise var(--tt-duration-slow) var(--tt-ease-standard) both;
 }
 
+/* The listening halo on the voice-routing microphone.
+
+   A ring that expands and fades out of the button rather than a spinner: the
+   microphone is live, and the point is to say so continuously without
+   competing with the waveform, which is what carries the actual signal. */
+@keyframes tt-halo {
+  from {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+.tt-halo {
+  animation: tt-halo 1.8s var(--tt-ease-standard) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -121,5 +204,28 @@ body {
      keyframe when the animation is suppressed. */
   .tt-bar {
     transform: scaleY(0.8);
+  }
+
+  /* Entrances resolve to their finished state immediately. "both" fill would
+     otherwise leave them holding the opening frame — invisible — for the
+     duration the media query has just collapsed to nothing. */
+  .tt-reveal,
+  .tt-reveal-left,
+  .tt-rise {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .tt-aurora {
+    animation: none;
+    opacity: 0.6;
+  }
+
+  /* A ring frozen mid-expansion reads as a rendering fault. Recording is
+     still announced — by the timer, the waveform and the live region. */
+  .tt-halo {
+    animation: none;
+    opacity: 0;
   }
 }

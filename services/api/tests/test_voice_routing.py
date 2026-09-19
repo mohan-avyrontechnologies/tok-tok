@@ -329,3 +329,142 @@ class TestAuditTrail:
         assert ranked, "no candidate evidence was stored"
         assert "signals" in ranked[0]
         assert {"exact", "phonetic", "fuzzy", "prior"} <= set(ranked[0]["signals"])
+
+
+class TestTranscription:
+    """The stage that turns recorded speech into words.
+
+    With no engine configured these assert the *plumbing* — that audio is
+    accepted, validated, hinted with the speaker's own contact names, and
+    reported honestly as a stub rather than passed off as heard speech.
+    """
+
+    async def test_accepts_a_recording_and_says_it_is_a_stub(self, client: AsyncClient) -> None:
+        speaker = await person(client, "Speaker")
+
+        response = await client.post(
+            "/v1/ai/transcribe",
+            files={"audio": ("utterance.webm", b"\x1a\x45\xdf\xa3" + b"0" * 4096, "audio/webm")},
+            headers=auth_headers(speaker),
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["provider"] == "stub"
+        # The interface keys off this to ask for typed words instead of
+        # showing placeholder text as though someone had said it.
+        assert body["stub"] is True
+        assert body["confidence"] == 0.0
+        assert body["duration_ms"] > 0
+        assert body["text"]
+
+    async def test_the_transcript_feeds_the_router(self, client: AsyncClient) -> None:
+        """The two stages compose: whatever comes back can be routed."""
+        speaker = await person(client, "Speaker")
+        await address_book(client, speaker, "Abhilash")
+
+        heard = await client.post(
+            "/v1/ai/transcribe",
+            files={"audio": ("utterance.webm", b"0" * 2048, "audio/webm")},
+            headers=auth_headers(speaker),
+        )
+        assert heard.status_code == 200, heard.text
+
+        # The speaker corrects what was misheard before anything resolves,
+        # which is the entire reason the stages are separate.
+        routing = await route(client, speaker, "send this to Abhilash")
+        assert [t["decision"] for t in routing["targets"]] == ["confident"]
+
+    async def test_refuses_a_file_that_is_not_audio(self, client: AsyncClient) -> None:
+        speaker = await person(client, "Speaker")
+
+        response = await client.post(
+            "/v1/ai/transcribe",
+            files={"audio": ("notes.pdf", b"%PDF-1.4 not audio", "application/pdf")},
+            headers=auth_headers(speaker),
+        )
+
+        assert response.status_code == 422, response.text
+
+    async def test_refuses_an_oversized_recording(self, client: AsyncClient) -> None:
+        """Bounded on the server, not on the client's word for it."""
+        speaker = await person(client, "Speaker")
+
+        response = await client.post(
+            "/v1/ai/transcribe",
+            files={"audio": ("long.webm", b"0" * (8 * 1024 * 1024 + 64), "audio/webm")},
+            headers=auth_headers(speaker),
+        )
+
+        assert response.status_code == 422, response.text
+
+    async def test_refuses_empty_audio(self, client: AsyncClient) -> None:
+        speaker = await person(client, "Speaker")
+
+        response = await client.post(
+            "/v1/ai/transcribe",
+            files={"audio": ("silence.webm", b"", "audio/webm")},
+            headers=auth_headers(speaker),
+        )
+
+        assert response.status_code == 422, response.text
+
+    async def test_requires_a_signed_in_speaker(self, client: AsyncClient) -> None:
+        response = await client.post(
+            "/v1/ai/transcribe",
+            files={"audio": ("utterance.webm", b"0" * 128, "audio/webm")},
+        )
+
+        assert response.status_code == 401, response.text
+
+    async def test_contact_names_are_handed_to_the_recogniser(
+        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The single biggest lever on proper-name accuracy.
+
+        "Abhilash" is in no general language model. An engine that is never
+        told the name returns something that merely rhymes with it, and the
+        resolver is then asked to match a word nobody said.
+        """
+        from toktok.modules.ai_router import router as ai_router
+        from toktok.providers.interfaces import Transcript
+
+        seen: dict[str, Any] = {}
+
+        class RecordingAsr:
+            name = "recording"
+
+            async def transcribe(
+                self,
+                audio: bytes,
+                *,
+                mime_type: str,
+                language_hint: str | None = None,
+                phrase_hints: list[str] | None = None,
+            ) -> Transcript:
+                seen["phrase_hints"] = phrase_hints or []
+                seen["language_hint"] = language_hint
+                seen["mime_type"] = mime_type
+                return Transcript(
+                    text="send this to Abhilash", language="te-IN", confidence=0.9, duration_ms=1200
+                )
+
+        monkeypatch.setattr(ai_router, "get_asr_provider", lambda language=None: RecordingAsr())
+
+        speaker = await person(client, "Speaker")
+        await address_book(client, speaker, "Abhilash", "Uday")
+
+        response = await client.post(
+            "/v1/ai/transcribe",
+            data={"language": "te-IN"},
+            files={"audio": ("utterance.webm", b"0" * 512, "audio/webm")},
+            headers=auth_headers(speaker),
+        )
+
+        assert response.status_code == 200, response.text
+        assert set(seen["phrase_hints"]) >= {"Abhilash", "Uday"}
+        assert seen["language_hint"] == "te-IN"
+        # The codec parameter is stripped: engines want the base type.
+        assert seen["mime_type"] == "audio/webm"
+        # A real engine is not a stub, and the interface must not say it is.
+        assert response.json()["stub"] is False

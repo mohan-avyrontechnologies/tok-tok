@@ -2,11 +2,15 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { useAuth } from '@/lib/auth';
+
+/** Each element trails the one above it, so the form assembles in reading
+ *  order instead of appearing all at once. */
+const reveal = (ms: number) => ({ '--tt-reveal-delay': `${ms}ms` }) as CSSProperties;
 
 export default function SignInPage() {
   const { signIn, status } = useAuth();
@@ -37,52 +41,62 @@ export default function SignInPage() {
 
   return (
     <div className="flex flex-col gap-7">
-      <header className="flex flex-col gap-2">
+      <header className="tt-reveal flex flex-col gap-2" style={reveal(80)}>
         <h1 className="text-[28px] font-bold tracking-tight text-ink">Welcome back</h1>
         <p className="text-[15px] text-ink-mid">Sign in to pick up your conversations.</p>
       </header>
 
       <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-1">
-        <Field
-          label="Email"
-          type="email"
-          name="email"
-          autoComplete="email"
-          placeholder="you@example.com"
-          required
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-        />
-        <Field
-          label="Password"
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          placeholder="Your password"
-          required
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-        />
+        <div className="tt-reveal" style={reveal(180)}>
+          <Field
+            label="Email"
+            type="email"
+            name="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </div>
+        <div className="tt-reveal" style={reveal(250)}>
+          <Field
+            label="Password"
+            type="password"
+            name="password"
+            autoComplete="current-password"
+            placeholder="Your password"
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </div>
 
         {error && (
           <div
             role="alert"
-            className="mb-3 rounded-lg border border-danger bg-danger-wash px-3.5 py-2.5 text-[13.5px] text-danger"
+            className="tt-reveal mb-3 rounded-lg border border-danger bg-danger-wash px-3.5 py-2.5 text-[13.5px] text-danger"
           >
             {error}
           </div>
         )}
 
-        <Button type="submit" loading={submitting} className="w-full">
-          {submitting ? 'Signing in' : 'Sign in'}
-        </Button>
+        <div className="tt-reveal" style={reveal(320)}>
+          <Button
+            type="submit"
+            loading={submitting}
+            className="w-full hover:-translate-y-px"
+          >
+            {submitting ? 'Signing in' : 'Sign in'}
+          </Button>
+        </div>
       </form>
 
-      <p className="text-center text-[14px] text-ink-mid">
+      <p className="tt-reveal text-center text-[14px] text-ink-mid" style={reveal(400)}>
         New to Tok-Tok?{' '}
         <Link
           href="/sign-up"
-          className="font-semibold text-accent-ink underline-offset-4 hover:underline"
+          className="font-semibold text-accent-ink underline-offset-4 transition-opacity hover:underline hover:opacity-80"
         >
           Create an account
         </Link>

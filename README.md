@@ -3,11 +3,13 @@
 An AI voice-routed chat platform. You speak in your own language, and Tok-Tok
 works out who the message is for and delivers it there.
 
-**Status: P6 — regional languages.** English, Hindi and Telugu: the interface
-speaks all three, messages can be translated into the reader's own language
-and read back, and each language can name its own speech engine. Recognition,
-synthesis and translation all run through stub adapters until real credentials
-exist — the seams are real, the vendors are not yet.
+**Status: P7 — voice routing, end to end.** Hold the microphone, say a thought
+and who it is for, and the message arrives there. Recording, transcription,
+intent extraction, recipient resolution, confirmation and delivery are now one
+flow with an undo window on the end. Recognition, synthesis and translation
+still run through stub adapters until real credentials exist — the seams are
+real, the vendors are not yet, and with no engine configured the panel asks for
+typed words rather than passing placeholder text off as heard speech.
 
 ---
 
@@ -314,6 +316,22 @@ question.
 Groups are never sent to unprompted, however certain the name match. One wrong
 word reaches everyone.
 
+### The panel
+
+`POST /v1/ai/transcribe` is deliberately separate from `/v1/ai/route`. The
+speaker sees the words before anything is resolved, so a misheard name is
+fixable *before* it becomes a delivery rather than after. Contact names and
+their stored variants are handed to the recogniser as phrase hints — the
+single biggest lever on proper-name accuracy, since "Abhilash" appears in no
+general language model.
+
+The interface names its stages — listening, making out the words, working out
+who this is for, sending — because those fail differently, and someone who can
+see which one is happening can tell "it did not catch my words" apart from "it
+does not know that name". When every name resolves, the message sends on its
+own and a countdown offers it back; the server tolerates twice the window it
+advertises, so a slow network cannot turn a fair undo into a refusal.
+
 ### Accuracy
 
 `pytest services/api/tests/test_resolver.py -s` prints the figure. The
@@ -370,9 +388,12 @@ untranslated message that looks translated is worse than one that admits it.
 
 Intent extraction falls back to a deliberately conservative rule-based parser
 that recognises explicit routing phrases in English, Hindi and Telugu and
-declines otherwise.
+declines otherwise. It reads both word orders — "send this to X" puts the
+message first, "tell X that …" puts it last — and treats the danda (`।`) as a
+full stop, because that is how a sentence ends in Devanagari and Telugu.
 
-Six of the thirteen module packages still contain only a router and a
-docstring naming the phase that fills them in.
+Five of the fourteen module packages — `admin`, `audit`, `documents`,
+`notifications` and `realtime` — still contain only a router and a docstring
+naming the phase that fills them in.
 
 See the delivery plan for the full phase breakdown.

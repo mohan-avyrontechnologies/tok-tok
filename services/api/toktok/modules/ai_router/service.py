@@ -28,7 +28,8 @@ from toktok.db.models import AiRouting, AuditLog, Contact, Conversation, Convers
 from toktok.logging import get_logger
 from toktok.modules.ai_router.schemas import RoutingCandidateOut, RoutingOut, RoutingTargetOut
 from toktok.modules.conversations.service import ConversationService
-from toktok.providers.interfaces import LlmProvider
+from toktok.modules.media.rules import ALLOWED_TYPES
+from toktok.providers.interfaces import AsrProvider, LlmProvider, Transcript
 
 log = get_logger(__name__)
 
@@ -38,6 +39,15 @@ UNDO_WINDOW_SECONDS = 5
 
 # A routing nobody confirms is not left hanging forever.
 ROUTING_EXPIRY_MINUTES = 30
+
+# A routing utterance is a sentence, not a voice note. The 25 MB attachment
+# cap is the wrong shape here: this audio rides on the request itself, and
+# anything near a minute of speech fits comfortably under this.
+MAX_UTTERANCE_BYTES = 8 * 1024 * 1024
+
+# Names handed to the recogniser as hints. Capped because engines charge
+# for — and get worse at — unbounded hint lists.
+MAX_PHRASE_HINTS = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +115,66 @@ class VoiceRoutingService:
             if conversation.title
         )
         return candidates
+
+    # -- hearing ----------------------------------------------------------
+    async def phrase_hints(self, user_id: str) -> list[str]:
+        """Names to bias the recogniser toward.
+
+        This is the single biggest lever on proper-name accuracy in
+        code-mixed speech: "Abhilash" is not in any general language model,
+        and an engine that has never been told the name will return
+        something that merely rhymes with it. Nicknames and stored variants
+        go in too, because the speaker may use any of them.
+        """
+        hints: list[str] = []
+        seen: set[str] = set()
+        for candidate in await self.candidates_for(user_id):
+            for name in (candidate.display_name, *candidate.name_variants):
+                cleaned = name.strip()
+                key = cleaned.casefold()
+                if cleaned and key not in seen:
+                    seen.add(key)
+                    hints.append(cleaned)
+        return hints[:MAX_PHRASE_HINTS]
+
+    async def transcribe(
+        self,
+        *,
+        user_id: str,
+        audio: bytes,
+        mime_type: str,
+        asr: AsrProvider,
+        language: str | None = None,
+    ) -> Transcript:
+        """Turn recorded speech into words.
+
+        Validation happens here rather than at the edge because the size and
+        type rules are part of what the pipeline guarantees, not a detail of
+        how the bytes arrived.
+        """
+        if not audio:
+            raise ValidationError("No audio arrived. Try recording again.")
+        if len(audio) > MAX_UTTERANCE_BYTES:
+            raise ValidationError("That recording is too long. Keep it under a minute.")
+
+        base = mime_type.split(";")[0].strip().lower()
+        if base not in ALLOWED_TYPES["audio"]:
+            raise ValidationError(f"{base or 'That file'} is not an audio format we can read.")
+
+        transcript = await asr.transcribe(
+            audio,
+            mime_type=base,
+            language_hint=language or self.settings.default_language,
+            phrase_hints=await self.phrase_hints(user_id),
+        )
+        log.info(
+            "ai_router.transcribed",
+            provider=asr.name,
+            language=transcript.language,
+            confidence=transcript.confidence,
+            bytes=len(audio),
+        )
+        return transcript
 
     # -- the pipeline -----------------------------------------------------
     async def route(

@@ -130,6 +130,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ai/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a recorded utterance into words
+         * @description The first stage of the pipeline.
+         *
+         *     Kept separate from ``/route`` rather than folded into one call, because
+         *     the speaker gets to see and correct the words before anything is
+         *     resolved — a misheard name should be fixable before it becomes a
+         *     delivery rather than after.
+         *
+         *     The engine is chosen per language: whichever adapter hears Telugu best
+         *     is not necessarily the one that hears Hindi best.
+         */
+        post: operations["transcribe_v1_ai_transcribe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/login": {
         parameters: {
             query?: never;
@@ -760,6 +788,16 @@ export interface components {
             /** Upload Url */
             upload_url: string;
         };
+        /** Body_transcribe_v1_ai_transcribe_post */
+        Body_transcribe_v1_ai_transcribe_post: {
+            /**
+             * Audio
+             * @description The recorded utterance.
+             */
+            audio: string;
+            /** Language */
+            language?: string | null;
+        };
         /** ChangeRoleRequest */
         ChangeRoleRequest: {
             /** @default member */
@@ -1282,6 +1320,29 @@ export interface components {
             /** Url */
             url: string | null;
         };
+        /**
+         * TranscriptOut
+         * @description What the recogniser heard.
+         *
+         *     ``stub`` is part of the contract rather than an implementation detail:
+         *     with no engine configured the pipeline still runs end to end, and the
+         *     interface has to be able to say "type what you said" instead of showing
+         *     placeholder text as though it were heard speech.
+         */
+        TranscriptOut: {
+            /** Confidence */
+            confidence: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Language */
+            language: string;
+            /** Provider */
+            provider: string;
+            /** Stub */
+            stub: boolean;
+            /** Text */
+            text: string;
+        };
         /** TranslatedMessage */
         TranslatedMessage: {
             /** Cached */
@@ -1583,6 +1644,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    transcribe_v1_ai_transcribe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_transcribe_v1_ai_transcribe_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptOut"];
+                };
             };
             /** @description Validation Error */
             422: {

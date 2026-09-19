@@ -74,3 +74,22 @@ class RoutingDelivery(BaseModel):
     conversation_ids: list[str]
     auto_sent: bool
     undo_seconds: int
+
+
+class TranscriptOut(BaseModel):
+    """What the recogniser heard.
+
+    ``stub`` is part of the contract rather than an implementation detail:
+    with no engine configured the pipeline still runs end to end, and the
+    interface has to be able to say "type what you said" instead of showing
+    placeholder text as though it were heard speech.
+    """
+
+    text: str
+    language: str
+    # 0.0 from the stub. Shown to the speaker rather than hidden, for the
+    # same reason recipient confidence is.
+    confidence: float
+    duration_ms: int
+    provider: str
+    stub: bool
