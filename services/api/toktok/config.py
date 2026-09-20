@@ -88,6 +88,21 @@ class Settings(BaseSettings):
     translation_driver: ProviderDriver = "stub"
     storage_driver: ProviderDriver = "s3"
 
+    # --- Sarvam (speech) ---
+    # Absent by default so the stack still boots keyless. The adapter refuses
+    # to construct without it rather than failing on the first recording,
+    # which is the difference between a startup error naming the missing
+    # setting and a user being told "that recording could not be read".
+    sarvam_api_key: str | None = None
+    sarvam_base_url: str = "https://api.sarvam.ai"
+    # Saaras is the speech *translation* model: Indic speech in, English text
+    # out, in one call. That is the whole reason the interface never has to
+    # hold regional-language text — see providers/sarvam.py.
+    sarvam_stt_model: str = "saaras:v3"
+    # Generous: a minute of audio over a slow uplink plus the model's own
+    # latency. Shorter than this and a legitimate recording times out.
+    sarvam_timeout_seconds: float = 60.0
+
     # --- languages (the registry P6 expands) ---
     default_language: str = "en-IN"
     supported_languages: CsvList = Field(default_factory=lambda: ["en-IN", "hi-IN", "te-IN"])

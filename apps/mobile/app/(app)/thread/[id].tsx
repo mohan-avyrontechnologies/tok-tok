@@ -1,0 +1,495 @@
+/**
+ * One conversation.
+ *
+ * The send path is optimistic: the bubble appears the moment you press send,
+ * carrying a client-minted ULID. The server echoes that same id back, so the
+ * confirmation replaces the placeholder rather than appearing beside it —
+ * `mergeMessages` is the single rule that decides, shared in spirit with the
+ * web app so the two clients cannot disagree about which copy wins.
+ *
+ * The list is inverted. That is not a style choice: an inverted FlatList keeps
+ * its scroll anchored to the newest message when the keyboard opens and when
+ * a message arrives, which is what makes the thread behave the way every
+ * other messaging app on the phone behaves.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
+
+import { Composer } from '@/components/composer';
+import { VoiceSheet } from '@/components/voice-sheet';
+import { Avatar, ConnectionBanner, Screen, Skeleton } from '@/components/ui';
+import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import {
+  conversationTitle,
+  formatDayLabel,
+  formatTime,
+  highestSeq,
+  mergeMessages,
+  otherMember,
+  type ConversationSummary,
+  type PendingMessage,
+} from '@/lib/chat';
+import { useSocket, useSocketEvent } from '@/lib/socket';
+import { useTheme, type as typeScale } from '@/lib/theme';
+import { newId } from '@/lib/ulid';
+
+/** How long a typing indicator survives without another ping. */
+const TYPING_TTL_MS = 4000;
+
+export default function Thread() {
+  const theme = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  const { emit, state, epoch } = useSocket();
+  const { id } = useLocalSearchParams<{ id: string }>();
+
+  const [conversation, setConversation] = useState<ConversationSummary | null>(null);
+  const [messages, setMessages] = useState<PendingMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [peerTyping, setPeerTyping] = useState(false);
+  const [online, setOnline] = useState<boolean | undefined>(undefined);
+  const [speaking, setSpeaking] = useState(false);
+
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readSent = useRef(0);
+
+  const viewerId = user?.id ?? '';
+  const title = conversation ? conversationTitle(conversation, viewerId) : '';
+  const other = conversation ? otherMember(conversation, viewerId) : undefined;
+
+  // --- loading -------------------------------------------------------------
+  const load = useCallback(async () => {
+    if (!id) return;
+    try {
+      const [details, page] = await Promise.all([
+        api.GET('/v1/conversations/{conversation_id}', { params: { path: { conversation_id: id } } }),
+        api.GET('/v1/conversations/{conversation_id}/messages', {
+          params: { path: { conversation_id: id }, query: { limit: 40 } },
+        }),
+      ]);
+      if (details.data) setConversation(details.data as ConversationSummary);
+      if (page.data) {
+        setMessages((current) => mergeMessages(current, page.data.messages as PendingMessage[]));
+        setHasMore(page.data.has_more);
+      }
+    } catch {
+      // Keep whatever is already rendered rather than blanking the thread.
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load, epoch]);
+
+  // Joining is only needed for a conversation created after this socket
+  // connected; the server joins the rest at connect time. Harmless otherwise.
+  useEffect(() => {
+    if (!id || state !== 'connected') return;
+    void emit('conversation:join', { conversation_id: id });
+  }, [id, state, emit]);
+
+  const loadOlder = useCallback(async () => {
+    if (!id || loadingMore || !hasMore) return;
+    const oldest = messages.find((m) => !m.pending);
+    if (!oldest) return;
+
+    setLoadingMore(true);
+    try {
+      const page = await api.GET('/v1/conversations/{conversation_id}/messages', {
+        params: { path: { conversation_id: id }, query: { before_seq: oldest.seq, limit: 40 } },
+      });
+      if (page.data) {
+        setMessages((current) => mergeMessages(current, page.data.messages as PendingMessage[]));
+        setHasMore(page.data.has_more);
+      }
+    } catch {
+      // Scrollback failing is recoverable by trying again; nothing to undo.
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [id, loadingMore, hasMore, messages]);
+
+  // --- live ----------------------------------------------------------------
+  useSocketEvent('message:new', (payload) => {
+    if (payload.conversation_id !== id) return;
+    setMessages((current) => mergeMessages(current, [payload as unknown as PendingMessage]));
+    if (payload.sender_id !== viewerId) setPeerTyping(false);
+  });
+
+  useSocketEvent('message:updated', (payload) => {
+    if (payload.conversation_id !== id) return;
+    setMessages((current) =>
+      current.map((m) =>
+        m.id === payload.id
+          ? { ...m, body: payload.body ?? m.body, deleted_at: payload.deleted_at ?? m.deleted_at }
+          : m,
+      ),
+    );
+  });
+
+  useSocketEvent('receipt:update', (payload) => {
+    if (payload.conversation_id !== id) return;
+    setConversation((current) =>
+      current
+        ? {
+            ...current,
+            members: current.members.map((m) =>
+              m.user_id === payload.user_id
+                ? { ...m, last_read_seq: payload.last_read_seq ?? m.last_read_seq }
+                : m,
+            ),
+          }
+        : current,
+    );
+  });
+
+  useSocketEvent('typing:start', (payload) => {
+    if (payload.conversation_id !== id || payload.user_id === viewerId) return;
+    setPeerTyping(true);
+    if (typingTimer.current) clearTimeout(typingTimer.current);
+    // Self-expiring: a "typing:stop" can be lost, and an indicator stuck on
+    // for ever is worse than one that disappears a moment early.
+    typingTimer.current = setTimeout(() => setPeerTyping(false), TYPING_TTL_MS);
+  });
+
+  useSocketEvent('typing:stop', (payload) => {
+    if (payload.conversation_id !== id || payload.user_id === viewerId) return;
+    setPeerTyping(false);
+  });
+
+  useSocketEvent('presence:update', (payload) => {
+    if (other && payload.user_id === other.user_id) setOnline(payload.status === 'online');
+  });
+
+  // --- read receipts -------------------------------------------------------
+  // Advance the watermark when the newest message is on screen. Receipts move
+  // a watermark rather than naming each message, so this is one event however
+  // far behind the reader was.
+  useEffect(() => {
+    if (!id || state !== 'connected') return;
+    const top = highestSeq(messages);
+    if (top > 0 && top > readSent.current) {
+      readSent.current = top;
+      void emit('message:read', { conversation_id: id, last_read_seq: top });
+    }
+  }, [messages, id, state, emit]);
+
+  // --- sending -------------------------------------------------------------
+  const send = useCallback(
+    async (body: string) => {
+      if (!id || !user) return;
+      const messageId = newId();
+
+      const optimistic: PendingMessage = {
+        id: messageId,
+        conversation_id: id,
+        sender_id: user.id,
+        seq: 0,
+        type: 'text',
+        body,
+        reply_to_id: null,
+        created_at: new Date().toISOString(),
+        edited_at: null,
+        deleted_at: null,
+        meta: {},
+        attachments: [],
+        voice: null,
+        pending: true,
+      };
+      setMessages((current) => mergeMessages(current, [optimistic]));
+
+      const ack = await emit('message:send', {
+        id: messageId,
+        conversation_id: id,
+        type: 'text',
+        body,
+        reply_to_id: null,
+        attachment_ids: [],
+      });
+
+      if (ack.ok && ack.data) {
+        setMessages((current) =>
+          mergeMessages(current, [{ ...(ack.data as PendingMessage), pending: false }]),
+        );
+      } else {
+        // Marked failed rather than removed: the text the person wrote is
+        // still theirs, and a retry reuses the same id.
+        setMessages((current) =>
+          current.map((m) => (m.id === messageId ? { ...m, pending: false, failed: true } : m)),
+        );
+      }
+    },
+    [id, user, emit],
+  );
+
+  const notifyTyping = useCallback(() => {
+    if (!id || state !== 'connected') return;
+    void emit('typing:ping', { conversation_id: id });
+  }, [id, state, emit]);
+
+  // --- rendering -----------------------------------------------------------
+  /**
+   * Newest first, because the list is inverted. Day separators are attached
+   * to the row that opens a day, computed here so the row component stays
+   * a pure function of its own props.
+   */
+  const rows = useMemo(() => {
+    const ordered = [...messages].reverse();
+    return ordered.map((message, index) => {
+      const older = ordered[index + 1];
+      const newDay =
+        !older || new Date(older.created_at).toDateString() !== new Date(message.created_at).toDateString();
+      const previousSameSender = older?.sender_id === message.sender_id && !newDay;
+      return { message, dayLabel: newDay ? formatDayLabel(message.created_at) : null, grouped: previousSameSender };
+    });
+  }, [messages]);
+
+  const lastReadByOthers = useMemo(() => {
+    if (!conversation) return 0;
+    const others = conversation.members.filter((m) => m.user_id !== viewerId);
+    if (others.length === 0) return 0;
+    return Math.max(...others.map((m) => m.last_read_seq));
+  }, [conversation, viewerId]);
+
+  return (
+    <Screen>
+      {/* Header */}
+      <View
+        style={{
+          paddingTop: insets.top + theme.space[2],
+          paddingBottom: theme.space[3],
+          paddingHorizontal: theme.space[3],
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: theme.space[3],
+          backgroundColor: theme.color.surface,
+          borderBottomWidth: 1,
+          borderBottomColor: theme.color.ruleSoft,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={() => router.back()}
+          hitSlop={12}
+          style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Text style={{ fontSize: 26, color: theme.color.accentInk, marginTop: -3 }}>‹</Text>
+        </Pressable>
+
+        {loading ? (
+          <Skeleton width={140} height={16} />
+        ) : (
+          <>
+            <Avatar name={title} size={36} online={online} />
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={1} style={[typeScale.bodyMedium, { color: theme.color.ink }]}>
+                {title}
+              </Text>
+              {peerTyping ? (
+                <Animated.Text
+                  entering={FadeIn.duration(160)}
+                  style={[typeScale.caption, { color: theme.color.accentInk }]}
+                >
+                  typing…
+                </Animated.Text>
+              ) : online ? (
+                <Text style={[typeScale.caption, { color: theme.color.presence }]}>Online</Text>
+              ) : null}
+            </View>
+          </>
+        )}
+      </View>
+
+      <ConnectionBanner state={state} />
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        {loading ? (
+          <BubbleSkeletons />
+        ) : (
+          <FlatList
+            data={rows}
+            inverted
+            keyExtractor={(row) => row.message.id}
+            keyboardDismissMode="interactive"
+            contentContainerStyle={{ paddingVertical: theme.space[4], paddingHorizontal: theme.space[4] }}
+            onEndReached={() => void loadOlder()}
+            onEndReachedThreshold={0.4}
+            ListFooterComponent={
+              loadingMore ? (
+                <View style={{ paddingVertical: theme.space[4] }}>
+                  <ActivityIndicator color={theme.color.accent} />
+                </View>
+              ) : null
+            }
+            renderItem={({ item }) => (
+              <Bubble
+                message={item.message}
+                mine={item.message.sender_id === viewerId}
+                grouped={item.grouped}
+                dayLabel={item.dayLabel}
+                readByOthers={item.message.seq > 0 && item.message.seq <= lastReadByOthers}
+              />
+            )}
+          />
+        )}
+
+        <Composer onSend={send} onTyping={notifyTyping} onVoice={() => setSpeaking(true)} />
+      </KeyboardAvoidingView>
+
+      {/* Voice routing addresses its own message, so it is not scoped to
+          this conversation — it may well end up somewhere else. The
+          reload afterwards picks up whatever it did. */}
+      {speaking && (
+        <VoiceSheet onClose={() => setSpeaking(false)} onDelivered={() => void load()} />
+      )}
+    </Screen>
+  );
+}
+
+function Bubble({
+  message,
+  mine,
+  grouped,
+  dayLabel,
+  readByOthers,
+}: {
+  message: PendingMessage;
+  mine: boolean;
+  grouped: boolean;
+  dayLabel: string | null;
+  readByOthers: boolean;
+}) {
+  const theme = useTheme();
+  const deleted = Boolean(message.deleted_at);
+
+  return (
+    <View>
+      {/* Inverted list: the separator renders below its row in tree order,
+          which is above it on screen. */}
+      <Animated.View entering={FadeInDown.duration(200).springify().damping(30)}>
+        <View
+          style={{
+            alignSelf: mine ? 'flex-end' : 'flex-start',
+            maxWidth: '82%',
+            marginTop: grouped ? 2 : theme.space[3],
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: mine ? theme.color.bubbleSelf : theme.color.bubbleOther,
+              borderRadius: theme.radius.bubble,
+              // The corner nearest the speaker is squared off, which is what
+              // makes a run of grouped bubbles read as one utterance.
+              borderBottomRightRadius: mine && !grouped ? 4 : theme.radius.bubble,
+              borderBottomLeftRadius: !mine && !grouped ? 4 : theme.radius.bubble,
+              paddingHorizontal: theme.space[4],
+              paddingVertical: theme.space[3],
+              borderWidth: mine ? 0 : 1,
+              borderColor: theme.color.ruleSoft,
+              opacity: message.pending ? 0.65 : 1,
+            }}
+          >
+            <Text
+              style={[
+                typeScale.body,
+                {
+                  color: deleted ? theme.color.inkSoft : theme.color.ink,
+                  fontStyle: deleted ? 'italic' : 'normal',
+                },
+              ]}
+            >
+              {deleted ? 'This message was deleted' : (message.body ?? '')}
+            </Text>
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                alignSelf: 'flex-end',
+                marginTop: 2,
+              }}
+            >
+              <Text style={[typeScale.caption, { color: theme.color.inkSoft, fontSize: 10 }]}>
+                {formatTime(message.created_at)}
+              </Text>
+              {mine && (
+                <Text
+                  style={{
+                    fontSize: 11,
+                    color: message.failed
+                      ? theme.color.danger
+                      : readByOthers
+                        ? theme.color.presence
+                        : theme.color.inkSoft,
+                  }}
+                >
+                  {/* One glyph per state, so the whole delivery story is a
+                      single character: sending, sent, read, failed. */}
+                  {message.failed ? '!' : message.pending ? '○' : readByOthers ? '✓✓' : '✓'}
+                </Text>
+              )}
+            </View>
+          </View>
+        </View>
+      </Animated.View>
+
+      {dayLabel && (
+        <View style={{ alignItems: 'center', paddingVertical: theme.space[4] }}>
+          <Text
+            style={[
+              typeScale.caption,
+              {
+                color: theme.color.inkSoft,
+                textTransform: 'uppercase',
+                letterSpacing: 0.8,
+              },
+            ]}
+          >
+            {dayLabel}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function BubbleSkeletons() {
+  const theme = useTheme();
+  const widths = [62, 44, 76, 38, 58] as const;
+  return (
+    <View style={{ flex: 1, padding: theme.space[4], gap: theme.space[3], justifyContent: 'flex-end' }}>
+      {widths.map((width, index) => (
+        <View key={index} style={{ alignSelf: index % 2 === 0 ? 'flex-start' : 'flex-end' }}>
+          <Skeleton
+            width={`${width}%` as `${number}%`}
+            height={40}
+            radius={theme.radius.bubble}
+            style={{ minWidth: 120 }}
+          />
+        </View>
+      ))}
+    </View>
+  );
+}

@@ -1,0 +1,322 @@
+"""The reminder grammar, against a fixed clock.
+
+Pure functions, no database and no infrastructure, so these run in the
+default suite. Every test pins ``now`` explicitly: "tomorrow at 10 AM" is
+only checkable if the test controls what today is, and a suite that used the
+real clock would start failing on a Sunday or in a different month.
+
+The reference moment throughout is **Sunday 20 September 2026, 14:00 IST**.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+
+from toktok.core import reminders as rules
+
+TZ = "Asia/Kolkata"
+ZONE = rules.resolve_zone(TZ)
+
+# Sunday 20 Sep 2026, 14:00 IST == 08:30 UTC.
+NOW = dt.datetime(2026, 9, 20, 8, 30, tzinfo=dt.UTC)
+
+
+def local(request_due: dt.datetime) -> dt.datetime:
+    """A due instant as the user's own wall clock reads it."""
+    return request_due.astimezone(ZONE)
+
+
+def parse(text: str) -> rules.ReminderRequest:
+    return rules.parse(text, now=NOW, timezone=TZ)
+
+
+class TestTheBriefsExamples:
+    """Every example the feature was specified with, verbatim."""
+
+    def test_tomorrow_at_a_time(self) -> None:
+        result = parse("Remind me tomorrow at 10 AM to call Abhilash.")
+        assert result.action == "create"
+        assert result.title == "Call Abhilash"
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == "Mon 21 Sep 10:00"
+        assert result.recurrence is None
+
+    def test_today_at_a_time(self) -> None:
+        result = parse("Remind me today at 8 PM to submit the report.")
+        assert result.title == "Submit the report"
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == "Sun 20 Sep 20:00"
+
+    def test_a_relative_duration(self) -> None:
+        result = parse("Remind me in 30 minutes to check the server.")
+        assert result.title == "Check the server"
+        assert result.due_at == NOW + dt.timedelta(minutes=30)
+
+    def test_a_weekly_repeat(self) -> None:
+        result = parse("Remind me every Monday at 9 AM about the team meeting.")
+        assert result.title == "Team meeting"
+        assert result.recurrence == rules.Recurrence("weekly", by_weekday=(0,), hour=9, minute=0)
+        # The first firing is the coming Monday, not today.
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == "Mon 21 Sep 09:00"
+
+    def test_an_explicit_date(self) -> None:
+        result = parse("Remind me on September 25 at 6 PM to pay the electricity bill.")
+        assert result.title == "Pay the electricity bill"
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == "Fri 25 Sep 18:00"
+
+
+class TestNaturalDates:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Remind me in 2 hours to check the build", "Sun 20 Sep 16:00"),
+            ("Remind me tonight to lock up", "Sun 20 Sep 20:00"),
+            ("Remind me tomorrow evening to water the plants", "Mon 21 Sep 18:00"),
+            ("Remind me on Friday at 6 PM to call mom", "Fri 25 Sep 18:00"),
+            ("Remind me next Monday at 9 AM to file the return", "Mon 28 Sep 09:00"),
+            ("Remind me on 25 September at 7 AM to pack", "Fri 25 Sep 07:00"),
+            ("Remind me at 11 PM to sleep", "Sun 20 Sep 23:00"),
+            ("Remind me in 3 days at 10 AM to follow up", "Wed 23 Sep 10:00"),
+        ],
+    )
+    def test_each_shape_lands_on_the_right_instant(self, text: str, expected: str) -> None:
+        result = parse(text)
+        assert result.due_at is not None, result.question
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == expected
+
+    def test_a_named_day_that_already_passed_this_week_goes_to_next_week(self) -> None:
+        """Today is Sunday; "Friday" means the Friday ahead, not two days ago."""
+        result = parse("Remind me on Friday at 9 AM to send the invoice")
+        assert local(result.due_at).strftime("%a %d %b") == "Fri 25 Sep"
+
+    def test_a_clock_time_already_past_today_rolls_to_tomorrow(self) -> None:
+        """It is 2 PM. "At 9 AM" cannot mean nine o'clock this morning."""
+        result = parse("Remind me at 9 AM to stretch")
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == "Mon 21 Sep 09:00"
+
+    def test_a_bare_evening_hour_is_read_as_the_evening(self) -> None:
+        """ "At 6" in a reminder means six in the evening, not six at dawn."""
+        result = parse("Remind me at 6 to leave")
+        assert local(result.due_at).hour == 18
+
+    def test_a_date_already_past_this_year_means_next_year(self) -> None:
+        result = parse("Remind me on January 3 at 10 AM to renew the licence")
+        assert local(result.due_at).year == 2027
+
+    def test_an_impossible_date_is_not_a_reminder(self) -> None:
+        result = parse("Remind me on February 30 at 10 AM to do the thing")
+        assert result.needs_clarification
+
+
+class TestRecurrence:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Remind me every day at 9 AM to take the tablets", "Every day at 9:00 AM"),
+            ("Remind me on weekdays at 8 AM to check email", "Every weekday at 8:00 AM"),
+            ("Remind me every month at 10 AM to pay rent", "Every month on the 1st at 10:00 AM"),
+            (
+                "Remind me on the 5th of every month at 10 AM about the rent",
+                "Every month on the 5th at 10:00 AM",
+            ),
+            (
+                "Remind me every 2 weeks at 11 AM to water the plants",
+                "Every 2 weeks at 11:00 AM",
+            ),
+        ],
+    )
+    def test_rules_describe_themselves_in_english(self, text: str, expected: str) -> None:
+        result = parse(text)
+        assert result.recurrence is not None, result.question
+        assert result.recurrence.describe() == expected
+
+    def test_a_repeat_with_no_clock_uses_a_stated_default(self) -> None:
+        """ "Every Monday" gets 9 AM — and the card says so, which is the point.
+
+        This is the one default in the module. It is defensible because the
+        confirmation card shows "9:00 AM" before anything is created; a
+        *one-off* with no time is refused outright instead.
+        """
+        result = parse("Remind me every Monday about the standup")
+        assert result.recurrence is not None
+        assert result.recurrence.hour == rules.DEFAULT_RECURRING_HOUR
+        assert not result.needs_clarification
+
+    def test_weekly_repeats_walk_the_calendar_not_a_fixed_offset(self) -> None:
+        rule = rules.Recurrence("weekly", by_weekday=(0,), hour=9)
+        first = rules.next_occurrence(rule, after=NOW, zone=ZONE)
+        second = rules.next_occurrence(rule, after=first, zone=ZONE)
+        assert local(first).weekday() == 0
+        assert local(second).weekday() == 0
+        # Both read 9 AM locally, which is the property that matters. The UTC
+        # gap between them is only 168 hours while the offset stays put.
+        assert local(first).hour == local(second).hour == 9
+
+    def test_a_monthly_rule_on_the_31st_clamps_rather_than_skipping(self) -> None:
+        """February has no 31st, and the reminder must still fire in February."""
+        rule = rules.Recurrence("monthly", by_monthday=31, hour=9)
+        january = dt.datetime(2027, 1, 31, 12, tzinfo=dt.UTC)
+        following = rules.next_occurrence(rule, after=january, zone=ZONE)
+        assert local(following).month == 2
+        assert local(following).day == 28
+
+    def test_daily_intervals_are_honoured(self) -> None:
+        rule = rules.Recurrence("daily", interval=3, hour=9)
+        first = rules.next_occurrence(rule, after=NOW, zone=ZONE)
+        second = rules.next_occurrence(rule, after=first, zone=ZONE)
+        assert (local(second).date() - local(first).date()).days == 3
+
+
+class TestItRefusesToGuess:
+    """The behaviour the brief is most explicit about."""
+
+    def test_no_time_at_all_is_a_question_not_a_default(self) -> None:
+        result = parse("Remind me to call the bank")
+        assert result.needs_clarification
+        assert result.due_at is None
+        # And it names the thing back, so the question reads as understanding.
+        assert "Call the bank" in result.question
+
+    def test_a_day_without_an_hour_asks_only_for_the_hour(self) -> None:
+        result = parse("Remind me tomorrow to call the bank")
+        assert result.needs_clarification
+        assert result.title == "Call the bank"
+        assert "time" in result.question.lower()
+
+    def test_a_day_alone_does_not_become_the_title(self) -> None:
+        """ "Remind me tomorrow" must not offer to remind you to "Tomorrow"."""
+        result = parse("Remind me tomorrow")
+        assert result.needs_clarification
+        assert result.title == ""
+
+    def test_a_time_with_no_subject_asks_what_about(self) -> None:
+        result = parse("Remind me tomorrow at 10 AM")
+        assert result.needs_clarification
+        assert result.due_at is not None
+        assert "about" in result.question.lower()
+
+    def test_something_that_is_not_a_reminder_is_left_alone(self) -> None:
+        result = parse("Send this message to Abhilash")
+        assert result.action == "unknown"
+
+
+class TestManagingExistingReminders:
+    def test_asking_for_todays_list(self) -> None:
+        assert parse("What reminders do I have today?").action == "list_today"
+
+    def test_asking_for_upcoming(self) -> None:
+        assert parse("Show my upcoming reminders.").action == "list_upcoming"
+
+    def test_cancelling_by_name(self) -> None:
+        result = parse("Cancel my electricity bill reminder.")
+        assert result.action == "cancel"
+        # The phrase, with the scaffolding removed. Never an id: which row
+        # this means is the service's decision, made against real titles.
+        assert result.match_query == "electricity bill"
+
+    def test_rescheduling_reads_the_new_time(self) -> None:
+        result = parse("Move my meeting reminder to 5 PM.")
+        assert result.action == "reschedule"
+        assert result.match_query == "meeting"
+        assert local(result.due_at).strftime("%H:%M") == "17:00"
+
+    def test_rescheduling_to_another_day_works_too(self) -> None:
+        result = parse("Move the electricity bill reminder to tomorrow at 9 AM")
+        assert result.action == "reschedule"
+        assert result.match_query == "electricity bill"
+        assert local(result.due_at).strftime("%a %d %b %H:%M") == "Mon 21 Sep 09:00"
+
+    def test_rescheduling_with_no_readable_time_asks(self) -> None:
+        result = parse("Move my meeting reminder to later")
+        assert result.action == "reschedule"
+        assert result.needs_clarification
+
+    def test_snoozing_reads_the_duration(self) -> None:
+        result = parse("Snooze this reminder for 30 minutes.")
+        assert result.action == "snooze"
+        assert result.snooze_minutes == 30
+
+    def test_snoozing_does_not_mistake_the_duration_for_the_name(self) -> None:
+        """The bug this shape invites: searching for a reminder called "30
+        minutes" and snoozing nothing."""
+        result = parse("Snooze for 30 minutes")
+        assert result.snooze_minutes == 30
+        assert result.match_query == ""
+
+    def test_snoozing_a_named_reminder_keeps_both_halves(self) -> None:
+        result = parse("Snooze my electricity reminder for 15 minutes")
+        assert result.match_query == "electricity"
+        assert result.snooze_minutes == 15
+
+    def test_snoozing_in_hours(self) -> None:
+        assert parse("Snooze for 2 hours").snooze_minutes == 120
+
+    def test_completing(self) -> None:
+        result = parse("Mark my project reminder as done.")
+        assert result.action == "complete"
+        assert result.match_query == "project"
+
+    def test_pausing_and_resuming(self) -> None:
+        assert parse("Pause my standup reminder").action == "pause"
+        assert parse("Resume my standup reminder").action == "resume"
+
+
+class TestTimezones:
+    def test_the_same_sentence_means_different_instants_in_different_zones(self) -> None:
+        """The whole reason the zone travels with the request."""
+        india = rules.parse("Remind me tomorrow at 10 AM to call", now=NOW, timezone="Asia/Kolkata")
+        london = rules.parse(
+            "Remind me tomorrow at 10 AM to call", now=NOW, timezone="Europe/London"
+        )
+        assert india.due_at != london.due_at
+
+    def test_an_unknown_zone_degrades_rather_than_raising(self) -> None:
+        """A client sending a zone we have never heard of gets a reminder at a
+        defensible time, not a 500."""
+        result = rules.parse(
+            "Remind me tomorrow at 10 AM to call", now=NOW, timezone="Mars/Olympus_Mons"
+        )
+        assert result.due_at is not None
+
+    def test_a_recurring_reminder_keeps_its_wall_clock_across_a_dst_change(self) -> None:
+        """9 AM stays 9 AM on both sides of the boundary.
+
+        London is the test rather than Kolkata precisely because India has no
+        daylight saving — a naive "+168 hours" passes everywhere in IST and
+        fails here, which is the bug this guards.
+        """
+        zone = rules.resolve_zone("Europe/London")
+        rule = rules.Recurrence("weekly", by_weekday=(0,), hour=9)
+        # The UK falls back on Sunday 25 October 2026, so this has to start
+        # early enough that the *first* Monday is still on summer time and the
+        # second is not. Straddling the boundary is the whole test: two
+        # firings on the same side of it prove nothing.
+        before = dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC)
+        first = rules.next_occurrence(rule, after=before, zone=zone)
+        second = rules.next_occurrence(rule, after=first, zone=zone)
+        assert first.astimezone(zone).date().isoformat() == "2026-10-19"
+        assert second.astimezone(zone).date().isoformat() == "2026-10-26"
+
+        assert first.astimezone(zone).hour == 9
+        assert second.astimezone(zone).hour == 9
+        # The clocks moved, so these two 9 AMs are 169 hours apart in UTC.
+        assert (second - first) != dt.timedelta(days=7)
+
+
+class TestTitles:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Remind me at 9 AM to call the bank", "Call the bank"),
+            ("remind me at 9 am about the standup", "Standup"),
+            ("Please remind me at 9 AM that I have to renew the pass", "Renew the pass"),
+            ("Set a reminder for 9 AM to pay rent", "Pay rent"),
+            ("Can you remind me at 9 AM to stretch please", "Stretch"),
+        ],
+    )
+    def test_the_title_is_the_subject_and_nothing_else(self, text: str, expected: str) -> None:
+        assert parse(text).title == expected
+
+    def test_a_title_is_bounded(self) -> None:
+        result = parse("Remind me at 9 AM to " + "x" * 500)
+        assert len(result.title) <= rules.MAX_TITLE_LENGTH

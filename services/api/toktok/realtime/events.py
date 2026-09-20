@@ -30,6 +30,11 @@ class ServerEvent(StrEnum):
     VOICE_TRANSCRIBED = "voice:transcribed"
     ROUTING_SUGGESTION = "routing:suggestion"
     CONVERSATION_CREATED = "conversation:created"
+    # A reminder came due. Sent to the owner's own room and nobody else's.
+    REMINDER_DUE = "reminder:due"
+    # A reminder was created, edited, snoozed, completed or cancelled —
+    # possibly on another device. The list this user is looking at is stale.
+    REMINDER_CHANGED = "reminder:changed"
 
 
 class ClientEvent(StrEnum):
@@ -172,6 +177,31 @@ class ConversationJoinPayload(SocketPayload):
     conversation_id: str
 
 
+class ReminderDuePayload(SocketPayload):
+    """A reminder just came due.
+
+    Carries enough to show a banner without a round trip — the title is the
+    whole content of a reminder — and is emitted only into the owner's own
+    room. English, like everything else about a reminder.
+    """
+
+    reminder_id: str
+    title: str
+    due_at: dt.datetime
+    # "Today · 10:00 AM", rendered server-side so every client agrees.
+    due_label: str
+    # True when another firing is already scheduled, so the client can say
+    # "next on Monday" rather than implying this was the last one.
+    recurring: bool
+
+
+class ReminderChangedPayload(SocketPayload):
+    """A reminder moved, on this device or another one."""
+
+    reminder_id: str
+    change: Literal["created", "updated", "snoozed", "completed", "cancelled", "paused", "resumed"]
+
+
 # Consumed by the client generator. Keep in sync with the event enums above.
 SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.MESSAGE_NEW: MessageNewPayload,
@@ -183,6 +213,8 @@ SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.VOICE_TRANSCRIBED: VoiceTranscribedPayload,
     ServerEvent.ROUTING_SUGGESTION: RoutingSuggestionPayload,
     ServerEvent.CONVERSATION_CREATED: ConversationCreatedPayload,
+    ServerEvent.REMINDER_DUE: ReminderDuePayload,
+    ServerEvent.REMINDER_CHANGED: ReminderChangedPayload,
 }
 
 CLIENT_EVENT_PAYLOADS: dict[ClientEvent, type[BaseModel]] = {

@@ -1,0 +1,690 @@
+"""Reminders.
+
+    understand -> confirm -> store -> fire -> repeat
+
+The same shape as voice routing, pointed at a clock instead of at a person,
+and obeying the equivalent rule: **nothing is created or changed at a time the
+user did not agree to.** Parsing never writes. Every action that targets an
+existing reminder resolves a phrase to rows, and when more than one row
+matches it stops and asks rather than picking.
+
+Ownership is absolute. Every query is filtered by ``user_id``, and ``load``
+answers "no such reminder" for somebody else's — not "forbidden", which would
+confirm it exists.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import cast
+
+from sqlalchemy import Select, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from toktok.config import Settings
+from toktok.core import reminders as rules
+from toktok.core.errors import NotFoundError, ValidationError
+from toktok.core.ids import new_id
+from toktok.db.models import AuditLog, Reminder, User
+from toktok.logging import get_logger
+from toktok.modules.reminders.schemas import (
+    RecurrenceIn,
+    RecurrenceOut,
+    ReminderOut,
+    ReminderPreview,
+)
+from toktok.providers.interfaces import LlmProvider
+
+log = get_logger(__name__)
+
+# How far ahead "upcoming" reaches. Long enough to cover a planned week,
+# short enough that a daily reminder does not bury everything else.
+UPCOMING_DAYS = 30
+
+# A single listing is a screen, not a data export.
+MAX_LIST = 200
+
+# How close two matches have to be before a phrase is treated as ambiguous.
+# Deliberately not a similarity threshold: any two rows whose titles both
+# contain the phrase are ambiguous, full stop. Ranking them and taking the
+# best would be exactly the silent guess the brief forbids.
+MAX_MATCHES_SHOWN = 10
+
+
+class ReminderService:
+    def __init__(self, db: AsyncSession, settings: Settings, llm: LlmProvider) -> None:
+        self.db = db
+        self.settings = settings
+        self.llm = llm
+
+    # -- the user's zone --------------------------------------------------
+    async def zone_for(self, user_id: str, override: str | None = None) -> str:
+        """The zone to read times in: what the client sent, else the account's.
+
+        The client's own zone wins because it is the more current fact — a
+        person travelling has their phone's clock right and their profile
+        stale — but it is only ever used for *interpreting* this request. It
+        does not overwrite the account.
+        """
+        if override:
+            return override
+        stored = await self.db.scalar(select(User.timezone).where(User.id == user_id))
+        return stored or rules.DEFAULT_TIMEZONE
+
+    # -- understanding ----------------------------------------------------
+    async def understand(
+        self, *, user_id: str, text: str, timezone: str | None, now: dt.datetime | None = None
+    ) -> rules.ReminderRequest:
+        """Ask the model, or fall back to the rules.
+
+        The model's output is validated into the same dataclass the rules
+        produce, so nothing downstream knows or cares which one ran — the
+        arrangement ``VoiceRoutingService._extract`` uses for routing.
+        """
+        zone = await self.zone_for(user_id, timezone)
+        moment = now or dt.datetime.now(dt.UTC)
+
+        if self.llm.name == "stub":
+            return rules.parse(text, now=moment, timezone=zone)
+
+        result = await self.llm.extract(
+            system=(
+                "You turn a spoken or typed sentence into a reminder. Work out "
+                "what the person wants to be reminded about and exactly when. "
+                "Never invent a time that was not stated — if there is no time, "
+                "set due_at to null and needs_clarification to true. The title "
+                "must be English and must not contain the time expression. "
+                f"The speaker's timezone is {zone}; the current time is "
+                f"{moment.isoformat()}."
+            ),
+            prompt=text,
+            schema=rules.REMINDER_SCHEMA,
+        )
+        parsed = self._from_model(result.data, zone=zone, moment=moment)
+        if parsed is None:
+            # A malformed result is an error, not something to salvage —
+            # falling back to the rules is safer than half-trusting it.
+            log.warning("reminders.model_output_rejected", model=result.model)
+            return rules.parse(text, now=moment, timezone=zone)
+        return parsed
+
+    @staticmethod
+    def _from_model(
+        data: dict[str, object], *, zone: str, moment: dt.datetime
+    ) -> rules.ReminderRequest | None:
+        """Validate a model's answer into the rules' own shape, or reject it."""
+        action = data.get("action")
+        if action not in (
+            "create",
+            "list_today",
+            "list_upcoming",
+            "cancel",
+            "reschedule",
+            "snooze",
+            "complete",
+            "pause",
+            "resume",
+            "unknown",
+        ):
+            return None
+
+        due_at: dt.datetime | None = None
+        raw_due = data.get("due_at")
+        if isinstance(raw_due, str) and raw_due:
+            try:
+                parsed = dt.datetime.fromisoformat(raw_due)
+            except ValueError:
+                return None
+            # A model that answers without an offset means local time. Reading
+            # it as UTC would fire a 9 AM reminder in the middle of the night.
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=rules.resolve_zone(zone))
+            due_at = parsed.astimezone(dt.UTC)
+
+        recurrence: rules.Recurrence | None = None
+        raw_rule = data.get("recurrence")
+        if isinstance(raw_rule, dict) and raw_rule.get("freq") in ("daily", "weekly", "monthly"):
+            weekdays = raw_rule.get("by_weekday")
+            recurrence = rules.Recurrence(
+                freq=raw_rule["freq"],
+                interval=max(1, int(raw_rule.get("interval") or 1)),
+                by_weekday=tuple(int(d) for d in weekdays if isinstance(d, int) and 0 <= d <= 6)
+                if isinstance(weekdays, list)
+                else (),
+                by_monthday=int(raw_rule["by_monthday"])
+                if isinstance(raw_rule.get("by_monthday"), int)
+                else None,
+                hour=int(raw_rule.get("hour") or rules.DEFAULT_RECURRING_HOUR),
+                minute=int(raw_rule.get("minute") or 0),
+            )
+            if due_at is None:
+                due_at = rules.next_occurrence(
+                    recurrence, after=moment, zone=rules.resolve_zone(zone)
+                )
+
+        needs = bool(data.get("needs_clarification")) or (action == "create" and due_at is None)
+        snooze_raw = data.get("snooze_minutes")
+
+        return rules.ReminderRequest(
+            action=action,
+            title=str(data.get("title") or "").strip()[: rules.MAX_TITLE_LENGTH],
+            due_at=due_at,
+            recurrence=recurrence,
+            match_query=str(data.get("match_query") or "").strip(),
+            snooze_minutes=int(snooze_raw) if isinstance(snooze_raw, int) else None,
+            needs_clarification=needs,
+            question=str(data.get("question") or "") or "When should I remind you?",
+            reason="extracted by model",
+        )
+
+    async def preview(
+        self,
+        *,
+        user_id: str,
+        text: str,
+        timezone: str | None,
+        now: dt.datetime | None = None,
+    ) -> ReminderPreview:
+        """Understand a request and show what would happen. Writes nothing."""
+        zone = await self.zone_for(user_id, timezone)
+        request = await self.understand(user_id=user_id, text=text, timezone=zone, now=now)
+
+        matches: list[Reminder] = []
+        ambiguous = False
+        if request.action in ("cancel", "reschedule", "snooze", "complete", "pause", "resume"):
+            matches = await self.find_matching(user_id=user_id, query=request.match_query)
+            ambiguous = len(matches) > 1
+
+        return ReminderPreview(
+            action=request.action,
+            title=request.title,
+            due_at=request.due_at,
+            due_label=self.describe_due(request.due_at, zone) if request.due_at else "",
+            recurrence=self._recurrence_out(request.recurrence),
+            timezone=zone,
+            needs_clarification=request.needs_clarification,
+            question=request.question,
+            matches=[self.to_out(r) for r in matches[:MAX_MATCHES_SHOWN]],
+            ambiguous=ambiguous,
+            snooze_minutes=request.snooze_minutes,
+            reason=request.reason,
+        )
+
+    # -- matching ---------------------------------------------------------
+    async def find_matching(self, *, user_id: str, query: str) -> list[Reminder]:
+        """Reminders whose title contains the phrase the user used.
+
+        Substring, case-insensitive, and **every** hit is returned — the
+        caller decides what to do when there is more than one. Returning a
+        ranked best guess would make "cancel my bill reminder" silently
+        cancel one of two bills, which is the failure this feature cannot
+        afford.
+
+        An empty query returns nothing rather than everything: "snooze this
+        reminder" carries no phrase, and the client sends the id it is
+        already showing instead.
+        """
+        cleaned = (query or "").strip()
+        if not cleaned:
+            return []
+
+        rows = await self.db.scalars(
+            self._owned(user_id)
+            .where(
+                Reminder.status.in_(("pending", "paused")),
+                Reminder.title.ilike(f"%{cleaned}%"),
+            )
+            .order_by(Reminder.due_at.asc())
+            .limit(MAX_MATCHES_SHOWN + 1)
+        )
+        return list(rows)
+
+    @staticmethod
+    def _owned(user_id: str) -> Select[tuple[Reminder]]:
+        """Every read starts here. There is no query in this module that does
+        not filter by owner, and routing them all through one helper is what
+        makes that checkable rather than a habit."""
+        return select(Reminder).where(Reminder.user_id == user_id)
+
+    # -- reading ----------------------------------------------------------
+    async def load(self, reminder_id: str, user_id: str) -> Reminder:
+        reminder = await self.db.scalar(self._owned(user_id).where(Reminder.id == reminder_id))
+        if reminder is None:
+            # Same answer whether it never existed or belongs to someone else.
+            # "Forbidden" would confirm that a reminder with this id exists,
+            # which is itself a leak.
+            raise NotFoundError("That reminder no longer exists.")
+        return reminder
+
+    async def list_for(
+        self,
+        *,
+        user_id: str,
+        status: str | None = None,
+        include_done: bool = False,
+    ) -> list[Reminder]:
+        query = self._owned(user_id)
+        if status:
+            query = query.where(Reminder.status == status)
+        elif not include_done:
+            query = query.where(Reminder.status.in_(("pending", "paused")))
+        rows = await self.db.scalars(query.order_by(Reminder.due_at.asc()).limit(MAX_LIST))
+        return list(rows)
+
+    async def split_today_upcoming(
+        self, *, user_id: str, timezone: str | None = None
+    ) -> tuple[list[Reminder], list[Reminder], list[Reminder]]:
+        """Everything live, and the same rows split into today and after.
+
+        "Today" is the user's calendar day in their own zone, not a rolling
+        24 hours — someone asking at 11 PM means "the rest of today", and a
+        24-hour window would hand them tomorrow evening as well.
+        """
+        zone_name = await self.zone_for(user_id, timezone)
+        zone = rules.resolve_zone(zone_name)
+        now = dt.datetime.now(dt.UTC)
+        local_today = now.astimezone(zone).date()
+        end_of_today = rules.to_utc(
+            dt.datetime.combine(local_today + dt.timedelta(days=1), dt.time(0, 0)), zone
+        )
+        horizon = now + dt.timedelta(days=UPCOMING_DAYS)
+
+        live = await self.list_for(user_id=user_id)
+        today = [r for r in live if r.due_at < end_of_today]
+        upcoming = [r for r in live if end_of_today <= r.due_at <= horizon]
+        return live, today, upcoming
+
+    # -- writing ----------------------------------------------------------
+    async def create(
+        self,
+        *,
+        user_id: str,
+        title: str,
+        due_at: dt.datetime,
+        timezone: str | None,
+        recurrence: RecurrenceIn | None,
+        source: str = "text",
+        source_transcript: str | None = None,
+        language: str | None = None,
+    ) -> Reminder:
+        cleaned = (title or "").strip()
+        if not cleaned:
+            raise ValidationError("A reminder needs something to say.")
+
+        zone_name = await self.zone_for(user_id, timezone)
+        moment = dt.datetime.now(dt.UTC)
+        when = due_at.astimezone(dt.UTC)
+
+        if recurrence is None and when <= moment:
+            # A one-off in the past would be swept up and fired the instant it
+            # is written, which reads as a bug however it got there.
+            raise ValidationError("That time has already passed. Pick a time in the future.")
+
+        if when > moment + dt.timedelta(days=rules.MAX_HORIZON_DAYS):
+            raise ValidationError("That is too far ahead to set a reminder for.")
+
+        if recurrence is not None:
+            # Recompute from the rule rather than trusting the instant the
+            # client sent: the two must agree, and the rule is the one that
+            # governs every firing after the first.
+            when = rules.next_occurrence(
+                self._to_rule(recurrence),
+                after=moment,
+                zone=rules.resolve_zone(zone_name),
+                inclusive=True,
+            )
+
+        reminder = Reminder(
+            id=new_id(),
+            user_id=user_id,
+            title=cleaned[: rules.MAX_TITLE_LENGTH],
+            due_at=when,
+            timezone=zone_name,
+            status="pending",
+            freq=recurrence.freq if recurrence else None,
+            interval=recurrence.interval if recurrence else 1,
+            by_weekday=list(recurrence.by_weekday) if recurrence else [],
+            by_monthday=recurrence.by_monthday if recurrence else None,
+            at_hour=recurrence.hour
+            if recurrence
+            else when.astimezone(rules.resolve_zone(zone_name)).hour,
+            at_minute=recurrence.minute
+            if recurrence
+            else when.astimezone(rules.resolve_zone(zone_name)).minute,
+            source=source,
+            source_transcript=source_transcript,
+            language=language,
+        )
+        self.db.add(reminder)
+        await self.db.flush()
+
+        log.info(
+            "reminders.created",
+            reminder_id=reminder.id,
+            recurring=bool(reminder.freq),
+            source=source,
+            due_in_seconds=int((when - moment).total_seconds()),
+        )
+        return reminder
+
+    async def update(
+        self,
+        *,
+        reminder_id: str,
+        user_id: str,
+        title: str | None = None,
+        due_at: dt.datetime | None = None,
+        timezone: str | None = None,
+        recurrence: RecurrenceIn | None = None,
+        clear_recurrence: bool = False,
+    ) -> Reminder:
+        reminder = await self.load(reminder_id, user_id)
+        if reminder.status == "cancelled":
+            raise ValidationError("That reminder was cancelled. Create a new one.")
+
+        if title is not None:
+            cleaned = title.strip()
+            if not cleaned:
+                raise ValidationError("A reminder needs something to say.")
+            reminder.title = cleaned[: rules.MAX_TITLE_LENGTH]
+
+        if timezone:
+            reminder.timezone = timezone
+
+        if clear_recurrence:
+            reminder.freq = None
+            reminder.by_weekday = []
+            reminder.by_monthday = None
+            reminder.interval = 1
+        elif recurrence is not None:
+            reminder.freq = recurrence.freq
+            reminder.interval = recurrence.interval
+            reminder.by_weekday = list(recurrence.by_weekday)
+            reminder.by_monthday = recurrence.by_monthday
+            reminder.at_hour = recurrence.hour
+            reminder.at_minute = recurrence.minute
+            reminder.due_at = rules.next_occurrence(
+                self._to_rule(recurrence),
+                after=dt.datetime.now(dt.UTC),
+                zone=rules.resolve_zone(reminder.timezone),
+                inclusive=True,
+            )
+
+        if due_at is not None:
+            when = due_at.astimezone(dt.UTC)
+            if when <= dt.datetime.now(dt.UTC):
+                raise ValidationError("That time has already passed. Pick a time in the future.")
+            reminder.due_at = when
+            # Editing the time of a repeating reminder moves the rule with it,
+            # otherwise the change lasts exactly one cycle and then silently
+            # reverts — which users report as "it went back on its own".
+            local = when.astimezone(rules.resolve_zone(reminder.timezone))
+            reminder.at_hour = local.hour
+            reminder.at_minute = local.minute
+            # An explicit new time supersedes a snooze.
+            reminder.snoozed_from = None
+
+        # Editing a reminder that had been completed or paused brings it back:
+        # the user is plainly still interested in it.
+        if reminder.status in ("completed", "paused") and (due_at or recurrence):
+            reminder.status = "pending"
+            reminder.completed_at = None
+
+        await self.db.flush()
+        log.info("reminders.updated", reminder_id=reminder.id)
+        return reminder
+
+    async def snooze(self, *, reminder_id: str, user_id: str, minutes: int) -> Reminder:
+        reminder = await self.load(reminder_id, user_id)
+        if reminder.status == "cancelled":
+            raise ValidationError("That reminder was cancelled.")
+
+        # From now, not from the original time. Snoozing a reminder that fired
+        # forty minutes ago by ten minutes has to mean ten minutes from now,
+        # or it fires again immediately.
+        now = dt.datetime.now(dt.UTC)
+        if reminder.snoozed_from is None:
+            reminder.snoozed_from = reminder.due_at
+        reminder.due_at = now + dt.timedelta(minutes=minutes)
+        reminder.status = "pending"
+        await self.db.flush()
+
+        log.info("reminders.snoozed", reminder_id=reminder.id, minutes=minutes)
+        return reminder
+
+    async def complete(self, *, reminder_id: str, user_id: str) -> Reminder:
+        """Mark as done — and for a repeat, move to the next occurrence.
+
+        Completing one instance of "every Monday" does not end the series.
+        Treating it as the end is the single most common way a recurring
+        reminder disappears without the user asking it to.
+        """
+        reminder = await self.load(reminder_id, user_id)
+        now = dt.datetime.now(dt.UTC)
+
+        if reminder.freq:
+            # Past the occurrence being completed, not merely past now.
+            # Someone ticking off Monday's standup on Sunday evening means
+            # "this one is dealt with" — advancing from `now` would land on
+            # the very same Monday and the tick would appear to do nothing.
+            # For one already overdue, `now` is the later of the two and
+            # skips the instances that were missed.
+            reminder.due_at = self.next_after(reminder, after=max(now, reminder.due_at))
+            reminder.snoozed_from = None
+            reminder.status = "pending"
+            log.info("reminders.instance_completed", reminder_id=reminder.id)
+        else:
+            reminder.status = "completed"
+            reminder.completed_at = now
+            log.info("reminders.completed", reminder_id=reminder.id)
+
+        await self.db.flush()
+        return reminder
+
+    async def cancel(self, *, reminder_id: str, user_id: str) -> Reminder:
+        reminder = await self.load(reminder_id, user_id)
+        reminder.status = "cancelled"
+        await self.db.flush()
+        log.info("reminders.cancelled", reminder_id=reminder.id)
+        return reminder
+
+    async def set_paused(self, *, reminder_id: str, user_id: str, paused: bool) -> Reminder:
+        """Hold a repeating reminder without losing it."""
+        reminder = await self.load(reminder_id, user_id)
+        if not reminder.freq:
+            raise ValidationError("Only a repeating reminder can be paused.")
+        if reminder.status == "cancelled":
+            raise ValidationError("That reminder was cancelled.")
+
+        if paused:
+            reminder.status = "paused"
+        else:
+            reminder.status = "pending"
+            # Resuming after the rule has moved on: catch up to the next real
+            # occurrence rather than firing for every one that was missed
+            # while it was held.
+            reminder.due_at = self.next_after(reminder, after=dt.datetime.now(dt.UTC))
+        await self.db.flush()
+        log.info("reminders.paused" if paused else "reminders.resumed", reminder_id=reminder.id)
+        return reminder
+
+    # -- recurrence -------------------------------------------------------
+    @staticmethod
+    def _to_rule(recurrence: RecurrenceIn) -> rules.Recurrence:
+        return rules.Recurrence(
+            freq=recurrence.freq,
+            interval=recurrence.interval,
+            by_weekday=tuple(recurrence.by_weekday),
+            by_monthday=recurrence.by_monthday,
+            hour=recurrence.hour,
+            minute=recurrence.minute,
+        )
+
+    @staticmethod
+    def rule_of(reminder: Reminder) -> rules.Recurrence | None:
+        # Checked against the literals rather than for truthiness: the column
+        # is a plain string, and a row carrying a freq the code no longer
+        # understands should read as "not repeating" instead of being handed
+        # to the occurrence walker, which would not know what to do with it.
+        # The check constraint makes that unlikely; a rolled-back migration
+        # makes it possible.
+        freq = reminder.freq
+        if freq not in ("daily", "weekly", "monthly"):
+            return None
+        return rules.Recurrence(
+            # The cast carries no risk: the line above is the runtime check
+            # that makes it true. The column is a plain string, so the type
+            # checker cannot see the narrowing on its own.
+            freq=cast(rules.Frequency, freq),
+            interval=reminder.interval,
+            by_weekday=tuple(reminder.by_weekday or ()),
+            by_monthday=reminder.by_monthday,
+            hour=reminder.at_hour,
+            minute=reminder.at_minute,
+        )
+
+    @classmethod
+    def next_after(cls, reminder: Reminder, *, after: dt.datetime) -> dt.datetime:
+        """When this repeating reminder fires next, following ``after``.
+
+        Public because the worker needs it too: firing a reminder and
+        advancing it are the same operation seen from two sides, and having
+        the sweep reimplement the walk is how the two would drift.
+        """
+        rule = cls.rule_of(reminder)
+        if rule is None:
+            return reminder.due_at
+        return rules.next_occurrence(rule, after=after, zone=rules.resolve_zone(reminder.timezone))
+
+    # -- presenting -------------------------------------------------------
+    @staticmethod
+    def describe_due(when: dt.datetime, timezone: str) -> str:
+        """ "Tomorrow · 10:00 AM". English, rendered once, server-side.
+
+        Two clients turning a UTC instant plus a zone into a day name is two
+        chances to disagree about which day it is, and this string is the
+        thing the user checks before agreeing to the reminder.
+        """
+        zone = rules.resolve_zone(timezone)
+        local = when.astimezone(zone)
+        today = dt.datetime.now(dt.UTC).astimezone(zone).date()
+        delta = (local.date() - today).days
+
+        if delta == 0:
+            day = "Today"
+        elif delta == 1:
+            day = "Tomorrow"
+        elif delta == -1:
+            day = "Yesterday"
+        elif 1 < delta < 7:
+            day = local.strftime("%A")
+        elif local.year == today.year:
+            day = local.strftime("%a %d %b")
+        else:
+            day = local.strftime("%a %d %b %Y")
+
+        return f"{day} · {rules.format_clock(local.hour, local.minute)}"
+
+    @staticmethod
+    def _recurrence_out(rule: rules.Recurrence | None) -> RecurrenceOut | None:
+        if rule is None:
+            return None
+        return RecurrenceOut(
+            freq=rule.freq,
+            interval=rule.interval,
+            by_weekday=list(rule.by_weekday),
+            by_monthday=rule.by_monthday,
+            hour=rule.hour,
+            minute=rule.minute,
+            label=rule.describe(),
+        )
+
+    def to_out(self, reminder: Reminder) -> ReminderOut:
+        return ReminderOut(
+            id=reminder.id,
+            title=reminder.title,
+            due_at=reminder.due_at,
+            timezone=reminder.timezone,
+            status=reminder.status,
+            recurrence=self._recurrence_out(self.rule_of(reminder)),
+            due_label=self.describe_due(reminder.due_at, reminder.timezone),
+            snoozed=reminder.snoozed_from is not None,
+            last_fired_at=reminder.last_fired_at,
+            fire_count=reminder.fire_count,
+            completed_at=reminder.completed_at,
+            source=reminder.source,
+            language=reminder.language,
+            created_at=reminder.created_at,
+        )
+
+    # -- the record -------------------------------------------------------
+    async def record(self, *, reminder: Reminder, action: str, **meta: object) -> None:
+        """Append what happened, using the audit log the rest of the app uses.
+
+        Reminders fire on their own, hours after anyone asked for them. When
+        somebody says "it never went off", this is the only thing that can
+        answer.
+        """
+        self.db.add(
+            AuditLog(
+                id=new_id(),
+                actor_id=reminder.user_id,
+                action=f"reminders.{action}",
+                target_type="reminder",
+                target_id=reminder.id,
+                meta={
+                    "title": reminder.title,
+                    "due_at": reminder.due_at.isoformat(),
+                    "timezone": reminder.timezone,
+                    "status": reminder.status,
+                    "recurring": bool(reminder.freq),
+                    **meta,
+                },
+            )
+        )
+        await self.db.flush()
+
+
+def due_reminders_query(*, now: dt.datetime, limit: int) -> Select[tuple[Reminder]]:
+    """Everything ready to fire, locked so two workers cannot both take it.
+
+    Lives here rather than in the worker so the sweep and the rest of the
+    module read the same table the same way. ``skip_locked`` is what makes
+    running more than one worker safe: a row another worker already holds is
+    passed over on this pass rather than waited for, and it is picked up on
+    the next pass if that worker died mid-flight.
+
+    The ``last_fired_at`` clause is what stops a reminder firing over and
+    over. A one-off stays ``pending`` after it fires — the user still has to
+    be able to snooze or complete it — so ``due_at <= now`` alone would match
+    it again sixty seconds later, and every minute after that. Comparing
+    against ``due_at`` rather than storing a "fired" flag means snoozing
+    (which pushes ``due_at`` into the future) re-arms it with no extra
+    bookkeeping.
+
+    There is deliberately no lower bound on how late a reminder may be. One
+    whose time passed while the worker was down should still arrive, because
+    late beats lost — and a repeating reminder cannot pile up, since firing
+    advances it to the next occurrence *after now*, skipping every instance
+    that was missed rather than replaying them.
+    """
+    return (
+        select(Reminder)
+        .where(
+            Reminder.status == "pending",
+            Reminder.due_at <= now,
+            or_(Reminder.last_fired_at.is_(None), Reminder.last_fired_at < Reminder.due_at),
+        )
+        .order_by(Reminder.due_at.asc())
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
+
+
+__all__ = [
+    "MAX_LIST",
+    "MAX_MATCHES_SHOWN",
+    "UPCOMING_DAYS",
+    "ReminderService",
+    "due_reminders_query",
+]

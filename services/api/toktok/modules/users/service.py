@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from toktok.config import Settings
+from toktok.core import reminders as reminder_rules
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import Profile, User
@@ -49,6 +50,7 @@ class UserService:
             phone=user.phone,
             name_variants=list(profile.name_variants),
             platform_role=user.platform_role,
+            timezone=user.timezone,
         )
 
     async def get_public(self, user_id: str) -> PublicProfile:
@@ -92,6 +94,16 @@ class UserService:
                 supported = ", ".join(self.settings.supported_languages)
                 raise ValidationError(f"Language not supported yet. Available: {supported}.")
             user.preferred_language = changes.preferred_language
+
+        if changes.timezone is not None:
+            # Validated by round-tripping it through the same resolver the
+            # reminder rules use. A zone this machine cannot load would
+            # silently fall back at parse time and set reminders an unknown
+            # number of hours out, so it is rejected here where the user can
+            # still see why.
+            if reminder_rules.resolve_zone(changes.timezone).key != changes.timezone:
+                raise ValidationError(f"{changes.timezone} is not a timezone we recognise.")
+            user.timezone = changes.timezone
 
         await self.db.flush()
         log.info("users.profile_updated", user_id=user_id)

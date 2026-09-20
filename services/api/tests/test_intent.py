@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from toktok.core.intent import extract, split_names
+from toktok.core.intent import extract, polish, split_names
 
 
 class TestTheBriefsSentences:
@@ -24,7 +24,7 @@ class TestTheBriefsSentences:
         assert result.recipients == ("Abhilash", "Uday")
         # The instruction is stripped: delivering it verbatim would read as
         # though the speaker were talking to themselves.
-        assert result.message_body == "Standup moved to ten"
+        assert result.message_body == "Standup moved to ten."
 
     def test_tell_someone_that_something(self) -> None:
         """The message comes *after* the name in this shape.
@@ -36,7 +36,7 @@ class TestTheBriefsSentences:
 
         assert result.intent == "send_message"
         assert result.recipients == ("Abhilash",)
-        assert result.message_body == "the login logic needs to be completed today"
+        assert result.message_body == "The login logic needs to be completed today."
 
     def test_send_this_to_a_group(self) -> None:
         """The name is carried through as spoken; who "the developers" are is
@@ -45,7 +45,7 @@ class TestTheBriefsSentences:
 
         assert result.intent == "send_message"
         assert result.recipients == ("the developers",)
-        assert result.message_body == "Ship it tomorrow"
+        assert result.message_body == "Ship it tomorrow."
 
 
 class TestLeadingAndTrailingForms:
@@ -72,13 +72,13 @@ class TestLeadingAndTrailingForms:
         result = extract("Tell Abhilash and Uday that the release is cut.")
 
         assert result.recipients == ("Abhilash", "Uday")
-        assert result.message_body == "the release is cut"
+        assert result.message_body == "The release is cut."
 
     def test_a_bare_address_still_works(self) -> None:
         result = extract("The build is green. Ping Abhilash.")
 
         assert result.recipients == ("Abhilash",)
-        assert result.message_body == "The build is green"
+        assert result.message_body == "The build is green."
 
 
 class TestRegionalPhrasings:
@@ -104,7 +104,7 @@ class TestRegionalPhrasings:
         result = extract("Kal meeting hai, Abhilash ko bhejo")
 
         assert result.recipients == ("Abhilash",)
-        assert result.message_body == "Kal meeting hai"
+        assert result.message_body == "Kal meeting hai."
 
     def test_a_comma_separated_list_is_still_a_list_of_names(self) -> None:
         """The other side of the same judgement: short parts are names."""
@@ -120,9 +120,9 @@ class TestRegionalPhrasings:
     @pytest.mark.parametrize(
         ("transcript", "expected", "body"),
         [
-            ("Abhilash ko bolo ki kal meeting hai", "Abhilash", "kal meeting hai"),
+            ("Abhilash ko bolo ki kal meeting hai", "Abhilash", "Kal meeting hai."),
             ("अभिलाष को कहो कि कल मीटिंग है", "अभिलाष", "कल मीटिंग है"),
-            ("Abhilash ki cheppu repu meeting undi", "Abhilash", "repu meeting undi"),
+            ("Abhilash ki cheppu repu meeting undi", "Abhilash", "Repu meeting undi."),
         ],
     )
     def test_leading_instructions(self, transcript: str, expected: str, body: str) -> None:
@@ -151,16 +151,39 @@ class TestDeclining:
     def test_nothing_said_is_declined(self) -> None:
         assert extract("   ").intent == "unknown"
 
-    def test_a_name_boundary_that_would_be_a_guess_is_declined(self) -> None:
-        """ "Tell Abhilash the login logic is broken" has no complementiser.
+    def test_an_uncapitalised_name_boundary_is_still_declined(self) -> None:
+        """Without a complementiser *or* capitalisation, there is no evidence.
 
-        Where the name stops and the message starts is unknowable here, and
-        inventing a boundary is how a message reaches the wrong person.
+        "tell abhilash the login logic needs finishing" gives the parser
+        nothing: no "that" to mark where the name ends, and no capital letter
+        either. Inventing a boundary here is how a message reaches the wrong
+        person, so it declines and the speaker is asked.
         """
-        result = extract("Tell Abhilash the login logic needs to be completed today")
+        result = extract("tell abhilash the login logic needs to be completed today")
 
         assert result.recipients == ()
         assert result.intent == "unknown"
+
+    def test_a_capitalised_name_is_a_boundary_rather_than_a_guess(self) -> None:
+        """The same sentence, capitalised, *is* resolvable.
+
+        This is a deliberate change of policy from the first cut, which
+        declined every sentence without a complementiser. Speech translation
+        does not produce complementisers reliably — "Tell Abhilash the login
+        logic needs finishing today" is the ordinary output — and declining
+        all of it would make the feature useless for the input it now
+        actually receives.
+
+        Capitalisation is the evidence, and it is sound evidence here
+        precisely because this text came from a translation model rather than
+        from a keyboard. The resolver is still the backstop: a name it cannot
+        settle is asked about, never guessed.
+        """
+        result = extract("Tell Abhilash the login logic needs to be completed today")
+
+        assert result.intent == "send_message"
+        assert result.recipients == ("Abhilash",)
+        assert result.message_body == "The login logic needs to be completed today."
 
     def test_a_vague_recipient_is_passed_on_rather_than_interpreted(self) -> None:
         """This layer does not decide who anyone is.
@@ -235,3 +258,100 @@ class TestTheDanda:
 
         assert result.recipients == ("అభిలాష్", "ఉదయ్")
         assert result.message_body == "రేపు మీటింగ్"
+
+
+class TestWhatSpeechTranslationProduces:
+    """The shapes that now actually arrive.
+
+    Since P8 the transcript reaching this module is English produced by a
+    speech *translation* model, not English typed by a person. It re-orders
+    the sentence into ordinary English — instruction first, message after —
+    and splits it into two sentences about as often as one. Every string in
+    this class is real output observed from Sarvam for the brief's own
+    example, spoken in Telugu, Hindi and English.
+    """
+
+    def test_the_briefs_telugu_example(self) -> None:
+        """Spoken: "Abhilash ki ee message pampinchu, login logic ivala
+        complete cheyyali ani cheppu"."""
+        result = extract(
+            "Send this message to Abhilash. Tell him to complete the login logic today."
+        )
+
+        assert result.intent == "send_message"
+        assert result.recipients == ("Abhilash",)
+        # "Tell him to X" is a request being relayed, so it is delivered as
+        # one. Sending "Tell him to complete the login logic" to Abhilash
+        # would read as though it were about somebody else.
+        assert result.message_body == "Please complete the login logic today."
+
+    def test_the_briefs_hindi_example(self) -> None:
+        result = extract(
+            "Send this message to Abhilash and tell him that the login logic "
+            "needs to be completed today."
+        )
+
+        assert result.recipients == ("Abhilash",)
+        assert result.message_body == "The login logic needs to be completed today."
+
+    def test_the_briefs_english_example(self) -> None:
+        result = extract(
+            "Send this message to Abhilash, tell him the login logic needs to be completed today."
+        )
+
+        assert result.recipients == ("Abhilash",)
+        assert result.message_body == "The login logic needs to be completed today."
+
+    def test_a_full_stop_separates_the_halves_as_readily_as_a_comma(self) -> None:
+        """The two-sentence split is the case a comma-only rule got wrong.
+
+        It delivered "Tell him to complete the login logic today" as the
+        message, which reaches the recipient reading as though it were about
+        someone else entirely.
+        """
+        comma = extract("Send this to Uday, tell him that the build is green.")
+        stop = extract("Send this to Uday. Tell him that the build is green.")
+
+        assert comma.recipients == stop.recipients == ("Uday",)
+        assert comma.message_body == stop.message_body == "The build is green."
+
+    def test_instruction_first_with_no_verb_introducing_the_message(self) -> None:
+        result = extract("Send this to Abhilash and Uday, the standup moved to ten.")
+
+        assert result.recipients == ("Abhilash", "Uday")
+        assert result.message_body == "The standup moved to ten."
+
+    def test_a_relayed_request_reads_as_a_request(self) -> None:
+        result = extract("Ask Priya to review the release notes.")
+
+        assert result.recipients == ("Priya",)
+        assert result.message_body == "Please review the release notes."
+
+
+class TestPolish:
+    """Extracted clauses have to read like written sentences.
+
+    Pulling a clause out of the middle of a sentence leaves it lower-cased
+    and unpunctuated, which looks like a fragment once it lands in a chat
+    bubble on its own.
+    """
+
+    def test_an_english_body_is_capitalised_and_closed(self) -> None:
+        assert polish("the build is green") == "The build is green."
+
+    def test_existing_punctuation_is_left_alone(self) -> None:
+        assert polish("Is the build green?") == "Is the build green?"
+        assert polish("Ship it!") == "Ship it!"
+
+    def test_an_indic_body_is_not_given_a_full_stop(self) -> None:
+        """Devanagari and Telugu close with a danda, not a period.
+
+        Appending one punctuates the sentence twice over, in two different
+        traditions at once.
+        """
+        assert polish("कल मीटिंग है") == "कल मीटिंग है"
+        assert polish("రేపు మీటింగ్") == "రేపు మీటింగ్"
+
+    def test_empty_stays_empty(self) -> None:
+        assert polish("") == ""
+        assert polish("   ") == ""

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from arq import cron
 from arq.connections import RedisSettings
 
 from toktok.config import get_settings
@@ -21,6 +22,7 @@ from toktok.db.session import dispose_engine, init_engine
 from toktok.logging import configure_logging, get_logger
 from toktok_worker.tasks.health import ping
 from toktok_worker.tasks.media import generate_thumbnail
+from toktok_worker.tasks.reminders import sweep_due_reminders
 
 log = get_logger(__name__)
 
@@ -42,6 +44,29 @@ class WorkerSettings:
     """Discovered by ``arq toktok_worker.main.WorkerSettings``."""
 
     functions: ClassVar[list[Any]] = [ping, generate_thumbnail]
+
+    # Reminders are the first thing in this product that has to happen
+    # without anyone asking. Once a minute is the resolution a person
+    # actually perceives — a reminder set for 10:00 arriving at 10:00:45 is
+    # on time, and one arriving at 10:05 is late.
+    #
+    # `run_at_startup` is off on purpose: a deploy that restarts several
+    # workers at once would otherwise have all of them sweep simultaneously,
+    # and while SKIP LOCKED makes that safe it is still a thundering herd
+    # against the database for no benefit.
+    cron_jobs: ClassVar[list[Any]] = [
+        cron(
+            sweep_due_reminders,
+            second=0,
+            run_at_startup=False,
+            # The sweep is idempotent between runs but there is no reason to
+            # stack them: if one pass is still draining a backlog, the next
+            # minute's pass would contend for the same rows.
+            max_tries=1,
+            timeout=120,
+        )
+    ]
+
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)

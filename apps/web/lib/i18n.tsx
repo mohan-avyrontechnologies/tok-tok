@@ -109,6 +109,51 @@ const EN = {
   'voice.errorRoute': 'Could not work out who that was for.',
   'voice.errorSend': 'That message did not send.',
   'voice.errorChoose': 'Choose who this is for.',
+  'voice.recipient': 'Recipient',
+  'voice.recipients': 'Recipients',
+  'voice.errorHeardNothing': 'That did not catch anything. Try again, a little closer to the microphone.',
+
+  // --- reminders ---
+  // English-only on screen, like voice routing and for the same reason: the
+  // title shown on the confirmation card is the text that gets saved, so the
+  // chrome around it must not read as a translation of something else.
+  'reminders.title': 'Reminders',
+  'reminders.open': 'Reminders',
+  'reminders.new': 'New reminder',
+  'reminders.placeholder': 'Remind me tomorrow at 10 AM to call Abhilash',
+  'reminders.inputLabel': 'What should I remind you about?',
+  'reminders.speak': 'Say it instead',
+  'reminders.listening': 'Listening',
+  'reminders.hearing': 'Making out the words',
+  'reminders.understanding': 'Working out when',
+  'reminders.understand': 'Continue',
+  'reminders.heading': 'Reminder',
+  'reminders.set': 'Set Reminder',
+  'reminders.cancel': 'Cancel',
+  'reminders.saving': 'Setting…',
+  'reminders.today': 'Today',
+  'reminders.upcoming': 'Upcoming',
+  'reminders.none': 'No reminders yet.',
+  'reminders.noneToday': 'Nothing left today.',
+  'reminders.noneUpcoming': 'Nothing coming up.',
+  'reminders.done': 'Done',
+  'reminders.snooze': 'Snooze',
+  'reminders.snooze10': 'Snooze 10 min',
+  'reminders.delete': 'Cancel reminder',
+  'reminders.pause': 'Pause',
+  'reminders.resume': 'Resume',
+  'reminders.paused': 'Paused',
+  'reminders.edit': 'Edit',
+  'reminders.save': 'Save',
+  'reminders.repeats': 'Repeats',
+  'reminders.snoozed': 'Snoozed',
+  'reminders.whichOne': 'Which one did you mean?',
+  'reminders.ambiguous': 'More than one reminder matches that. Choose one.',
+  'reminders.dueNow': 'Reminder',
+  'reminders.errorParse': 'Could not work out what to remind you about.',
+  'reminders.errorSave': 'That reminder could not be set.',
+  'reminders.errorLoad': 'Could not load your reminders.',
+  'reminders.nothingMatched': 'No reminder matches that.',
 } as const;
 
 export type MessageKey = keyof typeof EN;
@@ -198,6 +243,9 @@ const HI: Catalogue = {
   'voice.errorRoute': 'यह किसके लिए है, पता नहीं चल सका।',
   'voice.errorSend': 'यह संदेश नहीं भेजा जा सका।',
   'voice.errorChoose': 'चुनें कि यह किसके लिए है।',
+  'voice.recipient': 'पाने वाला',
+  'voice.recipients': 'पाने वाले',
+  'voice.errorHeardNothing': 'कुछ सुनाई नहीं दिया। माइक के थोड़ा पास से फिर कोशिश करें।',
 };
 
 const TE: Catalogue = {
@@ -284,6 +332,9 @@ const TE: Catalogue = {
   'voice.errorRoute': 'ఇది ఎవరికో తెలుసుకోలేకపోయాం.',
   'voice.errorSend': 'ఆ సందేశం పంపలేకపోయాం.',
   'voice.errorChoose': 'ఇది ఎవరికో ఎంచుకోండి.',
+  'voice.recipient': 'ఎవరికి',
+  'voice.recipients': 'ఎవరెవరికి',
+  'voice.errorHeardNothing': 'ఏమీ వినిపించలేదు. మైక్‌కి కొంచెం దగ్గరగా మళ్లీ ప్రయత్నించండి.',
 };
 
 const CATALOGUES: Record<string, Catalogue> = {
@@ -335,4 +386,32 @@ export function useI18n(): I18nValue {
 
 export function useT(): Translator {
   return useI18n().t;
+}
+
+/**
+ * English, whatever the reader's language is set to.
+ *
+ * Exists for one surface: voice routing. A person may *speak* Telugu, Hindi
+ * or English, but the entire visible voice flow is English by product
+ * decision — what the engine produces is English meaning, what the recipient
+ * receives is English, and the review screen has to show the message exactly
+ * as it will be delivered. Localising the chrome around an English message
+ * would make the one screen that must not be ambiguous read as half
+ * translated.
+ *
+ * Deliberately routed through the same catalogue rather than hardcoded
+ * strings: the wording stays in one place, and re-enabling translation here
+ * later is a one-line change rather than an archaeology exercise.
+ */
+export function useEnglishT(): Translator {
+  return (key, params) => {
+    // Annotated: `EN` is `as const`, so the lookup narrows to a union of
+    // literals and the substitution below cannot widen back to `string`.
+    const template: string = EN[key] ?? key;
+    if (!params) return template;
+    return Object.entries(params).reduce(
+      (text, [name, replacement]) => text.replaceAll(`{${name}}`, String(replacement)),
+      template,
+    );
+  };
 }

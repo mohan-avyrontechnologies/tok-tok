@@ -34,6 +34,10 @@ class OwnProfile(PublicProfile):
     phone: str | None
     name_variants: list[str]
     platform_role: str
+    # IANA zone. Reminders are the feature that needs it — "tomorrow at
+    # 10 AM" has no meaning without one — and it is on the private profile
+    # rather than the public one because where somebody is is their business.
+    timezone: str
 
 
 class UpdateProfileRequest(BaseModel):
@@ -47,6 +51,10 @@ class UpdateProfileRequest(BaseModel):
     # Alternate spellings the voice resolver should also accept for this
     # person. Users can add the way their name is actually said.
     name_variants: Annotated[list[str], Field(max_length=10)] | None = None
+    # An IANA zone name. Clients normally send this on their own from
+    # Intl.DateTimeFormat().resolvedOptions().timeZone rather than making the
+    # user pick from a list of four hundred entries.
+    timezone: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
     @field_validator("display_name")
     @classmethod

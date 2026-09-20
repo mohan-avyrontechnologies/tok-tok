@@ -1,0 +1,459 @@
+"""Reminders over HTTP, and the sweep that fires them.
+
+Infrastructure-marked, like the rest of the suite's end-to-end tests: these
+need Postgres, so they skip unless ``TOKTOK_TEST_INFRA=1`` with the
+docker-compose stack up.
+
+The tests that matter most here are the refusals — another user's reminder
+being invisible, and an ambiguous phrase changing nothing. Those are the two
+properties the brief is explicit about, and they are the two that a passing
+"it creates a reminder" test would not notice breaking.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+
+from tests.conftest import auth_headers, register
+
+pytestmark = pytest.mark.integration
+
+
+async def make_reminder(
+    http: AsyncClient,
+    session: dict[str, Any],
+    *,
+    title: str = "Call Abhilash",
+    in_minutes: int = 60,
+    **extra: Any,
+) -> dict[str, Any]:
+    due = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=in_minutes)
+    response = await http.post(
+        "/v1/reminders",
+        json={"title": title, "due_at": due.isoformat(), **extra},
+        headers=auth_headers(session),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()  # type: ignore[no-any-return]
+
+
+class TestUnderstanding:
+    async def test_parsing_creates_nothing(self, client: AsyncClient) -> None:
+        """The load-bearing property of /parse.
+
+        A reminder must not exist until the user has seen the English title
+        and the resolved time and agreed to them.
+        """
+        session = await register(client)
+        preview = await client.post(
+            "/v1/reminders/parse",
+            json={
+                "text": "Remind me tomorrow at 10 AM to call Abhilash",
+                "timezone": "Asia/Kolkata",
+            },
+            headers=auth_headers(session),
+        )
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["title"] == "Call Abhilash"
+
+        listing = await client.get("/v1/reminders", headers=auth_headers(session))
+        assert listing.json()["reminders"] == []
+
+    async def test_the_preview_carries_a_label_the_card_can_show(self, client: AsyncClient) -> None:
+        session = await register(client)
+        preview = await client.post(
+            "/v1/reminders/parse",
+            json={
+                "text": "Remind me tomorrow at 10 AM to call Abhilash",
+                "timezone": "Asia/Kolkata",
+            },
+            headers=auth_headers(session),
+        )
+        body = preview.json()
+        # Rendered server-side so web and Android cannot disagree about which
+        # day a late-evening reminder falls on.
+        assert body["due_label"] == "Tomorrow · 10:00 AM"
+        assert body["needs_clarification"] is False
+
+    async def test_a_request_with_no_time_asks_instead_of_guessing(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client)
+        preview = await client.post(
+            "/v1/reminders/parse",
+            json={"text": "Remind me to call the bank"},
+            headers=auth_headers(session),
+        )
+        body = preview.json()
+        assert body["needs_clarification"] is True
+        assert body["due_at"] is None
+        assert body["question"]
+
+    async def test_a_spoken_request_is_stored_in_english_only(self, client: AsyncClient) -> None:
+        """Voice reuses /v1/ai/transcribe, which returns English by contract.
+
+        What arrives here is that English. `language` records what was
+        *spoken* for the audit trail; there is no field on a reminder that
+        could hold the Telugu words, so none can leak to a client.
+        """
+        session = await register(client)
+        created = await make_reminder(
+            client,
+            session,
+            title="Call Abhilash",
+            source="voice",
+            source_transcript="Remind me tomorrow at 7 PM to call Abhilash",
+            language="te-IN",
+        )
+        assert created["title"] == "Call Abhilash"
+        assert created["language"] == "te-IN"
+        assert created["source"] == "voice"
+        assert "source_transcript" not in created
+
+
+class TestOwnership:
+    async def test_another_users_reminder_is_invisible(self, client: AsyncClient) -> None:
+        owner = await register(client, email="owner@example.com", display_name="Owner")
+        intruder = await register(client, email="other@example.com", display_name="Other")
+        reminder = await make_reminder(client, owner)
+
+        response = await client.get(
+            f"/v1/reminders/{reminder['id']}", headers=auth_headers(intruder)
+        )
+        # Not 403: confirming that a reminder with this id exists is itself a
+        # leak, so it answers exactly as it would for an id that never was.
+        assert response.status_code == 404
+
+    async def test_another_users_reminder_cannot_be_changed(self, client: AsyncClient) -> None:
+        owner = await register(client, email="owner@example.com", display_name="Owner")
+        intruder = await register(client, email="other@example.com", display_name="Other")
+        reminder = await make_reminder(client, owner)
+
+        for method, path, payload in (
+            ("patch", "", {"title": "Hijacked"}),
+            ("post", "/snooze", {"minutes": 30}),
+            ("post", "/complete", None),
+            ("delete", "", None),
+        ):
+            call = getattr(client, method)
+            kwargs: dict[str, Any] = {"headers": auth_headers(intruder)}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = await call(f"/v1/reminders/{reminder['id']}{path}", **kwargs)
+            assert response.status_code == 404, f"{method} {path} leaked"
+
+        # And the original is untouched.
+        still = await client.get(f"/v1/reminders/{reminder['id']}", headers=auth_headers(owner))
+        assert still.json()["title"] == "Call Abhilash"
+        assert still.json()["status"] == "pending"
+
+    async def test_a_listing_only_holds_your_own(self, client: AsyncClient) -> None:
+        owner = await register(client, email="owner@example.com", display_name="Owner")
+        other = await register(client, email="other@example.com", display_name="Other")
+        await make_reminder(client, owner, title="Mine")
+        await make_reminder(client, other, title="Theirs")
+
+        listing = await client.get("/v1/reminders", headers=auth_headers(owner))
+        titles = [r["title"] for r in listing.json()["reminders"]]
+        assert titles == ["Mine"]
+
+
+class TestAmbiguityIsRefused:
+    async def test_two_matching_reminders_change_nothing(self, client: AsyncClient) -> None:
+        """The brief's hardest rule: never silently change one of several."""
+        session = await register(client)
+        await make_reminder(client, session, title="Pay the electricity bill", in_minutes=60)
+        await make_reminder(client, session, title="Electricity bill meter reading", in_minutes=120)
+
+        preview = await client.post(
+            "/v1/reminders/parse",
+            json={"text": "Cancel my electricity bill reminder"},
+            headers=auth_headers(session),
+        )
+        body = preview.json()
+        assert body["action"] == "cancel"
+        assert body["ambiguous"] is True
+        assert len(body["matches"]) == 2
+
+        # Nothing was cancelled: both are still live and the user chooses.
+        listing = await client.get("/v1/reminders", headers=auth_headers(session))
+        assert all(r["status"] == "pending" for r in listing.json()["reminders"])
+
+    async def test_one_match_is_offered_without_being_applied(self, client: AsyncClient) -> None:
+        session = await register(client)
+        await make_reminder(client, session, title="Pay the electricity bill")
+
+        preview = await client.post(
+            "/v1/reminders/parse",
+            json={"text": "Cancel my electricity bill reminder"},
+            headers=auth_headers(session),
+        )
+        body = preview.json()
+        assert body["ambiguous"] is False
+        assert len(body["matches"]) == 1
+        # Still not applied — /parse never writes, however certain it is.
+        listing = await client.get("/v1/reminders", headers=auth_headers(session))
+        assert listing.json()["reminders"][0]["status"] == "pending"
+
+    async def test_matching_never_reaches_another_users_reminders(
+        self, client: AsyncClient
+    ) -> None:
+        owner = await register(client, email="owner@example.com", display_name="Owner")
+        other = await register(client, email="other@example.com", display_name="Other")
+        await make_reminder(client, other, title="Pay the electricity bill")
+
+        preview = await client.post(
+            "/v1/reminders/parse",
+            json={"text": "Cancel my electricity bill reminder"},
+            headers=auth_headers(owner),
+        )
+        assert preview.json()["matches"] == []
+
+
+class TestManaging:
+    async def test_the_full_life_of_a_reminder(self, client: AsyncClient) -> None:
+        session = await register(client)
+        reminder = await make_reminder(client, session)
+        rid = reminder["id"]
+
+        edited = await client.patch(
+            f"/v1/reminders/{rid}",
+            json={"title": "Call Abhilash about the invoice"},
+            headers=auth_headers(session),
+        )
+        assert edited.json()["title"] == "Call Abhilash about the invoice"
+
+        snoozed = await client.post(
+            f"/v1/reminders/{rid}/snooze", json={"minutes": 15}, headers=auth_headers(session)
+        )
+        assert snoozed.status_code == 200
+        assert snoozed.json()["snoozed"] is True
+
+        done = await client.post(f"/v1/reminders/{rid}/complete", headers=auth_headers(session))
+        assert done.json()["status"] == "completed"
+        assert done.json()["completed_at"] is not None
+
+        gone = await client.delete(f"/v1/reminders/{rid}", headers=auth_headers(session))
+        assert gone.status_code == 204
+
+    async def test_today_and_upcoming_are_split_server_side(self, client: AsyncClient) -> None:
+        session = await register(client)
+        await make_reminder(client, session, title="Soon", in_minutes=5)
+        await make_reminder(client, session, title="Next week", in_minutes=60 * 24 * 7)
+
+        listing = await client.get(
+            "/v1/reminders?timezone=Asia/Kolkata", headers=auth_headers(session)
+        )
+        body = listing.json()
+        assert [r["title"] for r in body["today"]] == ["Soon"]
+        assert [r["title"] for r in body["upcoming"]] == ["Next week"]
+
+    async def test_a_reminder_in_the_past_is_refused(self, client: AsyncClient) -> None:
+        session = await register(client)
+        past = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
+        response = await client.post(
+            "/v1/reminders",
+            json={"title": "Too late", "due_at": past.isoformat()},
+            headers=auth_headers(session),
+        )
+        assert response.status_code == 422
+
+    async def test_snoozing_counts_from_now_not_from_the_original_time(
+        self, client: AsyncClient
+    ) -> None:
+        """Snoozing something that fired an hour ago by ten minutes has to
+        mean ten minutes from now, or it fires again immediately."""
+        session = await register(client)
+        reminder = await make_reminder(client, session, in_minutes=1)
+        before = dt.datetime.now(dt.UTC)
+
+        snoozed = await client.post(
+            f"/v1/reminders/{reminder['id']}/snooze",
+            json={"minutes": 30},
+            headers=auth_headers(session),
+        )
+        due = dt.datetime.fromisoformat(snoozed.json()["due_at"])
+        assert due > before + dt.timedelta(minutes=29)
+
+
+class TestRecurring:
+    async def test_completing_one_instance_keeps_the_series(self, client: AsyncClient) -> None:
+        """The most common way a recurring reminder disappears by accident."""
+        session = await register(client)
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=30)
+        created = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Team meeting",
+                "due_at": due.isoformat(),
+                "timezone": "Asia/Kolkata",
+                "recurrence": {"freq": "weekly", "by_weekday": [0], "hour": 9, "minute": 0},
+            },
+            headers=auth_headers(session),
+        )
+        assert created.status_code == 201, created.text
+        reminder = created.json()
+        assert reminder["recurrence"]["label"] == "Every Monday at 9:00 AM"
+        first_due = dt.datetime.fromisoformat(reminder["due_at"])
+
+        done = await client.post(
+            f"/v1/reminders/{reminder['id']}/complete", headers=auth_headers(session)
+        )
+        body = done.json()
+        # Still pending, and moved on to the next Monday rather than ending.
+        assert body["status"] == "pending"
+        assert dt.datetime.fromisoformat(body["due_at"]) > first_due
+
+    async def test_pausing_and_resuming(self, client: AsyncClient) -> None:
+        session = await register(client)
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=30)
+        created = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Standup",
+                "due_at": due.isoformat(),
+                "recurrence": {"freq": "daily", "hour": 9},
+            },
+            headers=auth_headers(session),
+        )
+        rid = created.json()["id"]
+
+        paused = await client.post(f"/v1/reminders/{rid}/pause", headers=auth_headers(session))
+        assert paused.json()["status"] == "paused"
+
+        resumed = await client.post(f"/v1/reminders/{rid}/resume", headers=auth_headers(session))
+        assert resumed.json()["status"] == "pending"
+        # And it caught up rather than firing for every day it was held.
+        assert dt.datetime.fromisoformat(resumed.json()["due_at"]) > dt.datetime.now(dt.UTC)
+
+    async def test_a_one_off_cannot_be_paused(self, client: AsyncClient) -> None:
+        session = await register(client)
+        reminder = await make_reminder(client, session)
+        response = await client.post(
+            f"/v1/reminders/{reminder['id']}/pause", headers=auth_headers(session)
+        )
+        assert response.status_code == 422
+
+
+class TestFiring:
+    async def test_the_sweep_fires_what_is_due_and_nothing_else(self, client: AsyncClient) -> None:
+        from toktok_worker.tasks.reminders import sweep_due_reminders
+
+        session = await register(client)
+        await make_reminder(client, session, title="Later", in_minutes=600)
+        ready = await make_reminder(client, session, title="Now", in_minutes=1)
+
+        # Drag it into the past the way the passage of time would.
+        from sqlalchemy import update
+
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == ready["id"])
+                .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+            )
+
+        result = await sweep_due_reminders({})
+        assert result["batch"] == 1
+
+        after = await client.get(f"/v1/reminders/{ready['id']}", headers=auth_headers(session))
+        assert after.json()["fire_count"] == 1
+
+    async def test_a_fired_one_off_does_not_fire_again(self, client: AsyncClient) -> None:
+        """It stays `pending` so the user can still act on it, which is
+        exactly why a second sweep must not pick it up."""
+        from sqlalchemy import update
+
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+        from toktok_worker.tasks.reminders import sweep_due_reminders
+
+        session = await register(client)
+        ready = await make_reminder(client, session, title="Once", in_minutes=1)
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == ready["id"])
+                .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+            )
+
+        assert (await sweep_due_reminders({}))["batch"] == 1
+        assert (await sweep_due_reminders({}))["batch"] == 0
+
+        after = await client.get(f"/v1/reminders/{ready['id']}", headers=auth_headers(session))
+        assert after.json()["fire_count"] == 1
+        assert after.json()["status"] == "pending"
+
+    async def test_a_recurring_reminder_advances_instead_of_repeating(
+        self, client: AsyncClient
+    ) -> None:
+        from sqlalchemy import update
+
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+        from toktok_worker.tasks.reminders import sweep_due_reminders
+
+        session = await register(client)
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=30)
+        created = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Tablets",
+                "due_at": due.isoformat(),
+                "recurrence": {"freq": "daily", "hour": 9},
+            },
+            headers=auth_headers(session),
+        )
+        rid = created.json()["id"]
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == rid)
+                .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+            )
+
+        await sweep_due_reminders({})
+        after = await client.get(f"/v1/reminders/{rid}", headers=auth_headers(session))
+        body = after.json()
+        assert body["fire_count"] == 1
+        assert body["status"] == "pending"
+        assert dt.datetime.fromisoformat(body["due_at"]) > dt.datetime.now(dt.UTC)
+
+        # And a second sweep does not double-fire it.
+        assert (await sweep_due_reminders({}))["batch"] == 0
+
+    async def test_a_paused_reminder_does_not_fire(self, client: AsyncClient) -> None:
+        from sqlalchemy import update
+
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+        from toktok_worker.tasks.reminders import sweep_due_reminders
+
+        session = await register(client)
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=30)
+        created = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Held",
+                "due_at": due.isoformat(),
+                "recurrence": {"freq": "daily", "hour": 9},
+            },
+            headers=auth_headers(session),
+        )
+        rid = created.json()["id"]
+        await client.post(f"/v1/reminders/{rid}/pause", headers=auth_headers(session))
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == rid)
+                .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+            )
+
+        assert (await sweep_due_reminders({}))["batch"] == 0

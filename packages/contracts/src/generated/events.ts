@@ -14,6 +14,8 @@ export interface SocketPayloadRegistry {
   MessageUpdatedPayload: MessageUpdatedPayload;
   PresenceUpdatePayload: PresenceUpdatePayload;
   ReceiptUpdatePayload: ReceiptUpdatePayload;
+  ReminderChangedPayload: ReminderChangedPayload;
+  ReminderDuePayload: ReminderDuePayload;
   RoutingCandidate: RoutingCandidate;
   RoutingSuggestionPayload: RoutingSuggestionPayload;
   TypingPayload: TypingPayload;
@@ -86,6 +88,27 @@ export interface ReceiptUpdatePayload {
   user_id: string;
 }
 /**
+ * A reminder moved, on this device or another one.
+ */
+export interface ReminderChangedPayload {
+  change: 'created' | 'updated' | 'snoozed' | 'completed' | 'cancelled' | 'paused' | 'resumed';
+  reminder_id: string;
+}
+/**
+ * A reminder just came due.
+ *
+ * Carries enough to show a banner without a round trip — the title is the
+ * whole content of a reminder — and is emitted only into the owner's own
+ * room. English, like everything else about a reminder.
+ */
+export interface ReminderDuePayload {
+  due_at: string;
+  due_label: string;
+  recurring: boolean;
+  reminder_id: string;
+  title: string;
+}
+/**
  * One resolved recipient, with the evidence behind it.
  *
  * ``confidence`` below the auto-send threshold means the composer must ask
@@ -131,6 +154,8 @@ export interface ServerEvents {
   'message:updated': MessageUpdatedPayload;
   'presence:update': PresenceUpdatePayload;
   'receipt:update': ReceiptUpdatePayload;
+  'reminder:changed': ReminderChangedPayload;
+  'reminder:due': ReminderDuePayload;
   'routing:suggestion': RoutingSuggestionPayload;
   'typing:start': TypingPayload;
   'typing:stop': TypingPayload;
@@ -151,6 +176,8 @@ export const SERVER_EVENTS = [
   "message:updated",
   "presence:update",
   "receipt:update",
+  "reminder:changed",
+  "reminder:due",
   "routing:suggestion",
   "typing:start",
   "typing:stop",

@@ -67,7 +67,7 @@ class TestTheBriefsExample:
         )
 
         assert routing["intent"] == "send_message"
-        assert routing["message_body"] == ("Hey, today you need to complete the login logic")
+        assert routing["message_body"] == ("Hey, today you need to complete the login logic.")
         assert [t["spoken"] for t in routing["targets"]] == ["Abhilash", "Uday"]
         assert all(t["decision"] == "confident" for t in routing["targets"])
         assert routing["requires_confirmation"] is False

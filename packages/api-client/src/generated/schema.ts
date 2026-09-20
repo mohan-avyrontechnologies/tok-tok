@@ -148,8 +148,14 @@ export interface paths {
          *     resolved — a misheard name should be fixable before it becomes a
          *     delivery rather than after.
          *
-         *     The engine is chosen per language: whichever adapter hears Telugu best
-         *     is not necessarily the one that hears Hindi best.
+         *     What comes back is English, whatever was spoken. The engine is chosen per
+         *     language, because whichever adapter hears Telugu best is not necessarily
+         *     the one that hears Hindi best.
+         *
+         *     ``language`` here is the speaker's *app* language, used only to pick an
+         *     adapter. It is not asserted to the engine: someone whose app is in English
+         *     may still say a sentence in Telugu, and that is the case this product
+         *     exists for.
          */
         post: operations["transcribe_v1_ai_transcribe_post"];
         delete?: never;
@@ -633,6 +639,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/reminders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Your reminders
+         * @description Everything live, plus the same rows split into today and upcoming.
+         *
+         *     The split is server-side because "today" is a fact about the user's zone,
+         *     and two clients deciding it independently is two chances to disagree
+         *     about which day a 11:30 PM reminder belongs to.
+         */
+        get: operations["list_reminders_v1_reminders_get"];
+        put?: never;
+        /** Create a reminder the user has confirmed */
+        post: operations["create_reminder_v1_reminders_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reminders/{reminder_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One reminder */
+        get: operations["get_reminder_v1_reminders__reminder_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Cancel a reminder
+         * @description Cancelled, not deleted.
+         *
+         *     The row stays so the audit trail still resolves — "why did this stop
+         *     firing" is answerable, and a cancelled reminder can be told apart from
+         *     one that never existed.
+         */
+        delete: operations["cancel_reminder_v1_reminders__reminder_id__delete"];
+        options?: never;
+        head?: never;
+        /** Edit a reminder */
+        patch: operations["update_reminder_v1_reminders__reminder_id__patch"];
+        trace?: never;
+    };
+    "/v1/reminders/{reminder_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark a reminder as done
+         * @description Done with this one.
+         *
+         *     For a repeating reminder this completes the *instance* and moves to the
+         *     next occurrence — the series continues, because ending it is a different
+         *     request and the user did not make it.
+         */
+        post: operations["complete_reminder_v1_reminders__reminder_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reminders/{reminder_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hold a repeating reminder */
+        post: operations["pause_reminder_v1_reminders__reminder_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reminders/{reminder_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a held reminder again */
+        post: operations["resume_reminder_v1_reminders__reminder_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reminders/{reminder_id}/snooze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put a reminder off briefly */
+        post: operations["snooze_reminder_v1_reminders__reminder_id__snooze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reminders/parse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Work out what a reminder request means, without creating it
+         * @description Read the request and say what would happen.
+         *
+         *     Nothing is written. The user sees the English title and the resolved time
+         *     and agrees to it before a row exists — the same confirm-first shape voice
+         *     routing uses for recipients, and for the same reason: a reminder at the
+         *     wrong time is worse than no reminder.
+         *
+         *     When the request names an existing reminder and more than one matches,
+         *     the matches come back in ``matches`` with ``ambiguous`` set, and no
+         *     action is taken. Picking the closest would be a silent guess about which
+         *     of the user's reminders to change.
+         */
+        post: operations["parse_reminder_v1_reminders_parse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users/{user_id}": {
         parameters: {
             query?: never;
@@ -905,6 +1067,36 @@ export interface components {
             /** Max Uses */
             max_uses?: number | null;
         };
+        /**
+         * CreateReminderRequest
+         * @description Confirming a preview, or creating one outright.
+         *
+         *     Deliberately takes the resolved fields rather than a preview id: the user
+         *     may have edited the title or the time on the confirmation card, and a
+         *     server that re-read a stored preview would quietly discard those edits.
+         */
+        CreateReminderRequest: {
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /** Language */
+            language?: string | null;
+            recurrence?: components["schemas"]["RecurrenceIn"] | null;
+            /**
+             * Source
+             * @default text
+             * @enum {string}
+             */
+            source: "text" | "voice";
+            /** Source Transcript */
+            source_transcript?: string | null;
+            /** Timezone */
+            timezone?: string | null;
+            /** Title */
+            title: string;
+        };
         /** DownloadUrl */
         DownloadUrl: {
             /** Expires In */
@@ -1115,6 +1307,23 @@ export interface components {
             preferred_language: string;
             /** Status Text */
             status_text: string | null;
+            /** Timezone */
+            timezone: string;
+        };
+        /** ParseReminderRequest */
+        ParseReminderRequest: {
+            /** Language */
+            language?: string | null;
+            /**
+             * Source
+             * @default text
+             * @enum {string}
+             */
+            source: "text" | "voice";
+            /** Text */
+            text: string;
+            /** Timezone */
+            timezone?: string | null;
         };
         /**
          * PublicProfile
@@ -1151,6 +1360,59 @@ export interface components {
             /** Ready */
             ready: boolean;
         };
+        /** RecurrenceIn */
+        RecurrenceIn: {
+            /** By Monthday */
+            by_monthday?: number | null;
+            /**
+             * By Weekday
+             * @default []
+             */
+            by_weekday: number[];
+            /**
+             * Freq
+             * @enum {string}
+             */
+            freq: "daily" | "weekly" | "monthly";
+            /**
+             * Hour
+             * @default 9
+             */
+            hour: number;
+            /**
+             * Interval
+             * @default 1
+             */
+            interval: number;
+            /**
+             * Minute
+             * @default 0
+             */
+            minute: number;
+        };
+        /**
+         * RecurrenceOut
+         * @description A repeat rule, as the client receives it.
+         */
+        RecurrenceOut: {
+            /** By Monthday */
+            by_monthday: number | null;
+            /** By Weekday */
+            by_weekday: number[];
+            /**
+             * Freq
+             * @enum {string}
+             */
+            freq: "daily" | "weekly" | "monthly";
+            /** Hour */
+            hour: number;
+            /** Interval */
+            interval: number;
+            /** Label */
+            label: string;
+            /** Minute */
+            minute: number;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /**
@@ -1184,6 +1446,105 @@ export interface components {
              * @default en-IN
              */
             preferred_language: string;
+        };
+        /** ReminderListResponse */
+        ReminderListResponse: {
+            /** Reminders */
+            reminders: components["schemas"]["ReminderOut"][];
+            /** Today */
+            today: components["schemas"]["ReminderOut"][];
+            /** Upcoming */
+            upcoming: components["schemas"]["ReminderOut"][];
+        };
+        /**
+         * ReminderOut
+         * @description One reminder.
+         */
+        ReminderOut: {
+            /** Completed At */
+            completed_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /** Due Label */
+            due_label: string;
+            /** Fire Count */
+            fire_count: number;
+            /** Id */
+            id: string;
+            /** Language */
+            language: string | null;
+            /** Last Fired At */
+            last_fired_at: string | null;
+            recurrence: components["schemas"]["RecurrenceOut"] | null;
+            /** Snoozed */
+            snoozed: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "text" | "voice";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "completed" | "cancelled" | "paused";
+            /** Timezone */
+            timezone: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ReminderPreview
+         * @description What we understood — and nothing written down yet.
+         *
+         *     This endpoint never creates anything. The whole feature rests on the user
+         *     seeing the English title and the resolved time and agreeing to it before a
+         *     row exists, which is the same shape voice routing uses for recipients.
+         */
+        ReminderPreview: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "create" | "list_today" | "list_upcoming" | "cancel" | "reschedule" | "snooze" | "complete" | "pause" | "resume" | "unknown";
+            /**
+             * Ambiguous
+             * @default false
+             */
+            ambiguous: boolean;
+            /** Due At */
+            due_at: string | null;
+            /** Due Label */
+            due_label: string;
+            /**
+             * Matches
+             * @default []
+             */
+            matches: components["schemas"]["ReminderOut"][];
+            /** Needs Clarification */
+            needs_clarification: boolean;
+            /** Question */
+            question: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            recurrence: components["schemas"]["RecurrenceOut"] | null;
+            /** Snooze Minutes */
+            snooze_minutes?: number | null;
+            /** Timezone */
+            timezone: string;
+            /** Title */
+            title: string;
         };
         /** RenameGroupRequest */
         RenameGroupRequest: {
@@ -1293,6 +1654,14 @@ export interface components {
             type: "text" | "image" | "file" | "voice";
             voice?: components["schemas"]["VoiceNoteInput"] | null;
         };
+        /** SnoozeReminderRequest */
+        SnoozeReminderRequest: {
+            /**
+             * Minutes
+             * @default 10
+             */
+            minutes: number;
+        };
         /** SpeakRequest */
         SpeakRequest: {
             /** Target Language */
@@ -1322,7 +1691,12 @@ export interface components {
         };
         /**
          * TranscriptOut
-         * @description What the recogniser heard.
+         * @description What was said, in English.
+         *
+         *     This response is English-only by construction. ``text`` is the English
+         *     meaning of the utterance whatever language it was spoken in, and the
+         *     regional-language words are not a field here — not hidden, not optional,
+         *     simply absent. A client cannot display what it was never sent.
          *
          *     ``stub`` is part of the contract rather than an implementation detail:
          *     with no engine configured the pipeline still runs end to end, and the
@@ -1336,6 +1710,8 @@ export interface components {
             duration_ms: number;
             /** Language */
             language: string;
+            /** Language Name */
+            language_name: string;
             /** Provider */
             provider: string;
             /** Stub */
@@ -1375,6 +1751,26 @@ export interface components {
             preferred_language?: string | null;
             /** Status Text */
             status_text?: string | null;
+            /** Timezone */
+            timezone?: string | null;
+        };
+        /**
+         * UpdateReminderRequest
+         * @description Every field optional: editing the time must not blank the title.
+         */
+        UpdateReminderRequest: {
+            /**
+             * Clear Recurrence
+             * @default false
+             */
+            clear_recurrence: boolean;
+            /** Due At */
+            due_at?: string | null;
+            recurrence?: components["schemas"]["RecurrenceIn"] | null;
+            /** Timezone */
+            timezone?: string | null;
+            /** Title */
+            title?: string | null;
         };
         /**
          * UploadTicket
@@ -2690,6 +3086,327 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TranslatedMessage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_reminders_v1_reminders_get: {
+        parameters: {
+            query?: {
+                include_done?: boolean;
+                timezone?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_reminder_v1_reminders_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateReminderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reminder_v1_reminders__reminder_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_reminder_v1_reminders__reminder_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_reminder_v1_reminders__reminder_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateReminderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_reminder_v1_reminders__reminder_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_reminder_v1_reminders__reminder_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_reminder_v1_reminders__reminder_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    snooze_reminder_v1_reminders__reminder_id__snooze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnoozeReminderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    parse_reminder_v1_reminders_parse_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParseReminderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderPreview"];
                 };
             };
             /** @description Validation Error */

@@ -24,6 +24,7 @@ from toktok.providers.interfaces import (
     TtsProvider,
 )
 from toktok.providers.s3 import S3StorageProvider
+from toktok.providers.sarvam import SarvamAsrProvider
 from toktok.providers.stubs import (
     StubAsrProvider,
     StubLlmProvider,
@@ -52,6 +53,8 @@ def get_asr_provider(language: str | None = None) -> AsrProvider:
     match driver:
         case "stub":
             return StubAsrProvider()
+        case "sarvam":
+            return SarvamAsrProvider(settings)
         case unknown:
             # Real engines plug in here. Nothing outside this module changes.
             raise UnknownDriverError("ASR", unknown)

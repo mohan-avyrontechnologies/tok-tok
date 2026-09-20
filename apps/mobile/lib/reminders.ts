@@ -1,0 +1,488 @@
+/**
+ * Reminders, from the phone's side.
+ *
+ * The mirror of `lib/voice.ts`, and built on the same principle: every
+ * decision — what was said, what it means in English, when it resolves to,
+ * which existing reminder a phrase refers to — is made by the backend, by the
+ * same endpoints the web app calls. This file records audio, posts it, and
+ * relays the answers. There is no second reminder implementation here and no
+ * date parsing in React Native.
+ *
+ * What comes back is always English. `/v1/ai/transcribe` has no field for the
+ * speaker's own words and neither does a reminder, so there is nothing for
+ * this layer to leak.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AudioModule,
+  RecordingPresets,
+  setAudioModeAsync,
+  useAudioRecorder,
+  type AudioRecorder,
+} from 'expo-audio';
+
+import type { components } from '@toktok/api-client';
+
+import { api, errorMessage } from './api';
+
+export type Reminder = components['schemas']['ReminderOut'];
+export type ReminderPreview = components['schemas']['ReminderPreview'];
+
+/**
+ * Where the flow is. Named stages rather than a pile of booleans, because
+ * hearing, understanding and saving fail differently and the sheet has to be
+ * able to say which one is happening.
+ */
+export type ReminderStage =
+  | 'idle'
+  | 'recording'
+  | 'transcribing'
+  | 'parsing'
+  | 'confirming'
+  | 'choosing'
+  | 'saving';
+
+/** Android records AAC in an MPEG-4 container; the API allows this type. */
+const RECORDING_MIME = 'audio/mp4';
+
+/** The phone's own zone. The server must not guess this. */
+function deviceZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+  } catch {
+    return 'Asia/Kolkata';
+  }
+}
+
+export interface ReminderFlow {
+  stage: ReminderStage;
+  error: string | null;
+  /** Not an error — something we need to know before acting. */
+  question: string | null;
+  level: number;
+  elapsedMs: number;
+
+  text: string;
+  setText: (value: string) => void;
+
+  preview: ReminderPreview | null;
+  /** Editable on the confirmation card: a misheard word must be fixable. */
+  title: string;
+  setTitle: (value: string) => void;
+
+  today: Reminder[];
+  upcoming: Reminder[];
+  loading: boolean;
+
+  startRecording: () => Promise<void>;
+  cancelRecording: () => void;
+  finishRecording: () => Promise<void>;
+  understand: (phrase?: string) => Promise<void>;
+  confirm: () => Promise<void>;
+  dismissPreview: () => void;
+  pick: (reminderId: string) => Promise<void>;
+  act: (
+    reminderId: string,
+    action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume',
+  ) => Promise<void>;
+  refresh: () => Promise<void>;
+}
+
+export function useReminders(): ReminderFlow {
+  const recorder: AudioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const zone = deviceZone();
+
+  const [stage, setStage] = useState<ReminderStage>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [question, setQuestion] = useState<string | null>(null);
+  const [level, setLevel] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  const [text, setText] = useState('');
+  const [preview, setPreview] = useState<ReminderPreview | null>(null);
+  const [title, setTitle] = useState('');
+
+  const [today, setToday] = useState<Reminder[]>([]);
+  const [upcoming, setUpcoming] = useState<Reminder[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const ticker = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopTicker = useCallback(() => {
+    if (ticker.current) clearInterval(ticker.current);
+    ticker.current = null;
+  }, []);
+
+  // The microphone must be released however this unmounts — a sheet
+  // dismissed mid-recording otherwise leaves the OS recording indicator lit.
+  useEffect(
+    () => () => {
+      stopTicker();
+      if (recorder.isRecording) void recorder.stop();
+    },
+    [recorder, stopTicker],
+  );
+
+  // --- the list ------------------------------------------------------------
+  const refresh = useCallback(async () => {
+    try {
+      const result = await api.GET('/v1/reminders', {
+        params: { query: { timezone: zone } },
+      });
+      if (result.error || !result.data) {
+        setError('Could not load your reminders.');
+        setLoading(false);
+        return;
+      }
+      setToday(result.data.today as Reminder[]);
+      setUpcoming(result.data.upcoming as Reminder[]);
+    } catch {
+      setError('Could not reach Tok-Tok. Check your connection.');
+    }
+    setLoading(false);
+  }, [zone]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // --- understanding -------------------------------------------------------
+  const applyTo = useCallback(
+    async (result: ReminderPreview, reminderId: string) => {
+      setStage('saving');
+      setError(null);
+      const target = { params: { path: { reminder_id: reminderId } } };
+
+      try {
+        if (result.action === 'cancel') {
+          await api.DELETE('/v1/reminders/{reminder_id}', target);
+        } else if (result.action === 'complete') {
+          await api.POST('/v1/reminders/{reminder_id}/complete', target);
+        } else if (result.action === 'pause') {
+          await api.POST('/v1/reminders/{reminder_id}/pause', target);
+        } else if (result.action === 'resume') {
+          await api.POST('/v1/reminders/{reminder_id}/resume', target);
+        } else if (result.action === 'snooze') {
+          await api.POST('/v1/reminders/{reminder_id}/snooze', {
+            ...target,
+            body: { minutes: result.snooze_minutes ?? 10 },
+          });
+        } else if (result.action === 'reschedule' && result.due_at) {
+          await api.PATCH('/v1/reminders/{reminder_id}', {
+            ...target,
+            // Moving a repeating reminder keeps the repeat; dropping it is a
+            // separate request the user has to actually make.
+            body: { due_at: result.due_at, timezone: zone, clear_recurrence: false },
+          });
+        }
+      } catch {
+        setStage('idle');
+        setError('Could not reach Tok-Tok. Check your connection.');
+        return;
+      }
+
+      setStage('idle');
+      setText('');
+      setPreview(null);
+      await refresh();
+    },
+    [zone, refresh],
+  );
+
+  const understand = useCallback(
+    async (phrase?: string, language?: string | null) => {
+      const said = (phrase ?? text).trim();
+      if (!said) return;
+
+      setStage('parsing');
+      setError(null);
+      setQuestion(null);
+
+      let result: ReminderPreview;
+      try {
+        const response = await api.POST('/v1/reminders/parse', {
+          body: {
+            text: said,
+            timezone: zone,
+            language: language ?? null,
+            source: language ? 'voice' : 'text',
+          },
+        });
+        if (response.error || !response.data) {
+          setStage('idle');
+          setError(errorMessage(response.error, 'Could not work out what to remind you about.'));
+          return;
+        }
+        result = response.data as ReminderPreview;
+      } catch {
+        setStage('idle');
+        setError('Could not reach Tok-Tok. Check your connection.');
+        return;
+      }
+
+      setPreview(result);
+      setTitle(result.title);
+
+      if (result.needs_clarification) {
+        // A question, not a failure. The text stays put so the missing half
+        // can be added rather than the whole thing retyped.
+        setStage('idle');
+        setQuestion(result.question);
+        return;
+      }
+
+      if (result.action === 'list_today' || result.action === 'list_upcoming') {
+        setStage('idle');
+        setText('');
+        await refresh();
+        return;
+      }
+
+      if (result.action === 'unknown') {
+        setStage('idle');
+        setQuestion('That did not sound like a reminder. Try "remind me tomorrow at 10 AM to…".');
+        return;
+      }
+
+      if (result.action === 'create') {
+        setStage('confirming');
+        return;
+      }
+
+      if (result.matches.length === 0) {
+        setStage('idle');
+        setQuestion('No reminder matches that.');
+        return;
+      }
+      if (result.matches.length > 1) {
+        // Refused on purpose: picking the closest would silently change one
+        // of several reminders the phrase could have meant.
+        setStage('choosing');
+        return;
+      }
+      await applyTo(result, result.matches[0]!.id);
+    },
+    [text, zone, refresh, applyTo],
+  );
+
+  // --- speaking ------------------------------------------------------------
+  const startRecording = useCallback(async () => {
+    setError(null);
+    setQuestion(null);
+
+    const permission = await AudioModule.requestRecordingPermissionsAsync();
+    if (!permission.granted) {
+      // Distinguish "not now" from "never again": a permanently denied
+      // permission cannot be re-requested, and telling someone to tap allow
+      // on a prompt that will never appear is worse than saying nothing.
+      setError(
+        permission.canAskAgain
+          ? 'Tok-Tok needs the microphone to set a reminder by voice.'
+          : 'Microphone access is off for Tok-Tok. Turn it on in Settings.',
+      );
+      return;
+    }
+
+    try {
+      // Without this Android records through the media route, which on many
+      // devices yields a near-silent file that transcribes to nothing.
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+    } catch {
+      setError('Could not start recording. Try again.');
+      return;
+    }
+
+    setElapsedMs(0);
+    setStage('recording');
+
+    const startedAt = Date.now();
+    stopTicker();
+    ticker.current = setInterval(() => {
+      setElapsedMs(Date.now() - startedAt);
+      const status = recorder.getStatus();
+      const db = typeof status.metering === 'number' ? status.metering : -160;
+      setLevel(Math.max(0, Math.min(1, (db + 60) / 60)));
+    }, 100);
+  }, [recorder, stopTicker]);
+
+  const cancelRecording = useCallback(() => {
+    stopTicker();
+    setLevel(0);
+    if (recorder.isRecording) void recorder.stop();
+    setStage('idle');
+  }, [recorder, stopTicker]);
+
+  const finishRecording = useCallback(async () => {
+    stopTicker();
+    setLevel(0);
+    setStage('transcribing');
+
+    let uri: string | null = null;
+    try {
+      await recorder.stop();
+      uri = recorder.uri;
+    } catch {
+      setStage('idle');
+      setError('That recording could not be saved.');
+      return;
+    }
+    if (!uri) {
+      setStage('idle');
+      setError('That recording could not be saved.');
+      return;
+    }
+
+    // React Native's FormData takes a file descriptor rather than a Blob:
+    // the runtime streams straight from the path, so the audio never sits in
+    // the JS heap.
+    const form = new FormData();
+    form.append('audio', { uri, name: 'utterance.m4a', type: RECORDING_MIME } as unknown as Blob);
+
+    try {
+      // The same endpoint voice routing uses, unchanged. English comes back
+      // whatever was spoken.
+      const result = await api.POST('/v1/ai/transcribe', {
+        body: {} as never,
+        bodySerializer: () => form,
+      });
+      if (result.error || !result.data) {
+        setStage('idle');
+        setError(errorMessage(result.error, 'Those words could not be made out.'));
+        return;
+      }
+      if (result.data.stub) {
+        setStage('idle');
+        setError('Speech recognition is not set up yet, so this cannot be set by voice.');
+        return;
+      }
+      const english = result.data.text.trim();
+      if (!english) {
+        setStage('idle');
+        setError('That did not catch anything. Try again, a little closer.');
+        return;
+      }
+      setText(english);
+      await understand(english, result.data.language);
+    } catch {
+      setStage('idle');
+      setError('Could not reach Tok-Tok. Check your connection.');
+    }
+  }, [recorder, stopTicker, understand]);
+
+  // --- saving --------------------------------------------------------------
+  const confirm = useCallback(async () => {
+    if (!preview?.due_at) return;
+    const cleaned = title.trim();
+    if (!cleaned) return;
+
+    setStage('saving');
+    setError(null);
+
+    try {
+      const result = await api.POST('/v1/reminders', {
+        body: {
+          title: cleaned,
+          due_at: preview.due_at,
+          timezone: preview.timezone,
+          recurrence: preview.recurrence
+            ? {
+                freq: preview.recurrence.freq,
+                interval: preview.recurrence.interval,
+                by_weekday: preview.recurrence.by_weekday,
+                by_monthday: preview.recurrence.by_monthday,
+                hour: preview.recurrence.hour,
+                minute: preview.recurrence.minute,
+              }
+            : null,
+          source: 'voice',
+          source_transcript: text || null,
+        },
+      });
+      if (result.error) {
+        setStage('confirming');
+        setError(errorMessage(result.error, 'That reminder could not be set.'));
+        return;
+      }
+    } catch {
+      setStage('confirming');
+      setError('Could not reach Tok-Tok. Check your connection.');
+      return;
+    }
+
+    setStage('idle');
+    setPreview(null);
+    setText('');
+    await refresh();
+  }, [preview, title, text, refresh]);
+
+  const dismissPreview = useCallback(() => {
+    setPreview(null);
+    setStage('idle');
+  }, []);
+
+  const pick = useCallback(
+    async (reminderId: string) => {
+      if (!preview) return;
+      await applyTo(preview, reminderId);
+    },
+    [preview, applyTo],
+  );
+
+  const act = useCallback(
+    async (
+      reminderId: string,
+      action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume',
+    ) => {
+      setError(null);
+      const target = { params: { path: { reminder_id: reminderId } } };
+      try {
+        if (action === 'cancel') {
+          await api.DELETE('/v1/reminders/{reminder_id}', target);
+        } else if (action === 'complete') {
+          await api.POST('/v1/reminders/{reminder_id}/complete', target);
+        } else if (action === 'pause') {
+          await api.POST('/v1/reminders/{reminder_id}/pause', target);
+        } else if (action === 'resume') {
+          await api.POST('/v1/reminders/{reminder_id}/resume', target);
+        } else {
+          await api.POST('/v1/reminders/{reminder_id}/snooze', {
+            ...target,
+            body: { minutes: 10 },
+          });
+        }
+      } catch {
+        setError('Could not reach Tok-Tok. Check your connection.');
+        return;
+      }
+      await refresh();
+    },
+    [refresh],
+  );
+
+  return {
+    stage,
+    error,
+    question,
+    level,
+    elapsedMs,
+    text,
+    setText,
+    preview,
+    title,
+    setTitle,
+    today,
+    upcoming,
+    loading,
+    startRecording,
+    cancelRecording,
+    finishRecording,
+    understand,
+    confirm,
+    dismissPreview,
+    pick,
+    act,
+    refresh,
+  };
+}

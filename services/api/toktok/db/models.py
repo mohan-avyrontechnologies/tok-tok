@@ -51,6 +51,18 @@ class User(Base, TimestampMixin):
     phone: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)
     password_hash: Mapped[str | None] = mapped_column(String(255))
     preferred_language: Mapped[str] = mapped_column(String(16), default="en-IN")
+    # IANA zone name. Reminders are the first feature that needs to know what
+    # "tomorrow at 10 AM" means for *this* person: the instant is stored in
+    # UTC, but the rule it came from is only meaningful in a zone, and a
+    # recurring 9 AM has to stay at 9 AM when the offset moves under it.
+    # Clients send their own zone on sign-in; this is the fallback and the
+    # value the worker uses when it recomputes the next occurrence.
+    # server_default as well as default: the column was added to a populated
+    # table, so the database needs its own answer for the rows that predate
+    # it, and declaring it here is what keeps `alembic check` clean.
+    timezone: Mapped[str] = mapped_column(
+        String(64), default="Asia/Kolkata", server_default="Asia/Kolkata", nullable=False
+    )
     platform_role: Mapped[str] = mapped_column(String(16), default="user", index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -406,6 +418,96 @@ class AiRouting(Base, TimestampMixin):
             "status IN ('pending', 'awaiting_confirmation', 'sent', 'cancelled', 'failed')",
             name="valid_status",
         ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Reminders — the same understand-then-confirm pipeline, pointed at a clock
+# ---------------------------------------------------------------------------
+class Reminder(Base, TimestampMixin):
+    """One thing a person asked to be reminded about.
+
+    ``due_at`` is always the **next** firing as a UTC instant, for both
+    one-offs and repeats. Storing the next instant rather than a list of
+    future ones is what keeps the sweep a single indexed range scan
+    (``status='pending' AND due_at <= now``) no matter how many reminders
+    recur forever, and it means editing a repeating reminder touches one row.
+
+    The recurrence rule is kept beside it in pieces rather than as an RFC-5545
+    string: the fields are what the worker actually reads, and a parsed
+    representation cannot drift from its own serialisation.
+    """
+
+    __tablename__ = "reminders"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # English, always — the same guarantee the routing pipeline makes. A
+    # reminder created by speaking Telugu is stored and shown in English,
+    # because that is what the recogniser returns and there is no
+    # regional-language field here to leak.
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    due_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The zone the rule is expressed in, copied from the user at creation.
+    # Kept on the row rather than read from the user each time: someone who
+    # moves to another country should not silently have every existing
+    # reminder shift by five and a half hours.
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+
+    # No index=True: the two composite indexes below both lead with a column
+    # that makes a standalone status index redundant, and an extra index on a
+    # four-value column is write cost for nothing.
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+
+    # --- recurrence. NULL freq means this fires once. ---
+    freq: Mapped[str | None] = mapped_column(String(16))
+    interval: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # 0 = Monday, matching datetime.weekday(). Empty for daily and monthly.
+    by_weekday: Mapped[list[int]] = mapped_column(ARRAY(Integer), default=list, nullable=False)
+    by_monthday: Mapped[int | None] = mapped_column(Integer)
+    at_hour: Mapped[int] = mapped_column(Integer, default=9, nullable=False)
+    at_minute: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    # --- history ---
+    # Where due_at sat before a snooze, so "snooze" is visibly distinct from
+    # "reschedule" in the record and a recurring reminder can return to its
+    # rule rather than drifting by the snooze each cycle.
+    snoozed_from: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    last_fired_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    fire_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # --- provenance ---
+    source: Mapped[str] = mapped_column(String(16), default="text", nullable=False)
+    # The English transcript this came from, when it came from speech. Kept
+    # for the audit trail and for "why did it think I said that".
+    source_transcript: Mapped[str | None] = mapped_column(Text)
+    # The language that was *spoken*, as a tag. A label, never a sample.
+    language: Mapped[str | None] = mapped_column(String(16))
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'completed', 'cancelled', 'paused')",
+            name="valid_status",
+        ),
+        CheckConstraint(
+            "freq IS NULL OR freq IN ('daily', 'weekly', 'monthly')",
+            name="valid_freq",
+        ),
+        CheckConstraint("interval >= 1", name="positive_interval"),
+        CheckConstraint(
+            "at_hour BETWEEN 0 AND 23 AND at_minute BETWEEN 0 AND 59",
+            name="valid_clock",
+        ),
+        CheckConstraint("source IN ('text', 'voice')", name="valid_source"),
+        # The sweep's query, verbatim. Without this the worker seq-scans the
+        # whole table once a minute, which is fine at ten rows and not at ten
+        # million.
+        Index("ix_reminders_due_sweep", "status", "due_at"),
+        # The listing queries: today, and upcoming, both scoped to one owner.
+        Index("ix_reminders_user_status_due", "user_id", "status", "due_at"),
     )
 
 

@@ -1,0 +1,53 @@
+{
+  "expo": {
+    "name": "Tok-Tok",
+    "slug": "toktok",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "toktok",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.toktok.app",
+      "edgeToEdgeEnabled": true,
+      "adaptiveIcon": {
+        "backgroundColor": "#B0570C"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.INTERNET"
+      ]
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.toktok.app"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#EFF3F3",
+          "dark": {
+            "backgroundColor": "#0A1416"
+          },
+          "resizeMode": "contain"
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Tok-Tok uses the microphone so you can speak a message and have it delivered to whoever you name."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "apiUrl": "http://10.0.2.2:8000",
+      "wsUrl": "http://10.0.2.2:8000"
+    }
+  }
+}

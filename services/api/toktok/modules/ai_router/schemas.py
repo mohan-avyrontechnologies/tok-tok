@@ -77,7 +77,12 @@ class RoutingDelivery(BaseModel):
 
 
 class TranscriptOut(BaseModel):
-    """What the recogniser heard.
+    """What was said, in English.
+
+    This response is English-only by construction. ``text`` is the English
+    meaning of the utterance whatever language it was spoken in, and the
+    regional-language words are not a field here — not hidden, not optional,
+    simply absent. A client cannot display what it was never sent.
 
     ``stub`` is part of the contract rather than an implementation detail:
     with no engine configured the pipeline still runs end to end, and the
@@ -85,10 +90,17 @@ class TranscriptOut(BaseModel):
     placeholder text as though it were heard speech.
     """
 
+    # English, always.
     text: str
+    # The language that was *spoken*, as a tag. Useful to a client that wants
+    # to say "heard Telugu"; it is a label, never a sample of the speech.
     language: str
-    # 0.0 from the stub. Shown to the speaker rather than hidden, for the
-    # same reason recipient confidence is.
+    # The same language named in English ("Telugu"), so an interface can show
+    # it without carrying its own tag-to-name table.
+    language_name: str
+    # Sarvam reports how sure it is about *which language* was spoken, not how
+    # sure it is about the words. Kept for the audit trail and deliberately
+    # not presented as transcription accuracy, which it is not.
     confidence: float
     duration_ms: int
     provider: str

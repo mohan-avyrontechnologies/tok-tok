@@ -23,11 +23,31 @@ class Word:
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
+    """What was said, in English.
+
+    ``text`` is **always the English rendering**, whatever language was
+    spoken. That is a deliberate choice about which field is the easy one to
+    reach for: everything downstream — intent extraction, the routing record,
+    the API response, both clients — wants English, and making the obvious
+    field the safe one means regional text cannot leak by accident.
+
+    ``source_text`` is the words as they were actually said, kept only where a
+    provider gives it for free. Nothing surfaces it to a user; it exists for
+    logs and for a future "show me what I actually said" affordance. A
+    provider that translates during recognition — which is how Sarvam works —
+    never holds it at all, and leaves it None.
+
+    ``language`` is the language that was *spoken*, not the language of
+    ``text``. It is what lets the interface say "heard Telugu" without
+    quoting a word of it.
+    """
+
     text: str
     language: str
     confidence: float
     duration_ms: int
     words: list[Word] = field(default_factory=list)
+    source_text: str | None = None
 
 
 @runtime_checkable

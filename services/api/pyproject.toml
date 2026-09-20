@@ -30,6 +30,14 @@ dependencies = [
     # what lets a name said in one script match one stored in another.
     "jellyfish>=1.1",
     "unidecode>=1.3",
+    # --- time ---
+    # The IANA database, as a package. `zoneinfo` reads the operating
+    # system's copy where there is one, and Windows has none at all while
+    # slim Linux images usually drop it — so "tomorrow at 10 AM" would
+    # resolve on a developer's Mac and raise in the container. Reminders are
+    # the first feature that does calendar arithmetic in the user's own zone,
+    # which is what makes this a dependency rather than a nicety.
+    "tzdata>=2024.2",
     # --- misc ---
     "python-ulid>=3.0",
     "structlog>=24.4",

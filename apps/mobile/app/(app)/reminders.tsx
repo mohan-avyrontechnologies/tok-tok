@@ -1,0 +1,531 @@
+/**
+ * Reminders, on a phone.
+ *
+ * A tab rather than a sheet, because reminders are somewhere you go to look
+ * as often as somewhere you go to add — unlike voice routing, which is always
+ * a single errand and belongs in a dialog.
+ *
+ * English only on screen, deliberately and regardless of the app's language.
+ * A person may speak Telugu, Hindi or English; what they see here is the
+ * English reminder that will actually be saved, because the confirmation card
+ * has to show the thing itself rather than a localised description of it.
+ *
+ * Nothing here decides anything. Recording, two API calls, then the answers
+ * rendered — the same backend the web app uses, through the same generated
+ * client.
+ */
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, { FadeIn } from 'react-native-reanimated';
+
+import { Button } from '@/components/ui';
+import { useSocketEvent } from '@/lib/socket';
+import { useTheme, type as typeScale } from '@/lib/theme';
+import { useReminders, type Reminder, type ReminderPreview } from '@/lib/reminders';
+
+function formatDuration(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`;
+}
+
+export default function RemindersScreen() {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const flow = useReminders();
+
+  // Another device changed something, or the worker just fired one. Either
+  // way the list on this screen is stale.
+  useSocketEvent('reminder:changed', () => void flow.refresh());
+  useSocketEvent('reminder:due', () => void flow.refresh());
+
+  const busy =
+    flow.stage === 'transcribing' || flow.stage === 'parsing' || flow.stage === 'saving';
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.color.ground }}>
+      <View
+        style={{
+          paddingTop: insets.top + theme.space[3],
+          paddingHorizontal: theme.space[5],
+          paddingBottom: theme.space[3],
+          backgroundColor: theme.color.surface,
+          borderBottomWidth: 1,
+          borderBottomColor: theme.color.ruleSoft,
+        }}
+      >
+        <Text style={[typeScale.title, { color: theme.color.ink }]}>Reminders</Text>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={{
+          padding: theme.space[5],
+          paddingBottom: insets.bottom + theme.space[8],
+          gap: theme.space[5],
+        }}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={false} onRefresh={() => void flow.refresh()} />
+        }
+      >
+        {flow.stage === 'recording' ? (
+          <Recording
+            level={flow.level}
+            elapsedMs={flow.elapsedMs}
+            onCancel={flow.cancelRecording}
+            onFinish={() => void flow.finishRecording()}
+          />
+        ) : busy ? (
+          <Working
+            label={
+              flow.stage === 'transcribing'
+                ? 'Making out the words'
+                : flow.stage === 'saving'
+                  ? 'Setting…'
+                  : 'Working out when'
+            }
+          />
+        ) : flow.stage === 'confirming' && flow.preview ? (
+          <ConfirmCard
+            preview={flow.preview}
+            title={flow.title}
+            onTitle={flow.setTitle}
+            onCancel={flow.dismissPreview}
+            onConfirm={() => void flow.confirm()}
+          />
+        ) : flow.stage === 'choosing' && flow.preview ? (
+          <ChooseOne
+            preview={flow.preview}
+            onPick={(id) => void flow.pick(id)}
+            onCancel={flow.dismissPreview}
+          />
+        ) : (
+          <Composer
+            text={flow.text}
+            onText={flow.setText}
+            onSubmit={() => void flow.understand()}
+            onSpeak={() => void flow.startRecording()}
+          />
+        )}
+
+        {flow.question && (
+          <Animated.View
+            entering={FadeIn.duration(160)}
+            style={{
+              borderWidth: 1,
+              borderColor: theme.color.accent,
+              backgroundColor: theme.color.accentWash,
+              borderRadius: theme.radius.lg,
+              padding: theme.space[3],
+            }}
+          >
+            <Text style={[typeScale.body, { color: theme.color.ink }]}>{flow.question}</Text>
+          </Animated.View>
+        )}
+
+        {flow.error && (
+          <Text style={[typeScale.label, { color: theme.color.danger }]}>{flow.error}</Text>
+        )}
+
+        {flow.stage !== 'confirming' && flow.stage !== 'choosing' && (
+          <>
+            <Section
+              heading="Today"
+              empty="Nothing left today."
+              reminders={flow.today}
+              loading={flow.loading}
+              onAct={flow.act}
+            />
+            <Section
+              heading="Upcoming"
+              empty="Nothing coming up."
+              reminders={flow.upcoming}
+              loading={flow.loading}
+              onAct={flow.act}
+            />
+          </>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+function Composer({
+  text,
+  onText,
+  onSubmit,
+  onSpeak,
+}: {
+  text: string;
+  onText: (value: string) => void;
+  onSubmit: () => void;
+  onSpeak: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={{ gap: theme.space[3] }}>
+      <TextInput
+        value={text}
+        onChangeText={onText}
+        placeholder="Remind me tomorrow at 10 AM to call Abhilash"
+        placeholderTextColor={theme.color.inkSoft}
+        multiline
+        accessibilityLabel="What should I remind you about?"
+        style={[
+          typeScale.body,
+          {
+            minHeight: 72,
+            color: theme.color.ink,
+            backgroundColor: theme.color.surface,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+            borderRadius: theme.radius.lg,
+            paddingHorizontal: theme.space[4],
+            paddingVertical: theme.space[3],
+            textAlignVertical: 'top',
+          },
+        ]}
+      />
+      <View style={{ flexDirection: 'row', gap: theme.space[3], alignItems: 'center' }}>
+        <Button label="Continue" onPress={onSubmit} disabled={!text.trim()} />
+        <Pressable
+          onPress={onSpeak}
+          accessibilityRole="button"
+          accessibilityLabel="Say it instead"
+          style={{
+            minHeight: 48,
+            justifyContent: 'center',
+            paddingHorizontal: theme.space[4],
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+          }}
+        >
+          <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Say it instead</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The confirmation card — the screen the whole feature rests on.
+ *
+ * What it says is exactly what gets saved, which is why the title is an
+ * input and not a label: a misheard word should be fixable before it becomes
+ * a reminder rather than after.
+ */
+function ConfirmCard({
+  preview,
+  title,
+  onTitle,
+  onCancel,
+  onConfirm,
+}: {
+  preview: ReminderPreview;
+  title: string;
+  onTitle: (value: string) => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <Animated.View
+      entering={FadeIn.duration(160)}
+      style={{
+        gap: theme.space[3],
+        backgroundColor: theme.color.surface,
+        borderWidth: 1,
+        borderColor: theme.color.rule,
+        borderRadius: theme.radius.xl,
+        padding: theme.space[4],
+      }}
+    >
+      <Text
+        style={[
+          typeScale.caption,
+          { color: theme.color.inkSoft, letterSpacing: 1.2, textTransform: 'uppercase' },
+        ]}
+      >
+        Reminder
+      </Text>
+
+      <TextInput
+        value={title}
+        onChangeText={onTitle}
+        accessibilityLabel="Reminder title"
+        style={[typeScale.heading, { color: theme.color.ink, padding: 0 }]}
+      />
+
+      <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{preview.due_label}</Text>
+      {preview.recurrence && (
+        <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>
+          Repeats · {preview.recurrence.label}
+        </Text>
+      )}
+
+      <View style={{ flexDirection: 'row', gap: theme.space[3], marginTop: theme.space[2] }}>
+        <Pressable
+          onPress={onCancel}
+          accessibilityRole="button"
+          style={{
+            minHeight: 48,
+            justifyContent: 'center',
+            paddingHorizontal: theme.space[4],
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+          }}
+        >
+          <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Cancel</Text>
+        </Pressable>
+        <Button label="Set Reminder" onPress={onConfirm} disabled={!title.trim()} />
+      </View>
+    </Animated.View>
+  );
+}
+
+/** More than one reminder matched. The user picks; nothing was changed. */
+function ChooseOne({
+  preview,
+  onPick,
+  onCancel,
+}: {
+  preview: ReminderPreview;
+  onPick: (id: string) => void;
+  onCancel: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={{ gap: theme.space[3] }}>
+      <Text style={[typeScale.bodyMedium, { color: theme.color.ink }]}>
+        Which one did you mean?
+      </Text>
+      <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>
+        More than one reminder matches that. Choose one.
+      </Text>
+      {preview.matches.map((match) => (
+        <Pressable
+          key={match.id}
+          onPress={() => onPick(match.id)}
+          accessibilityRole="button"
+          style={{
+            minHeight: 48,
+            justifyContent: 'center',
+            gap: 2,
+            backgroundColor: theme.color.surface,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+            borderRadius: theme.radius.lg,
+            paddingHorizontal: theme.space[4],
+            paddingVertical: theme.space[3],
+          }}
+        >
+          <Text style={[typeScale.bodyMedium, { color: theme.color.ink }]}>{match.title}</Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+            {match.due_label}
+          </Text>
+        </Pressable>
+      ))}
+      <Pressable onPress={onCancel} accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }}>
+        <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>Cancel</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function Section({
+  heading,
+  empty,
+  reminders,
+  loading,
+  onAct,
+}: {
+  heading: string;
+  empty: string;
+  reminders: Reminder[];
+  loading: boolean;
+  onAct: (
+    id: string,
+    action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume',
+  ) => Promise<void>;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={{ gap: theme.space[3] }}>
+      <Text
+        style={[
+          typeScale.caption,
+          { color: theme.color.inkSoft, letterSpacing: 1.2, textTransform: 'uppercase' },
+        ]}
+      >
+        {heading}
+      </Text>
+      {loading ? (
+        <ActivityIndicator color={theme.color.accent} />
+      ) : reminders.length === 0 ? (
+        // A line rather than the full EmptyState: two of these stack on one
+        // screen, and two centred illustrations would push the composer off
+        // the top on a small phone.
+        <Text style={[typeScale.body, { color: theme.color.inkSoft }]}>{empty}</Text>
+      ) : (
+        reminders.map((reminder) => (
+          <Row key={reminder.id} reminder={reminder} onAct={onAct} />
+        ))
+      )}
+    </View>
+  );
+}
+
+function Row({
+  reminder,
+  onAct,
+}: {
+  reminder: Reminder;
+  onAct: (
+    id: string,
+    action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume',
+  ) => Promise<void>;
+}) {
+  const theme = useTheme();
+  const detail = [
+    reminder.due_label,
+    reminder.recurrence?.label,
+    reminder.status === 'paused' ? 'Paused' : null,
+    reminder.snoozed ? 'Snoozed' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <View
+      style={{
+        gap: theme.space[3],
+        backgroundColor: theme.color.surface,
+        borderWidth: 1,
+        borderColor: theme.color.rule,
+        borderRadius: theme.radius.lg,
+        padding: theme.space[4],
+      }}
+    >
+      <View style={{ gap: 2 }}>
+        <Text style={[typeScale.bodyMedium, { color: theme.color.ink }]}>{reminder.title}</Text>
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{detail}</Text>
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
+        <RowAction label="Done" onPress={() => void onAct(reminder.id, 'complete')} />
+        <RowAction label="Snooze" onPress={() => void onAct(reminder.id, 'snooze')} />
+        {reminder.recurrence && (
+          <RowAction
+            label={reminder.status === 'paused' ? 'Resume' : 'Pause'}
+            onPress={() =>
+              void onAct(reminder.id, reminder.status === 'paused' ? 'resume' : 'pause')
+            }
+          />
+        )}
+        <RowAction label="Cancel" onPress={() => void onAct(reminder.id, 'cancel')} />
+      </View>
+    </View>
+  );
+}
+
+function RowAction({ label, onPress }: { label: string; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={{
+        minHeight: 44,
+        justifyContent: 'center',
+        paddingHorizontal: theme.space[3],
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.color.rule,
+      }}
+    >
+      <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function Recording({
+  level,
+  elapsedMs,
+  onCancel,
+  onFinish,
+}: {
+  level: number;
+  elapsedMs: number;
+  onCancel: () => void;
+  onFinish: () => void;
+}) {
+  const theme = useTheme();
+  const BARS = 28;
+  return (
+    <View style={{ alignItems: 'center', gap: theme.space[4], paddingVertical: theme.space[4] }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', height: 48, gap: 3 }}>
+        {Array.from({ length: BARS }, (_, index) => {
+          const distance = Math.abs(index - BARS / 2) / (BARS / 2);
+          return (
+            <View
+              key={index}
+              style={{
+                width: 3,
+                borderRadius: 999,
+                backgroundColor: theme.color.accent,
+                height: Math.max(3, level * 42 * (1 - distance * 0.6)),
+              }}
+            />
+          );
+        })}
+      </View>
+      <Text style={[typeScale.label, { color: theme.color.inkMid }]}>
+        Listening · {formatDuration(elapsedMs)}
+      </Text>
+      <View style={{ flexDirection: 'row', gap: theme.space[3] }}>
+        <Pressable
+          onPress={onCancel}
+          accessibilityRole="button"
+          style={{
+            minHeight: 48,
+            justifyContent: 'center',
+            paddingHorizontal: theme.space[4],
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+          }}
+        >
+          <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Cancel</Text>
+        </Pressable>
+        <Button label="Continue" onPress={onFinish} />
+      </View>
+    </View>
+  );
+}
+
+function Working({ label }: { label: string }) {
+  const theme = useTheme();
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space[3],
+        paddingVertical: theme.space[4],
+      }}
+      accessibilityRole="progressbar"
+    >
+      <ActivityIndicator color={theme.color.accent} />
+      <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{label}</Text>
+    </View>
+  );
+}

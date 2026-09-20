@@ -621,6 +621,84 @@
         "title": "CreateInviteRequest",
         "type": "object"
       },
+      "CreateReminderRequest": {
+        "additionalProperties": false,
+        "description": "Confirming a preview, or creating one outright.\n\nDeliberately takes the resolved fields rather than a preview id: the user\nmay have edited the title or the time on the confirmation card, and a\nserver that re-read a stored preview would quietly discard those edits.",
+        "properties": {
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecurrenceIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "default": "text",
+            "enum": [
+              "text",
+              "voice"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_transcript": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Transcript"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "due_at"
+        ],
+        "title": "CreateReminderRequest",
+        "type": "object"
+      },
       "DownloadUrl": {
         "properties": {
           "expires_in": {
@@ -1223,6 +1301,10 @@
               }
             ],
             "title": "Status Text"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
           }
         },
         "required": [
@@ -1234,9 +1316,59 @@
           "email",
           "phone",
           "name_variants",
-          "platform_role"
+          "platform_role",
+          "timezone"
         ],
         "title": "OwnProfile",
+        "type": "object"
+      },
+      "ParseReminderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "language": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "source": {
+            "default": "text",
+            "enum": [
+              "text",
+              "voice"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ParseReminderRequest",
         "type": "object"
       },
       "PublicProfile": {
@@ -1337,6 +1469,129 @@
         "title": "ReadyResponse",
         "type": "object"
       },
+      "RecurrenceIn": {
+        "additionalProperties": false,
+        "properties": {
+          "by_monthday": {
+            "anyOf": [
+              {
+                "maximum": 31.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Monthday"
+          },
+          "by_weekday": {
+            "default": [],
+            "items": {
+              "maximum": 6.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 7,
+            "title": "By Weekday",
+            "type": "array"
+          },
+          "freq": {
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ],
+            "title": "Freq",
+            "type": "string"
+          },
+          "hour": {
+            "default": 9,
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Hour",
+            "type": "integer"
+          },
+          "interval": {
+            "default": 1,
+            "maximum": 52.0,
+            "minimum": 1.0,
+            "title": "Interval",
+            "type": "integer"
+          },
+          "minute": {
+            "default": 0,
+            "maximum": 59.0,
+            "minimum": 0.0,
+            "title": "Minute",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "freq"
+        ],
+        "title": "RecurrenceIn",
+        "type": "object"
+      },
+      "RecurrenceOut": {
+        "description": "A repeat rule, as the client receives it.",
+        "properties": {
+          "by_monthday": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Monthday"
+          },
+          "by_weekday": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "By Weekday",
+            "type": "array"
+          },
+          "freq": {
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ],
+            "title": "Freq",
+            "type": "string"
+          },
+          "hour": {
+            "title": "Hour",
+            "type": "integer"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "minute": {
+            "title": "Minute",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "freq",
+          "interval",
+          "by_weekday",
+          "by_monthday",
+          "hour",
+          "minute",
+          "label"
+        ],
+        "title": "RecurrenceOut",
+        "type": "object"
+      },
       "RefreshRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1407,6 +1662,262 @@
           "display_name"
         ],
         "title": "RegisterRequest",
+        "type": "object"
+      },
+      "ReminderListResponse": {
+        "properties": {
+          "reminders": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Reminders",
+            "type": "array"
+          },
+          "today": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Today",
+            "type": "array"
+          },
+          "upcoming": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Upcoming",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reminders",
+          "today",
+          "upcoming"
+        ],
+        "title": "ReminderListResponse",
+        "type": "object"
+      },
+      "ReminderOut": {
+        "description": "One reminder.",
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "due_label": {
+            "title": "Due Label",
+            "type": "string"
+          },
+          "fire_count": {
+            "title": "Fire Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
+          },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecurrenceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snoozed": {
+            "title": "Snoozed",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "text",
+              "voice"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "completed",
+              "cancelled",
+              "paused"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "due_at",
+          "timezone",
+          "status",
+          "recurrence",
+          "due_label",
+          "snoozed",
+          "last_fired_at",
+          "fire_count",
+          "completed_at",
+          "source",
+          "language",
+          "created_at"
+        ],
+        "title": "ReminderOut",
+        "type": "object"
+      },
+      "ReminderPreview": {
+        "description": "What we understood — and nothing written down yet.\n\nThis endpoint never creates anything. The whole feature rests on the user\nseeing the English title and the resolved time and agreeing to it before a\nrow exists, which is the same shape voice routing uses for recipients.",
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "list_today",
+              "list_upcoming",
+              "cancel",
+              "reschedule",
+              "snooze",
+              "complete",
+              "pause",
+              "resume",
+              "unknown"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "ambiguous": {
+            "default": false,
+            "title": "Ambiguous",
+            "type": "boolean"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "due_label": {
+            "title": "Due Label",
+            "type": "string"
+          },
+          "matches": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "needs_clarification": {
+            "title": "Needs Clarification",
+            "type": "boolean"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecurrenceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snooze_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snooze Minutes"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "title",
+          "due_at",
+          "due_label",
+          "recurrence",
+          "timezone",
+          "needs_clarification",
+          "question"
+        ],
+        "title": "ReminderPreview",
         "type": "object"
       },
       "RenameGroupRequest": {
@@ -1706,6 +2217,20 @@
         "title": "SendMessageRequest",
         "type": "object"
       },
+      "SnoozeReminderRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "default": 10,
+            "maximum": 10080.0,
+            "minimum": 1.0,
+            "title": "Minutes",
+            "type": "integer"
+          }
+        },
+        "title": "SnoozeReminderRequest",
+        "type": "object"
+      },
       "SpeakRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1780,7 +2305,7 @@
         "type": "object"
       },
       "TranscriptOut": {
-        "description": "What the recogniser heard.\n\n``stub`` is part of the contract rather than an implementation detail:\nwith no engine configured the pipeline still runs end to end, and the\ninterface has to be able to say \"type what you said\" instead of showing\nplaceholder text as though it were heard speech.",
+        "description": "What was said, in English.\n\nThis response is English-only by construction. ``text`` is the English\nmeaning of the utterance whatever language it was spoken in, and the\nregional-language words are not a field here — not hidden, not optional,\nsimply absent. A client cannot display what it was never sent.\n\n``stub`` is part of the contract rather than an implementation detail:\nwith no engine configured the pipeline still runs end to end, and the\ninterface has to be able to say \"type what you said\" instead of showing\nplaceholder text as though it were heard speech.",
         "properties": {
           "confidence": {
             "title": "Confidence",
@@ -1792,6 +2317,10 @@
           },
           "language": {
             "title": "Language",
+            "type": "string"
+          },
+          "language_name": {
+            "title": "Language Name",
             "type": "string"
           },
           "provider": {
@@ -1810,6 +2339,7 @@
         "required": [
           "text",
           "language",
+          "language_name",
           "confidence",
           "duration_ms",
           "provider",
@@ -1941,9 +2471,82 @@
               }
             ],
             "title": "Status Text"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
           }
         },
         "title": "UpdateProfileRequest",
+        "type": "object"
+      },
+      "UpdateReminderRequest": {
+        "additionalProperties": false,
+        "description": "Every field optional: editing the time must not blank the title.",
+        "properties": {
+          "clear_recurrence": {
+            "default": false,
+            "title": "Clear Recurrence",
+            "type": "boolean"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecurrenceIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "UpdateReminderRequest",
         "type": "object"
       },
       "UploadTicket": {
@@ -2458,7 +3061,7 @@
     },
     "/v1/ai/transcribe": {
       "post": {
-        "description": "The first stage of the pipeline.\n\nKept separate from ``/route`` rather than folded into one call, because\nthe speaker gets to see and correct the words before anything is\nresolved — a misheard name should be fixable before it becomes a\ndelivery rather than after.\n\nThe engine is chosen per language: whichever adapter hears Telugu best\nis not necessarily the one that hears Hindi best.",
+        "description": "The first stage of the pipeline.\n\nKept separate from ``/route`` rather than folded into one call, because\nthe speaker gets to see and correct the words before anything is\nresolved — a misheard name should be fixable before it becomes a\ndelivery rather than after.\n\nWhat comes back is English, whatever was spoken. The engine is chosen per\nlanguage, because whichever adapter hears Telugu best is not necessarily\nthe one that hears Hindi best.\n\n``language`` here is the speaker's *app* language, used only to pick an\nadapter. It is not asserted to the engine: someone whose app is in English\nmay still say a sentence in Telugu, and that is the case this product\nexists for.",
         "operationId": "transcribe_v1_ai_transcribe_post",
         "requestBody": {
           "content": {
@@ -4061,6 +4664,503 @@
         "summary": "Read a message in your own language",
         "tags": [
           "speech"
+        ]
+      }
+    },
+    "/v1/reminders": {
+      "get": {
+        "description": "Everything live, plus the same rows split into today and upcoming.\n\nThe split is server-side because \"today\" is a fact about the user's zone,\nand two clients deciding it independently is two chances to disagree\nabout which day a 11:30 PM reminder belongs to.",
+        "operationId": "list_reminders_v1_reminders_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Timezone"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_done",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Done",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Your reminders",
+        "tags": [
+          "reminders"
+        ]
+      },
+      "post": {
+        "operationId": "create_reminder_v1_reminders_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReminderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create a reminder the user has confirmed",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/parse": {
+      "post": {
+        "description": "Read the request and say what would happen.\n\nNothing is written. The user sees the English title and the resolved time\nand agrees to it before a row exists — the same confirm-first shape voice\nrouting uses for recipients, and for the same reason: a reminder at the\nwrong time is worse than no reminder.\n\nWhen the request names an existing reminder and more than one matches,\nthe matches come back in ``matches`` with ``ambiguous`` set, and no\naction is taken. Picking the closest would be a silent guess about which\nof the user's reminders to change.",
+        "operationId": "parse_reminder_v1_reminders_parse_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParseReminderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Work out what a reminder request means, without creating it",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/{reminder_id}": {
+      "delete": {
+        "description": "Cancelled, not deleted.\n\nThe row stays so the audit trail still resolves — \"why did this stop\nfiring\" is answerable, and a cancelled reminder can be told apart from\none that never existed.",
+        "operationId": "cancel_reminder_v1_reminders__reminder_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel a reminder",
+        "tags": [
+          "reminders"
+        ]
+      },
+      "get": {
+        "operationId": "get_reminder_v1_reminders__reminder_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "One reminder",
+        "tags": [
+          "reminders"
+        ]
+      },
+      "patch": {
+        "operationId": "update_reminder_v1_reminders__reminder_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateReminderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Edit a reminder",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/{reminder_id}/complete": {
+      "post": {
+        "description": "Done with this one.\n\nFor a repeating reminder this completes the *instance* and moves to the\nnext occurrence — the series continues, because ending it is a different\nrequest and the user did not make it.",
+        "operationId": "complete_reminder_v1_reminders__reminder_id__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Mark a reminder as done",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/{reminder_id}/pause": {
+      "post": {
+        "operationId": "pause_reminder_v1_reminders__reminder_id__pause_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Hold a repeating reminder",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/{reminder_id}/resume": {
+      "post": {
+        "operationId": "resume_reminder_v1_reminders__reminder_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start a held reminder again",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/{reminder_id}/snooze": {
+      "post": {
+        "operationId": "snooze_reminder_v1_reminders__reminder_id__snooze_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeReminderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put a reminder off briefly",
+        "tags": [
+          "reminders"
         ]
       }
     },

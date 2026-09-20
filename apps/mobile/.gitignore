@@ -1,0 +1,13 @@
+# Expo's local state and the generated route types.
+.expo/
+expo-env.d.ts
+
+# `expo export` output. Also covered by the root ignore; named here so it is
+# obvious from inside the app that this directory is disposable.
+dist/
+
+# Native projects, if `expo prebuild` is ever run. They are generated from
+# app.json and checking them in is what makes the config stop being the
+# source of truth.
+/android
+/ios

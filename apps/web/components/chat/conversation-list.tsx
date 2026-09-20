@@ -17,6 +17,7 @@ export function ConversationList({
   onOpened,
   onNewGroup,
   onVoiceRoute,
+  onReminders,
   loading,
 }: {
   conversations: ConversationSummary[];
@@ -26,6 +27,7 @@ export function ConversationList({
   onOpened: (conversation: ConversationSummary) => void;
   onNewGroup: () => void;
   onVoiceRoute: () => void;
+  onReminders: () => void;
   loading: boolean;
 }) {
   const { state } = useSocket();
@@ -84,6 +86,19 @@ export function ConversationList({
               <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect x="9" y="3" width="6" height="11" rx="3" />
                 <path d="M6 11a6 6 0 0 0 12 0M12 17v4" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={onReminders}
+              title={t('reminders.open')}
+              aria-label={t('reminders.open')}
+              className="flex size-7 items-center justify-center rounded-lg border border-rule text-ink-mid transition-colors hover:border-accent hover:text-ink"
+            >
+              {/* A clock face. The one glyph nobody has to be taught. */}
+              <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
             <button

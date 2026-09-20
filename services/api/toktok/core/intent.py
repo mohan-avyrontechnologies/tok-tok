@@ -37,7 +37,11 @@ class _RoutingClause:
     """
 
     pattern: re.Pattern[str]
-    body: Literal["before", "after"]
+    # Where the message sits relative to the instruction. "imperative" is
+    # "after", plus the rewrite that turns "ask X to do Y" into "Please do Y"
+    # — the recipient is being asked, so the message should read as a request
+    # to them rather than as a report about them.
+    body: Literal["before", "after", "imperative"]
 
 
 _FLAGS = re.IGNORECASE | re.DOTALL
@@ -79,6 +83,22 @@ _NAME_LIST = (
     rf"|{_WORD}(?:\s+{_WORD}){{0,3}})"
 )
 
+# A stricter list: capitalised words only.
+#
+# Needed for the shapes that have no word marking where the name ends —
+# "tell Abhilash the login logic needs finishing" gives the parser nothing to
+# anchor on, and the general list above would happily swallow "Abhilash the
+# login logic". In English a name is capitalised and the rest of the sentence
+# is not, which is a weak signal in general and a reliable one here: this
+# text came out of a translation model, which capitalises properly.
+#
+# Case-sensitive, so it is used with patterns that do not set IGNORECASE.
+_PROPER = r"[A-Z][^\s,.!?\u0964\u0965]*"
+_PROPER_LIST = rf"(?:{_PROPER}(?:\s+{_PROPER})?(?:\s*(?:,|&|\s+and)\s*{_PROPER}(?:\s+{_PROPER})?)*)"
+
+# Same flags as everything else, minus IGNORECASE — see _PROPER.
+_CASED = re.DOTALL
+
 # Routing clauses, most explicit first. Each captures the recipient list in
 # group "names"; the trailing forms are anchored to the end because that
 # instruction is nearly always the last thing said — people finish the
@@ -88,6 +108,52 @@ _NAME_LIST = (
 # is an instruction to the app, and outranks a "tell X that ..." earlier in
 # the same breath, which is part of what the speaker is saying.
 _ROUTING_PATTERNS: tuple[_RoutingClause, ...] = (
+    # --- shapes that speech *translation* produces -------------------------
+    #
+    # These come first because they are the common case now. A person
+    # dictating in Telugu says the instruction wherever Telugu puts it, and
+    # the translation model re-orders it into ordinary English — which is
+    # almost always instruction first, message after. The clauses below the
+    # divider were written for someone typing or speaking English directly,
+    # and they still apply; they are simply no longer the likely input.
+    # "Send this message to Abhilash, tell him the login logic needs
+    # finishing today." The pronoun is what makes this unambiguous: everything
+    # after "tell him" is plainly the message, not more names.
+    #
+    # The separator has to allow a full stop, not just a comma. Speech
+    # translation splits this into two sentences as often as one — "Send this
+    # message to Abhilash. Tell him to complete the login logic today." — and
+    # a comma-only rule sends "Tell him to complete the login logic today"
+    # as the message, which reads to the recipient as though it were about
+    # somebody else.
+    #
+    # `lead` records which complementiser joined the two halves, because they
+    # need different handling: "tell him *that* X" delivers X as a statement,
+    # while "tell him *to* X" is a request and delivers as "Please X".
+    _RoutingClause(
+        re.compile(
+            rf"(?:^|{_STOP}\s*)(?:please\s+)?(?:send|forward|share)\s+(?:this|it|that)?\s*"
+            rf"(?:message\s+)?to\s+(?P<names>{_NAME_LIST})\s*[,;.]?\s*"
+            rf"(?:and\s+)?(?:tell|let|inform|ask)\s+(?:him|her|them)\s+"
+            rf"(?P<lead>that|to)?\s*(?P<body>.+?)\s*$",
+            _FLAGS,
+        ),
+        body="after",
+    ),
+    # "Send this to Abhilash and Uday, the standup moved to ten."
+    # Instruction first, message after a comma or full stop, with no verb
+    # introducing it. The name list is bounded so the message cannot be read
+    # as more recipients.
+    _RoutingClause(
+        re.compile(
+            rf"(?:^|{_STOP}\s*)(?:please\s+)?(?:send|forward|share)\s+(?:this|it|that)?\s*"
+            rf"(?:message\s+)?to\s+(?P<names>{_NAME_LIST})\s*[,;.]\s+"
+            rf"(?P<body>.+?)\s*$",
+            _FLAGS,
+        ),
+        body="after",
+    ),
+    # --- shapes for English spoken or typed directly -----------------------
     # English, message first: "... send this to Abhilash and Uday"
     _RoutingClause(
         re.compile(
@@ -108,6 +174,34 @@ _ROUTING_PATTERNS: tuple[_RoutingClause, ...] = (
             _FLAGS,
         ),
         body="after",
+    ),
+    # Below the 'that' clause on purpose: 'tell X that Y' is the more
+    # specific reading, and letting these run first lets them backtrack
+    # into a shorter name list to avoid the complementiser — which turns
+    # 'Tell Abhilash and Uday that ...' into one recipient and a message
+    # beginning 'and Uday'.
+    # "Tell Abhilash the login logic needs finishing today." No
+    # complementiser, so the capitalised-name list does the work the word
+    # "that" would otherwise do.
+    _RoutingClause(
+        re.compile(
+            rf"(?:^|{_STOP}\s*)(?:Please\s+)?(?:Tell|Remind|Inform|tell|remind|inform)\s+"
+            rf"(?P<names>{_PROPER_LIST})\s+"
+            rf"(?P<body>(?!that\b)\S.+?)\s*$",
+            _CASED,
+        ),
+        body="after",
+    ),
+    # "Ask Priya to review the release notes." Rendered to the recipient as
+    # "Please review the release notes" — see `_imperative` below. Delivering
+    # "to review the release notes" would read as a fragment.
+    _RoutingClause(
+        re.compile(
+            rf"(?:^|{_STOP}\s*)(?:Please\s+)?(?:Ask|ask)\s+"
+            rf"(?P<names>{_PROPER_LIST})\s+to\s+(?P<body>\S.+?)\s*$",
+            _CASED,
+        ),
+        body="imperative",
     ),
     # English, bare address: "ping Abhilash", "message Uday"
     _RoutingClause(
@@ -209,6 +303,43 @@ def split_names(raw: str) -> tuple[str, ...]:
     return tuple(names[:MAX_RECIPIENTS])
 
 
+def _imperative(body: str) -> str:
+    """Turn the tail of "ask X to ..." into something addressed to X."""
+    if not body:
+        return body
+    return f"Please {body[0].lower()}{body[1:]}"
+
+
+def polish(body: str) -> str:
+    """Make an extracted message read like a written sentence.
+
+    Pulling a clause out of the middle of a sentence leaves it lower-cased and
+    unpunctuated — "the login logic needs to be completed today" — which looks
+    like a fragment when it lands in a chat bubble on its own. Capitalising the
+    opening and closing the sentence costs nothing and is the difference
+    between a message that reads as written and one that reads as scraped.
+
+    Deliberately minimal: no rewording, no grammar correction. The meaning
+    came from the translation model and this must not second-guess it.
+    """
+    cleaned = body.strip()
+    if not cleaned:
+        return cleaned
+
+    if cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+
+    # Only for text that is actually in English. A Devanagari or Telugu
+    # body closes with a danda, which the edge-trim has already removed,
+    # and appending a full stop punctuates the sentence twice over in two
+    # different traditions. Latin letters are the tell.
+    has_latin = any("a" <= c.casefold() <= "z" for c in cleaned)
+    if has_latin and cleaned[-1] not in ".!?\u0964\u0965":
+        cleaned += "."
+
+    return cleaned
+
+
 def extract(transcript: str, *, language: str = "en-IN") -> VoiceIntent:
     """Find the routing instruction, or decline.
 
@@ -235,12 +366,22 @@ def extract(transcript: str, *, language: str = "en-IN") -> VoiceIntent:
         before = text[: match.start()].strip(_EDGE)
         if clause.body == "before":
             body = before
+        elif clause.body == "imperative":
+            # "Ask Priya to review the notes" -> "Please review the notes."
+            body = _imperative((match.group("body") or "").strip(_EDGE))
         else:
             # "Standup moved. Tell Abhilash that it starts late." keeps both
             # halves — dropping the first would lose a sentence the speaker
             # said, silently, which is worse than keeping too much.
             after = (match.group("body") or "").strip(_EDGE)
+            # "tell him *to* finish it" is a request being relayed, so it is
+            # delivered as one. "tell him *that* it is done" is a statement,
+            # and is delivered unchanged.
+            if match.groupdict().get("lead") == "to":
+                after = _imperative(after)
             body = f"{before}. {after}".strip(_EDGE) if before else after
+
+        body = polish(body)
 
         return VoiceIntent(
             intent="send_message",

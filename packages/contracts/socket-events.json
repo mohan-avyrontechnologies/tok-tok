@@ -333,6 +333,64 @@
         "title": "ReceiptUpdatePayload",
         "type": "object"
       },
+      "ReminderChangedPayload": {
+        "additionalProperties": false,
+        "description": "A reminder moved, on this device or another one.",
+        "properties": {
+          "change": {
+            "enum": [
+              "created",
+              "updated",
+              "snoozed",
+              "completed",
+              "cancelled",
+              "paused",
+              "resumed"
+            ],
+            "type": "string"
+          },
+          "reminder_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reminder_id",
+          "change"
+        ],
+        "title": "ReminderChangedPayload",
+        "type": "object"
+      },
+      "ReminderDuePayload": {
+        "additionalProperties": false,
+        "description": "A reminder just came due.\n\nCarries enough to show a banner without a round trip — the title is the\nwhole content of a reminder — and is emitted only into the owner's own\nroom. English, like everything else about a reminder.",
+        "properties": {
+          "due_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "due_label": {
+            "type": "string"
+          },
+          "recurring": {
+            "type": "boolean"
+          },
+          "reminder_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reminder_id",
+          "title",
+          "due_at",
+          "due_label",
+          "recurring"
+        ],
+        "title": "ReminderDuePayload",
+        "type": "object"
+      },
       "RoutingCandidate": {
         "additionalProperties": false,
         "description": "One resolved recipient, with the evidence behind it.\n\n``confidence`` below the auto-send threshold means the composer must ask\nrather than send. The per-signal breakdown is kept so a misroute can be\nexplained after the fact instead of guessed at.",
@@ -492,6 +550,12 @@
       "ReceiptUpdatePayload": {
         "$ref": "#/definitions/ReceiptUpdatePayload"
       },
+      "ReminderChangedPayload": {
+        "$ref": "#/definitions/ReminderChangedPayload"
+      },
+      "ReminderDuePayload": {
+        "$ref": "#/definitions/ReminderDuePayload"
+      },
       "RoutingCandidate": {
         "$ref": "#/definitions/RoutingCandidate"
       },
@@ -517,6 +581,8 @@
       "MessageUpdatedPayload",
       "PresenceUpdatePayload",
       "ReceiptUpdatePayload",
+      "ReminderChangedPayload",
+      "ReminderDuePayload",
       "RoutingCandidate",
       "RoutingSuggestionPayload",
       "TypingPayload",
@@ -532,6 +598,8 @@
     "message:updated": "MessageUpdatedPayload",
     "presence:update": "PresenceUpdatePayload",
     "receipt:update": "ReceiptUpdatePayload",
+    "reminder:changed": "ReminderChangedPayload",
+    "reminder:due": "ReminderDuePayload",
     "routing:suggestion": "RoutingSuggestionPayload",
     "typing:start": "TypingPayload",
     "typing:stop": "TypingPayload",

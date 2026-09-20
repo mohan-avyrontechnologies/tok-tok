@@ -23,6 +23,8 @@ from toktok.realtime.events import (
     MessageUpdatedPayload,
     PresenceUpdatePayload,
     ReceiptUpdatePayload,
+    ReminderChangedPayload,
+    ReminderDuePayload,
     ServerEvent,
     TypingPayload,
 )
@@ -163,3 +165,58 @@ async def broadcast_presence(
             body,
             room=conversation_room(conversation_id),
         )
+
+
+async def broadcast_reminder_due(
+    sio: socketio.AsyncServer,
+    *,
+    user_id: str,
+    reminder_id: str,
+    title: str,
+    due_at: dt.datetime,
+    due_label: str,
+    recurring: bool,
+) -> None:
+    """Tell the owner's devices a reminder came due.
+
+    Into the per-user room only. A reminder belongs to exactly one person and
+    there is no room shape here that could reach anybody else — which is the
+    property that matters, rather than a filter somewhere that has to be
+    remembered.
+
+    This is the in-app half of delivery. Push is the other half and goes out
+    through the provider registry, so a device that is asleep still hears
+    about it; neither path knows about the other.
+    """
+    payload = ReminderDuePayload(
+        reminder_id=reminder_id,
+        title=title,
+        due_at=due_at,
+        due_label=due_label,
+        recurring=recurring,
+    )
+    await sio.emit(
+        ServerEvent.REMINDER_DUE.value,
+        payload.model_dump(mode="json"),
+        room=user_room(user_id),
+    )
+
+
+async def broadcast_reminder_changed(
+    sio: socketio.AsyncServer, *, user_id: str, reminder_id: str, change: str
+) -> None:
+    """A reminder moved; any list this user has open is stale.
+
+    Sent for every mutation rather than only the interesting ones: a person
+    with the web app and the phone open should not have to pull to refresh
+    after acting on the other device.
+    """
+    payload = ReminderChangedPayload(
+        reminder_id=reminder_id,
+        change=change,
+    )
+    await sio.emit(
+        ServerEvent.REMINDER_CHANGED.value,
+        payload.model_dump(mode="json"),
+        room=user_room(user_id),
+    )

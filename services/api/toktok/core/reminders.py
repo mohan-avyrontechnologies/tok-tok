@@ -1,0 +1,1056 @@
+"""Turning "remind me tomorrow at 10 AM to call Abhilash" into a time and a title.
+
+The sibling of ``core.intent``, and deliberately built the same way: pure
+functions over text, no database, no network, no model. Real extraction is
+Claude's job when a model is configured — ``REMINDER_SCHEMA`` at the bottom is
+the shape it must fill — and what lives here is the **rule-based fallback**
+that runs when one is not.
+
+Three things this module refuses to do, because each one produces a reminder
+that fires at the wrong time, which is worse than no reminder at all:
+
+- **Guess a time that was not said.** "Remind me to call Abhilash" has no
+  when in it. That returns ``needs_clarification``, not a default of 9 AM.
+- **Do arithmetic in UTC.** Every calculation happens in the user's own zone
+  and is converted at the end. "Every Monday at 9 AM" is 9 AM in *their*
+  morning on both sides of a daylight-saving change, which a naive
+  ``+ timedelta(days=7)`` gets wrong twice a year.
+- **Resolve which existing reminder was meant.** "Cancel my electricity bill
+  reminder" yields a *query*; matching it against rows — and refusing when
+  more than one matches — is the service's job, where the rows are.
+
+The input is always English. By the time a transcript reaches here it has been
+through speech *translation* (see ``providers/sarvam``), so the Telugu and
+Hindi clause shapes ``core.intent`` carries are not needed here: what arrives
+is the English rendering of what was said.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from dataclasses import dataclass, field
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+# What the speaker wants done. "create" is the common case; the rest operate on
+# reminders that already exist, and all of them hand a query to the service
+# rather than deciding for themselves which row was meant.
+Action = Literal[
+    "create",
+    "list_today",
+    "list_upcoming",
+    "cancel",
+    "reschedule",
+    "snooze",
+    "complete",
+    "pause",
+    "resume",
+    "unknown",
+]
+
+Frequency = Literal["daily", "weekly", "monthly"]
+
+_FLAGS = re.IGNORECASE | re.DOTALL
+
+# Trailing punctuation and whitespace, for str.strip().
+_EDGE = " \t.,;:!?\n"
+
+DEFAULT_TIMEZONE = "Asia/Kolkata"
+
+# When a recurrence names days but no clock time — "every Monday" — this is
+# the hour it lands on. It is a *stated* default rather than a guess at an
+# unstated one: the confirmation card shows "9:00 AM" and the user either
+# accepts it or says otherwise. A one-off with no time at all is a different
+# matter and is refused outright.
+DEFAULT_RECURRING_HOUR = 9
+
+# A reminder further out than this is more likely a parse that swallowed a
+# number than a real intention.
+MAX_HORIZON_DAYS = 366 * 2
+
+MAX_TITLE_LENGTH = 200
+
+_WEEKDAYS: dict[str, int] = {
+    "monday": 0,
+    "mon": 0,
+    "tuesday": 1,
+    "tues": 1,
+    "tue": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "thursday": 3,
+    "thurs": 3,
+    "thu": 3,
+    "friday": 4,
+    "fri": 4,
+    "saturday": 5,
+    "sat": 5,
+    "sunday": 6,
+    "sun": 6,
+}
+
+_MONTHS: dict[str, int] = {
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "may": 5,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sept": 9,
+    "sep": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
+}
+
+# Named parts of the day. Each maps to a real hour, so "tomorrow evening"
+# resolves to something the confirmation card can show rather than staying
+# vague on screen and surprising the user at fire time.
+_DAYPARTS: dict[str, tuple[int, int]] = {
+    "morning": (9, 0),
+    "noon": (12, 0),
+    "midday": (12, 0),
+    "afternoon": (15, 0),
+    "evening": (18, 0),
+    "tonight": (20, 0),
+    "night": (20, 0),
+    "midnight": (0, 0),
+}
+
+_WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+# Longest first, so "tues" is tried before "tue" and the alternation does not
+# match a prefix and leave a stray letter behind.
+_WEEKDAY_ALT = "|".join(sorted(_WEEKDAYS, key=len, reverse=True))
+_MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_DAYPART_ALT = "|".join(sorted(_DAYPARTS, key=len, reverse=True))
+
+# A clock reading: "6", "6:30", "6 PM", "18:00", "6.30 pm".
+_CLOCK = r"(?P<hour>\d{1,2})(?:[:.](?P<minute>\d{2}))?\s*(?P<meridiem>a\.?m\.?|p\.?m\.?)?"
+
+# The same, as an optional suffix a date expression may carry: "... at 6 PM",
+# "... in the evening". Both spellings are here because people use both.
+_AT_CLOCK = (
+    rf"(?:\s*(?:,\s*)?(?:at|by|around|@)\s*{_CLOCK}"
+    rf"|\s+(?:in\s+the\s+)?(?P<daypart>{_DAYPART_ALT}))?"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Recurrence:
+    """How a repeating reminder repeats.
+
+    Stored as a rule rather than as a list of future instants, for two
+    reasons: a rule survives the user editing it ("move it to 5 PM" changes
+    one row, not fifty), and the next occurrence is recomputed in the user's
+    zone each time it fires, which is what keeps a 9 AM reminder at 9 AM
+    across a daylight-saving boundary.
+    """
+
+    freq: Frequency
+    # "every 2 weeks" is interval 2. Almost always 1.
+    interval: int = 1
+    # 0 = Monday. Empty for daily and monthly. "Weekdays" is (0, 1, 2, 3, 4).
+    by_weekday: tuple[int, ...] = ()
+    # Day of the month, for monthly rules. A 31 in a 30-day month clamps to
+    # the last day rather than skipping that month entirely.
+    by_monthday: int | None = None
+    hour: int = DEFAULT_RECURRING_HOUR
+    minute: int = 0
+
+    def describe(self) -> str:
+        """A phrase a person can check at a glance. English, always."""
+        clock = format_clock(self.hour, self.minute)
+        if self.freq == "daily":
+            every = "Every day" if self.interval == 1 else f"Every {self.interval} days"
+            return f"{every} at {clock}"
+        if self.freq == "weekly":
+            if not self.by_weekday:
+                every = "Every week" if self.interval == 1 else f"Every {self.interval} weeks"
+                return f"{every} at {clock}"
+            if tuple(sorted(self.by_weekday)) == (0, 1, 2, 3, 4):
+                return f"Every weekday at {clock}"
+            names = ", ".join(_WEEKDAY_NAMES[day] for day in sorted(self.by_weekday))
+            every = "Every" if self.interval == 1 else f"Every {self.interval} weeks on"
+            return f"{every} {names} at {clock}"
+        return f"Every month on the {ordinal(self.by_monthday or 1)} at {clock}"
+
+
+@dataclass(frozen=True, slots=True)
+class ReminderRequest:
+    """What the speaker asked for, as far as the rules could tell."""
+
+    action: Action
+    # The thing to be reminded about, in English, tidied into a fragment that
+    # reads well on a card: "Call Abhilash".
+    title: str = ""
+    # The first (or only) time it should fire, as a UTC instant. None when the
+    # request carried no time — which, for "create", means we must ask.
+    due_at: dt.datetime | None = None
+    recurrence: Recurrence | None = None
+    # For the actions that target an existing reminder: the words the speaker
+    # used to describe it ("electricity bill"). Matching is the service's job.
+    match_query: str = ""
+    # For "snooze ... for 30 minutes".
+    snooze_minutes: int | None = None
+    # True when the request cannot be acted on safely as it stands.
+    needs_clarification: bool = False
+    # What to put in front of the user when it cannot. A question, not an error.
+    question: str = ""
+    # Why the parse landed where it did, for the audit record.
+    reason: str = ""
+    signals: dict[str, str] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+def resolve_zone(timezone: str | None) -> ZoneInfo:
+    """The user's zone, or the default when it is missing or unknown.
+
+    Falling back rather than raising is deliberate: a client sending a zone
+    this machine's tzdata has never heard of should get a reminder in the
+    default zone — and a visible time on the confirmation card to check — not
+    a 500.
+    """
+    for candidate in (timezone, DEFAULT_TIMEZONE):
+        if not candidate:
+            continue
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    # Only reachable on a host with no IANA database at all, which the
+    # `tzdata` dependency exists to prevent. Degrading to UTC keeps reminders
+    # firing at a defensible time instead of turning every parse into a 500.
+    return ZoneInfo("UTC")
+
+
+def ordinal(value: int) -> str:
+    """1 -> "1st". Used for monthly rules."""
+    if 11 <= value % 100 <= 13:
+        return f"{value}th"
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(value % 10, "th")
+    return f"{value}{suffix}"
+
+
+def format_clock(hour: int, minute: int) -> str:
+    """24-hour internals, 12-hour on screen. "18:00" reads as an error to most
+    people in this product's audience; "6:00 PM" does not."""
+    suffix = "AM" if hour < 12 else "PM"
+    display = hour % 12 or 12
+    return f"{display}:{minute:02d} {suffix}"
+
+
+def to_utc(local: dt.datetime, zone: ZoneInfo) -> dt.datetime:
+    """Attach the user's zone to a naive local time, then convert.
+
+    ``fold=0`` picks the first of the two readings when a wall-clock time
+    happens twice on a DST fall-back night. Choosing explicitly beats letting
+    the platform decide, and the earlier reading is the one a person means.
+    """
+    return local.replace(tzinfo=zone, fold=0).astimezone(dt.UTC)
+
+
+def _clock_from(match: re.Match[str]) -> tuple[int, int] | None:
+    """The hour and minute a match carried, or None if it carried neither."""
+    groups = match.groupdict()
+
+    daypart = groups.get("daypart")
+    if daypart:
+        return _DAYPARTS[daypart.lower()]
+
+    raw_hour = groups.get("hour")
+    if not raw_hour:
+        return None
+
+    hour = int(raw_hour)
+    minute = int(groups.get("minute") or 0)
+    meridiem = (groups.get("meridiem") or "").replace(".", "").lower()
+
+    if meridiem == "pm" and hour < 12:
+        hour += 12
+    elif meridiem == "am" and hour == 12:
+        hour = 0
+    elif not meridiem and 1 <= hour <= 7:
+        # "at 6" with no AM/PM, in a reminder, overwhelmingly means the
+        # evening — nobody says "remind me at 6" meaning 6 AM without saying
+        # "AM". Hours 8 to 12 are left alone: "at 10" is genuinely ambiguous,
+        # and the confirmation card is about to show which reading we took.
+        hour += 12
+
+    if hour > 23 or minute > 59:
+        return None
+    return hour, minute
+
+
+def _clamp_to_month(year: int, month: int, day: int) -> dt.date:
+    """The 31st of a 30-day month is the 30th, not a skipped month.
+
+    A monthly reminder set on the 31st must still fire in February. Clamping
+    to the last day is what every calendar application does, and skipping is
+    the behaviour users report as "it stopped working".
+    """
+    first_of_next = dt.date(year + 1, 1, 1) if month == 12 else dt.date(year, month + 1, 1)
+    last_day = (first_of_next - dt.timedelta(days=1)).day
+    return dt.date(year, month, min(day, last_day))
+
+
+# ---------------------------------------------------------------------------
+# Recurrence: when does this fire next
+# ---------------------------------------------------------------------------
+def next_occurrence(
+    rule: Recurrence, *, after: dt.datetime, zone: ZoneInfo, inclusive: bool = False
+) -> dt.datetime:
+    """The first firing of ``rule`` strictly after ``after``.
+
+    Computed by walking local calendar days rather than by adding a fixed
+    number of hours, which is the whole point: across a DST change the
+    interval between two 9 AM firings is 23 or 25 hours, not 24, and only a
+    calendar walk gets that right.
+    """
+    local_after = after.astimezone(zone)
+    start = local_after.date()
+
+    def at_clock(day: dt.date) -> dt.datetime:
+        return to_utc(dt.datetime.combine(day, dt.time(rule.hour, rule.minute)), zone)
+
+    def acceptable(candidate: dt.datetime) -> bool:
+        return candidate >= after if inclusive else candidate > after
+
+    if rule.freq == "daily":
+        step = max(1, rule.interval)
+        # Bounded rather than while-True: a malformed rule must not spin.
+        for offset in range(0, MAX_HORIZON_DAYS + step, step):
+            candidate = at_clock(start + dt.timedelta(days=offset))
+            if acceptable(candidate):
+                return candidate
+        return at_clock(start + dt.timedelta(days=step))
+
+    if rule.freq == "weekly":
+        wanted = set(rule.by_weekday) or {local_after.weekday()}
+        for offset in range(0, MAX_HORIZON_DAYS):
+            day = start + dt.timedelta(days=offset)
+            if day.weekday() not in wanted:
+                continue
+            if rule.interval > 1:
+                # Whole weeks from the week the rule started counting, so
+                # "every 2 weeks on Tuesday" does not drift to consecutive
+                # Tuesdays after the first fire.
+                weeks_apart = (day - start).days // 7
+                if weeks_apart % rule.interval:
+                    continue
+            candidate = at_clock(day)
+            if acceptable(candidate):
+                return candidate
+        return at_clock(start + dt.timedelta(days=7))
+
+    # Monthly.
+    day_of_month = rule.by_monthday or local_after.day
+    year, month = local_after.year, local_after.month
+    for _ in range(0, 120):
+        candidate = at_clock(_clamp_to_month(year, month, day_of_month))
+        if acceptable(candidate):
+            return candidate
+        month += rule.interval
+        while month > 12:
+            month -= 12
+            year += 1
+    return at_clock(_clamp_to_month(year, month, day_of_month))
+
+
+# ---------------------------------------------------------------------------
+# Recurrence: recognising one in the text
+# ---------------------------------------------------------------------------
+_EVERY_WEEKDAYS = re.compile(
+    rf"\b(?:every\s+)?(?:week\s*days?|on\s+week\s*days?|monday\s+to\s+friday){_AT_CLOCK}",
+    _FLAGS,
+)
+_EVERY_WEEKDAY_NAMED = re.compile(
+    # \b after each weekday is load-bearing: "mon" is a key in the table, so
+    # without it "every month at 10 AM" matches "every mon" and becomes a
+    # weekly Monday rule with "th at 10 AM" left over.
+    rf"\bevery\s+(?P<weekday>{_WEEKDAY_ALT})\b(?:\s*(?:,|and|&)\s*(?P<weekday2>{_WEEKDAY_ALT})\b)?"
+    rf"{_AT_CLOCK}",
+    _FLAGS,
+)
+_EVERY_DAY = re.compile(rf"\b(?:every\s*day|daily|each\s+day){_AT_CLOCK}", _FLAGS)
+_EVERY_N = re.compile(
+    rf"\bevery\s+(?P<count>\d+)\s+(?P<unit>day|week|month)s?{_AT_CLOCK}",
+    _FLAGS,
+)
+_EVERY_MONTH = re.compile(
+    rf"\b(?:every\s+month|monthly|each\s+month)"
+    rf"(?:\s+on\s+the\s+(?P<monthday>\d{{1,2}})(?:st|nd|rd|th)?)?{_AT_CLOCK}",
+    _FLAGS,
+)
+_MONTHLY_ON = re.compile(
+    rf"\bon\s+the\s+(?P<monthday>\d{{1,2}})(?:st|nd|rd|th)?\s+of\s+(?:every|each)\s+month{_AT_CLOCK}",
+    _FLAGS,
+)
+_EVERY_WEEK = re.compile(rf"\b(?:every\s+week|weekly){_AT_CLOCK}", _FLAGS)
+
+
+def _match_recurrence(text: str) -> tuple[Recurrence, re.Match[str]] | None:
+    """Find a repeat rule, or None.
+
+    Ordered most specific first. "Every weekday" has to beat "every day", and
+    "on the 5th of every month" has to beat the bare monthly form, or the
+    looser pattern eats the qualifier and the rule comes out wrong.
+    """
+    match = _EVERY_WEEKDAYS.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        return Recurrence(
+            "weekly", by_weekday=(0, 1, 2, 3, 4), hour=clock[0], minute=clock[1]
+        ), match
+
+    match = _MONTHLY_ON.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        monthday = int(match.group("monthday"))
+        if 1 <= monthday <= 31:
+            return (
+                Recurrence("monthly", by_monthday=monthday, hour=clock[0], minute=clock[1]),
+                match,
+            )
+
+    match = _EVERY_WEEKDAY_NAMED.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        days = [_WEEKDAYS[match.group("weekday").lower()]]
+        if match.group("weekday2"):
+            days.append(_WEEKDAYS[match.group("weekday2").lower()])
+        return (
+            Recurrence(
+                "weekly", by_weekday=tuple(sorted(set(days))), hour=clock[0], minute=clock[1]
+            ),
+            match,
+        )
+
+    match = _EVERY_N.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        count = max(1, int(match.group("count")))
+        unit = match.group("unit").lower()
+        freq: Frequency = "daily" if unit == "day" else "weekly" if unit == "week" else "monthly"
+        return Recurrence(freq, interval=count, hour=clock[0], minute=clock[1]), match
+
+    match = _EVERY_MONTH.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        raw_day = match.group("monthday")
+        optional_monthday = int(raw_day) if raw_day else None
+        return (
+            Recurrence(
+                "monthly", by_monthday=optional_monthday, hour=clock[0], minute=clock[1]
+            ),
+            match,
+        )
+
+    match = _EVERY_DAY.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        return Recurrence("daily", hour=clock[0], minute=clock[1]), match
+
+    match = _EVERY_WEEK.search(text)
+    if match:
+        clock = _clock_from(match) or (DEFAULT_RECURRING_HOUR, 0)
+        return Recurrence("weekly", hour=clock[0], minute=clock[1]), match
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# One-off times
+# ---------------------------------------------------------------------------
+_IN_DURATION = re.compile(
+    r"\bin\s+(?:(?P<count>\d+)|(?P<word>a|an|half\s+an))\s*"
+    rf"(?P<unit>minute|min|hour|hr|day|week)s?\b{_AT_CLOCK}",
+    _FLAGS,
+)
+_RELATIVE_DAY = re.compile(
+    rf"\b(?P<day>today|tonight|tomorrow|tmrw|day\s+after\s+tomorrow){_AT_CLOCK}",
+    _FLAGS,
+)
+_NAMED_WEEKDAY = re.compile(
+    # \b for the same reason as above — "mon" must not match inside "month".
+    rf"\b(?:on\s+)?(?:(?P<next>next|this|coming)\s+)?(?P<weekday>{_WEEKDAY_ALT})\b{_AT_CLOCK}",
+    _FLAGS,
+)
+_MONTH_DAY = re.compile(
+    rf"\b(?:on\s+)?(?P<month>{_MONTH_ALT})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?{_AT_CLOCK}",
+    _FLAGS,
+)
+_DAY_MONTH = re.compile(
+    rf"\b(?:on\s+)?(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<month>{_MONTH_ALT}){_AT_CLOCK}",
+    _FLAGS,
+)
+# "for" belongs here as well as "at": "set a reminder for 9 AM" is how people
+# phrase it. Safe because the duration pattern has already had its turn, so a
+# bare number here cannot be the length of something.
+_BARE_CLOCK = re.compile(rf"\b(?:at|by|around|for|@)\s*{_CLOCK}", _FLAGS)
+_BARE_DAYPART = re.compile(rf"\b(?:this|in\s+the)\s+(?P<daypart>{_DAYPART_ALT})\b", _FLAGS)
+
+_MINUTES_PER_UNIT = {"minute": 1, "min": 1, "hour": 60, "hr": 60, "day": 1440, "week": 10080}
+
+
+@dataclass(frozen=True, slots=True)
+class _When:
+    """A time expression found in the text.
+
+    ``due_at`` of None means a *date* was recognised but it carried no clock
+    reading — "remind me tomorrow". That is a different outcome from finding
+    nothing at all, and keeping them apart is what lets the caller cut the
+    word "tomorrow" out of the title and ask only for the missing hour,
+    instead of offering to remind the user to "Tomorrow".
+    """
+
+    due_at: dt.datetime | None
+    span: tuple[int, int]
+    label: str
+
+
+def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | None:
+    """Find a single firing time, or None if the text holds no date at all."""
+    local_now = now.astimezone(zone)
+
+    # "in 30 minutes" — relative to now, so no clock reading is involved.
+    match = _IN_DURATION.search(text)
+    if match:
+        unit = match.group("unit").lower()
+        word = (match.group("word") or "").lower()
+        if word.startswith("half"):
+            minutes = 30 if unit in ("hour", "hr") else 0
+        elif word:
+            minutes = _MINUTES_PER_UNIT[unit]
+        else:
+            minutes = int(match.group("count")) * _MINUTES_PER_UNIT[unit]
+        if minutes > 0:
+            landing = now + dt.timedelta(minutes=minutes)
+            clock = _clock_from(match)
+            if clock is not None and unit in ("day", "week"):
+                # "In 3 days at 10 AM" names a day *and* an hour. Counting
+                # days from now and keeping the current time of day would
+                # land at whatever o'clock it happens to be, ignoring half
+                # of what was said. Minutes and hours are left alone: "in
+                # 2 hours at 10 AM" is not a sentence anyone means.
+                landing = to_utc(
+                    dt.datetime.combine(landing.astimezone(zone).date(), dt.time(*clock)), zone
+                )
+            return _When(landing, match.span(), "relative duration")
+
+    # "tomorrow at 10 AM", "tonight", "today at 8 PM".
+    match = _RELATIVE_DAY.search(text)
+    if match:
+        word = re.sub(r"\s+", " ", match.group("day").lower())
+        offset = 0 if word in ("today", "tonight") else 2 if word.startswith("day after") else 1
+        clock = _clock_from(match)
+        if clock is None and word == "tonight":
+            clock = _DAYPARTS["tonight"]
+        if clock is None:
+            # "Remind me tomorrow to call the bank" — the day is known, the
+            # hour is not, and picking one silently is exactly the guess this
+            # module refuses to make.
+            return _When(None, match.span(), f"relative day ({word}), no clock")
+        day = local_now.date() + dt.timedelta(days=offset)
+        return _When(
+            to_utc(dt.datetime.combine(day, dt.time(*clock)), zone),
+            match.span(),
+            f"relative day ({word})",
+        )
+
+    # "Friday at 6 PM", "next Monday at 9 AM".
+    match = _NAMED_WEEKDAY.search(text)
+    if match:
+        target = _WEEKDAYS[match.group("weekday").lower()]
+        clock = _clock_from(match)
+        if clock is None:
+            return _When(None, match.span(), "named weekday, no clock")
+        ahead = (target - local_now.weekday()) % 7
+        candidate_day = local_now.date() + dt.timedelta(days=ahead)
+        candidate = to_utc(dt.datetime.combine(candidate_day, dt.time(*clock)), zone)
+        qualifier = (match.group("next") or "").lower()
+        if qualifier == "next":
+            # "Next Monday" said on a Sunday means tomorrow week, not
+            # tomorrow. Pushing a whole week out whenever the plain reading
+            # lands inside the next seven days matches how people use it.
+            candidate = to_utc(
+                dt.datetime.combine(candidate_day + dt.timedelta(days=7), dt.time(*clock)), zone
+            )
+        elif candidate <= now:
+            candidate = to_utc(
+                dt.datetime.combine(candidate_day + dt.timedelta(days=7), dt.time(*clock)), zone
+            )
+        return _When(candidate, match.span(), "named weekday")
+
+    # "on September 25 at 6 PM" and "on 25 September at 6 PM".
+    for pattern, label in ((_MONTH_DAY, "month and day"), (_DAY_MONTH, "day and month")):
+        match = pattern.search(text)
+        if not match:
+            continue
+        month = _MONTHS[match.group("month").lower()]
+        monthday = int(match.group("day"))
+        clock = _clock_from(match)
+        if clock is None:
+            return _When(None, match.span(), f"{label}, no clock")
+        try:
+            candidate_day = dt.date(local_now.year, month, monthday)
+        except ValueError:
+            # "February 30". Not a date, so not a reminder.
+            return _When(None, match.span(), f"{label}, impossible date")
+        candidate = to_utc(dt.datetime.combine(candidate_day, dt.time(*clock)), zone)
+        if candidate <= now:
+            # A date already past this year means next year — "remind me on
+            # January 3" said in December is three weeks away, not eleven
+            # months behind.
+            try:
+                candidate_day = dt.date(local_now.year + 1, month, monthday)
+            except ValueError:
+                return _When(None, match.span(), f"{label}, impossible date")
+            candidate = to_utc(dt.datetime.combine(candidate_day, dt.time(*clock)), zone)
+        return _When(candidate, match.span(), label)
+
+    # "at 8 PM" on its own: today if it is still ahead, otherwise tomorrow.
+    match = _BARE_CLOCK.search(text)
+    if match:
+        clock = _clock_from(match)
+        if clock is not None:
+            candidate = to_utc(dt.datetime.combine(local_now.date(), dt.time(*clock)), zone)
+            rolled = False
+            if candidate <= now:
+                candidate = to_utc(
+                    dt.datetime.combine(local_now.date() + dt.timedelta(days=1), dt.time(*clock)),
+                    zone,
+                )
+                rolled = True
+            return _When(
+                candidate,
+                match.span(),
+                "clock time (tomorrow)" if rolled else "clock time (today)",
+            )
+
+    # "this evening", "in the morning".
+    match = _BARE_DAYPART.search(text)
+    if match:
+        clock = _DAYPARTS[match.group("daypart").lower()]
+        candidate = to_utc(dt.datetime.combine(local_now.date(), dt.time(*clock)), zone)
+        if candidate <= now:
+            candidate = to_utc(
+                dt.datetime.combine(local_now.date() + dt.timedelta(days=1), dt.time(*clock)), zone
+            )
+        return _When(candidate, match.span(), "part of day")
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Titles
+# ---------------------------------------------------------------------------
+# Everything that introduces the subject of a reminder, stripped from the
+# front of whatever text is left once the time has been cut out.
+_TITLE_LEAD = re.compile(
+    r"^(?:that\s+i\s+(?:have\s+to|need\s+to|should)|to|about|of|for|that|i\s+(?:have\s+to|need\s+to|should))\b",
+    _FLAGS,
+)
+_REMIND_LEAD = re.compile(
+    r"^\s*(?:hey\s+|ok\s+|okay\s+|please\s+)*"
+    r"(?:(?:can\s+you|could\s+you|would\s+you)\s+)?(?:please\s+)?"
+    r"(?:remind(?:\s+me)?|set(?:\s+up)?\s+(?:a|an|the)?\s*reminder|create\s+(?:a|an)?\s*reminder"
+    r"|add\s+(?:a|an)?\s*reminder|make\s+(?:a|an)?\s*reminder|reminder)\b",
+    _FLAGS,
+)
+_TRAILING_FILLER = re.compile(r"\b(?:please|thanks|thank\s+you|ok|okay)\b\s*$", _FLAGS)
+
+
+def clean_title(raw: str) -> str:
+    """Tidy the leftover text into something that reads well on a card.
+
+    Minimal on purpose — capitalise, trim, drop the connective that introduced
+    it. No rewording: the meaning came from a translation model upstream and
+    this must not second-guess it, for the same reason ``intent.polish`` does
+    not.
+    """
+    cleaned = re.sub(r"\s+", " ", raw or "").strip(_EDGE)
+    # Two passes: "remind me to about the bill" leaves "to about the bill"
+    # once the time is cut, and one strip only removes "to".
+    for _ in range(2):
+        cleaned = _TITLE_LEAD.sub("", cleaned, count=1).strip(_EDGE)
+    cleaned = _TRAILING_FILLER.sub("", cleaned).strip(_EDGE)
+    # "about the team meeting" has lost its "about" by now and reads as "the
+    # team meeting". An article that opens a card title is noise — every other
+    # reminder on the list starts with a verb or a noun.
+    cleaned = re.sub(r"^(?:the|a|an)\s+", "", cleaned, count=1, flags=_FLAGS).strip(_EDGE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(_EDGE)
+    if not cleaned:
+        return ""
+    if cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned[:MAX_TITLE_LENGTH]
+
+
+# ---------------------------------------------------------------------------
+# Management actions
+# ---------------------------------------------------------------------------
+_LIST_TODAY = re.compile(
+    r"\b(?:what|which|show|list|any|do\s+i\s+have)\b.{0,40}?\breminders?\b.{0,20}?\btoday\b"
+    r"|\breminders?\b.{0,20}?\bfor\s+today\b"
+    r"|\btoday'?s\s+reminders?\b",
+    _FLAGS,
+)
+_LIST_UPCOMING = re.compile(
+    r"\b(?:show|list|what|which|see)\b.{0,40}?\b(?:upcoming|next|future|all|my)\s+reminders?\b"
+    r"|\bupcoming\s+reminders?\b"
+    r"|\breminders?\b.{0,20}?\b(?:coming\s+up|this\s+week)\b",
+    _FLAGS,
+)
+_CANCEL = re.compile(
+    r"\b(?:cancel|delete|remove|drop|forget|get\s+rid\s+of)\b\s+(?:my\s+|the\s+|that\s+|this\s+)?"
+    r"(?P<query>.*?)\s*(?:reminder|alarm)?\s*$",
+    _FLAGS,
+)
+_COMPLETE = re.compile(
+    r"\b(?:mark|set)\b\s+(?:my\s+|the\s+|that\s+|this\s+)?(?P<query>.*?)\s*"
+    r"(?:reminder)?\s*\bas\s+(?:done|complete|completed|finished)\b"
+    r"|\b(?:i\s+)?(?:have\s+)?(?:done|completed|finished)\b\s+(?:my\s+|the\s+)?(?P<query2>.*?)"
+    r"\s*reminder\b",
+    _FLAGS,
+)
+# Split in two on purpose. A single pattern with an optional trailing
+# duration lets the lazy query group win the race and swallow "for 30
+# minutes" whole, which is how "snooze for 30 minutes" ends up searching for
+# a reminder named "30 minutes" and snoozing nothing.
+_SNOOZE = re.compile(r"\bsnooze\b\s*(?P<query>.*?)\s*$", _FLAGS)
+_SNOOZE_FOR = re.compile(
+    r"\b(?:for|by)\s+(?P<count>\d+)\s*(?P<unit>minute|min|hour|hr)s?\b", _FLAGS
+)
+_RESCHEDULE = re.compile(
+    r"\b(?:move|reschedule|change|shift|push|postpone)\b\s+(?:my\s+|the\s+|that\s+|this\s+)?"
+    r"(?P<query>.*?)\s*(?:reminder)?\s*\b(?:to|until|till)\b\s*(?P<when>.+?)\s*$",
+    _FLAGS,
+)
+_PAUSE = re.compile(
+    r"\b(?:pause|stop|hold)\b\s+(?:my\s+|the\s+|that\s+|this\s+)?(?P<query>.*?)\s*"
+    r"(?:recurring\s+)?reminders?\b",
+    _FLAGS,
+)
+_RESUME = re.compile(
+    r"\b(?:resume|restart|unpause|re-?enable|turn\s+back\s+on)\b\s+"
+    r"(?:my\s+|the\s+|that\s+|this\s+)?(?P<query>.*?)\s*(?:recurring\s+)?reminders?\b",
+    _FLAGS,
+)
+
+# Words that are scaffolding around the thing being named, not part of it.
+_QUERY_NOISE = re.compile(
+    r"\b(?:my|the|a|an|that|this|reminder|reminders|alarm|please|for|about)\b",
+    _FLAGS,
+)
+
+
+def clean_query(raw: str) -> str:
+    """What the speaker called the reminder, with the scaffolding removed.
+
+    "my electricity bill reminder" becomes "electricity bill". The service
+    matches this against titles; it is a search string, never an identifier.
+    """
+    cleaned = _QUERY_NOISE.sub(" ", raw or "")
+    return re.sub(r"\s+", " ", cleaned).strip(_EDGE)
+
+
+# ---------------------------------------------------------------------------
+# The entry point
+# ---------------------------------------------------------------------------
+def parse(
+    text: str,
+    *,
+    now: dt.datetime | None = None,
+    timezone: str | None = None,
+) -> ReminderRequest:
+    """Read a reminder request, or say what is missing.
+
+    ``now`` is injectable so the whole grammar can be tested against a fixed
+    clock — "tomorrow at 10 AM" is only checkable if the test controls today.
+    """
+    zone = resolve_zone(timezone)
+    moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
+    raw = re.sub(r"\s+", " ", (text or "")).strip()
+
+    if not raw:
+        return ReminderRequest(
+            action="unknown",
+            reason="nothing was said",
+            needs_clarification=True,
+            question="What would you like to be reminded about?",
+        )
+
+    # Reading the list first matters: "show my reminders for today" contains
+    # no creation verb, but "remind me" matches a query pattern loosely enough
+    # that order is the cheapest way to keep them apart.
+    if _LIST_TODAY.search(raw):
+        return ReminderRequest(action="list_today", reason="asked for today's reminders")
+    if _LIST_UPCOMING.search(raw):
+        return ReminderRequest(action="list_upcoming", reason="asked for upcoming reminders")
+
+    management = _parse_management(raw, now=moment, zone=zone)
+    if management is not None:
+        return management
+
+    return _parse_create(raw, now=moment, zone=zone)
+
+
+def _parse_management(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequest | None:
+    """The actions that operate on a reminder that already exists."""
+    match = _SNOOZE.search(raw)
+    if match:
+        tail = match.group("query") or ""
+        minutes: int | None = None
+        duration = _SNOOZE_FOR.search(tail)
+        if duration:
+            unit = duration.group("unit").lower()
+            minutes = int(duration.group("count")) * (60 if unit in ("hour", "hr") else 1)
+            # Cut the duration out before reading what was named, so the
+            # words describing *how long* cannot be mistaken for the words
+            # describing *which reminder*.
+            tail = tail[: duration.start()] + " " + tail[duration.end() :]
+        return ReminderRequest(
+            action="snooze",
+            match_query=clean_query(tail),
+            snooze_minutes=minutes,
+            reason="asked to snooze",
+        )
+
+    match = _RESCHEDULE.search(raw)
+    if match:
+        when = match.group("when") or ""
+        found = _match_one_off(when, now=now, zone=zone)
+        if found is None or found.due_at is None:
+            # "Move my meeting reminder to 5 PM" leaves "5 PM" on its own,
+            # with the preposition consumed by the pattern that found it.
+            # A bare clock reading needs an "at" to be recognised, so put one
+            # back rather than teaching the general grammar to treat every
+            # loose number as a time.
+            found = _match_one_off(f"at {when}", now=now, zone=zone)
+        query = clean_query(match.group("query"))
+        if found is None or found.due_at is None:
+            return ReminderRequest(
+                action="reschedule",
+                match_query=query,
+                needs_clarification=True,
+                question="What time should I move it to?",
+                reason="reschedule with no readable time",
+            )
+        return ReminderRequest(
+            action="reschedule",
+            match_query=query,
+            due_at=found.due_at,
+            reason=f"asked to reschedule ({found.label})",
+        )
+
+    match = _COMPLETE.search(raw)
+    if match:
+        query = match.group("query") or match.group("query2") or ""
+        return ReminderRequest(
+            action="complete", match_query=clean_query(query), reason="asked to complete"
+        )
+
+    match = _PAUSE.search(raw)
+    if match:
+        return ReminderRequest(
+            action="pause", match_query=clean_query(match.group("query")), reason="asked to pause"
+        )
+
+    match = _RESUME.search(raw)
+    if match:
+        return ReminderRequest(
+            action="resume", match_query=clean_query(match.group("query")), reason="asked to resume"
+        )
+
+    # Cancel is last of the management shapes: its verb list is the broadest,
+    # and letting it run earlier would swallow "delete ... and remind me".
+    if not _REMIND_LEAD.search(raw):
+        match = _CANCEL.search(raw)
+        if match:
+            return ReminderRequest(
+                action="cancel",
+                match_query=clean_query(match.group("query")),
+                reason="asked to cancel",
+            )
+
+    return None
+
+
+def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequest:
+    """ "Remind me tomorrow at 10 AM to call Abhilash"."""
+    lead = _REMIND_LEAD.search(raw)
+    if lead is None:
+        return ReminderRequest(
+            action="unknown",
+            title=clean_title(raw),
+            reason="no reminder instruction found",
+        )
+
+    remainder = raw[lead.end() :].strip(_EDGE)
+
+    # Recurrence first: "every Monday at 9 AM" contains "Monday at 9 AM", and
+    # reading the one-off inside it would produce a single reminder next
+    # Monday that never repeats.
+    recurrence: Recurrence | None = None
+    due_at: dt.datetime | None = None
+    span: tuple[int, int] | None = None
+    label = ""
+    # True when a date was recognised but no hour came with it, so the
+    # question can ask for the missing half rather than starting over.
+    partial_date = False
+
+    found_rule = _match_recurrence(remainder)
+    if found_rule is not None:
+        recurrence, rule_match = found_rule
+        span = rule_match.span()
+        label = f"recurrence ({recurrence.freq})"
+        due_at = next_occurrence(recurrence, after=now, zone=zone)
+    else:
+        found_time = _match_one_off(remainder, now=now, zone=zone)
+        if found_time is not None:
+            due_at, span, label = found_time.due_at, found_time.span, found_time.label
+            partial_date = found_time.due_at is None
+
+    title_source = remainder if span is None else remainder[: span[0]] + " " + remainder[span[1] :]
+    title = clean_title(title_source)
+
+    if due_at is None:
+        if title:
+            # Naming the thing back to them is the difference between a
+            # question that reads as understanding and one that reads as
+            # failure.
+            question = (
+                f'What time should I remind you to "{title}"?'
+                if partial_date
+                else f'When should I remind you to "{title}"?'
+            )
+        elif partial_date:
+            question = "What should I remind you about, and at what time?"
+        else:
+            question = "What should I remind you about, and when?"
+        return ReminderRequest(
+            action="create",
+            title=title,
+            needs_clarification=True,
+            question=question,
+            reason="a date with no time" if partial_date else "no time was given",
+            signals={"remainder": remainder[:120], "matched": label},
+        )
+
+    if not title:
+        return ReminderRequest(
+            action="create",
+            due_at=due_at,
+            recurrence=recurrence,
+            needs_clarification=True,
+            question="What should I remind you about?",
+            reason="no subject was given",
+        )
+
+    if due_at > now + dt.timedelta(days=MAX_HORIZON_DAYS):
+        return ReminderRequest(
+            action="create",
+            title=title,
+            needs_clarification=True,
+            question="That is a long way off. When should I remind you?",
+            reason="beyond the horizon",
+        )
+
+    return ReminderRequest(
+        action="create",
+        title=title,
+        due_at=due_at,
+        recurrence=recurrence,
+        reason=f"matched {label}",
+        signals={"matched": label, "title_source": title_source.strip()[:120]},
+    )
+
+
+# The schema handed to a model when one is configured. Kept beside the rules it
+# replaces so the two cannot describe different shapes — the same arrangement
+# ``core.intent`` uses for routing.
+REMINDER_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": [
+                "create",
+                "list_today",
+                "list_upcoming",
+                "cancel",
+                "reschedule",
+                "snooze",
+                "complete",
+                "pause",
+                "resume",
+                "unknown",
+            ],
+            "description": "What the speaker asked for. 'unknown' when it is not about reminders.",
+        },
+        "title": {
+            "type": "string",
+            "description": (
+                "What to be reminded about, in English, as a short imperative "
+                "fragment: 'Call Abhilash', 'Pay the electricity bill'. Never "
+                "include the time expression."
+            ),
+        },
+        "due_at": {
+            "type": ["string", "null"],
+            "description": (
+                "The first firing, ISO 8601 with an offset. Null when the speaker "
+                "gave no time. Never invent one — a missing time must come back "
+                "as null so the user can be asked."
+            ),
+        },
+        "recurrence": {
+            "type": ["object", "null"],
+            "description": "The repeat rule, or null for a one-off.",
+            "properties": {
+                "freq": {"type": "string", "enum": ["daily", "weekly", "monthly"]},
+                "interval": {"type": "integer", "minimum": 1},
+                "by_weekday": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0, "maximum": 6},
+                    "description": "0 is Monday.",
+                },
+                "by_monthday": {"type": ["integer", "null"], "minimum": 1, "maximum": 31},
+                "hour": {"type": "integer", "minimum": 0, "maximum": 23},
+                "minute": {"type": "integer", "minimum": 0, "maximum": 59},
+            },
+            "required": ["freq"],
+        },
+        "match_query": {
+            "type": "string",
+            "description": (
+                "For actions on an existing reminder: the words used to describe "
+                "it, with 'my', 'the' and 'reminder' removed. Never an id."
+            ),
+        },
+        "snooze_minutes": {"type": ["integer", "null"], "minimum": 1},
+        "needs_clarification": {
+            "type": "boolean",
+            "description": "True when the request cannot be acted on without asking.",
+        },
+        "question": {"type": "string", "description": "What to ask, when it cannot."},
+    },
+    "required": ["action", "title", "due_at", "needs_clarification"],
+}

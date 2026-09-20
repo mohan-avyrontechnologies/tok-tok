@@ -1,0 +1,190 @@
+"""Reminder shapes.
+
+Everything a client sees about a reminder is English by construction, for the
+same reason ``TranscriptOut`` is: the regional-language words are not a field
+here — not hidden, not optional, simply absent. A client cannot display what
+it was never sent.
+
+``due_label`` and ``recurrence_label`` are rendered server-side rather than
+left to each client. Two clients formatting "Tomorrow · 10:00 AM" from a UTC
+instant and a zone is two chances to disagree about what day it is, and the
+confirmation card is the one screen where that must not happen.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+ReminderStatus = Literal["pending", "completed", "cancelled", "paused"]
+Frequency = Literal["daily", "weekly", "monthly"]
+
+Title = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class RecurrenceOut(BaseModel):
+    """A repeat rule, as the client receives it."""
+
+    freq: Frequency
+    interval: int
+    # 0 is Monday, matching datetime.weekday().
+    by_weekday: list[int]
+    by_monthday: int | None
+    hour: int
+    minute: int
+    # "Every Monday at 9:00 AM". English, rendered once, server-side.
+    label: str
+
+
+class RecurrenceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    freq: Frequency
+    interval: Annotated[int, Field(ge=1, le=52)] = 1
+    by_weekday: Annotated[list[Annotated[int, Field(ge=0, le=6)]], Field(max_length=7)] = []
+    by_monthday: Annotated[int, Field(ge=1, le=31)] | None = None
+    hour: Annotated[int, Field(ge=0, le=23)] = 9
+    minute: Annotated[int, Field(ge=0, le=59)] = 0
+
+
+class ReminderOut(BaseModel):
+    """One reminder."""
+
+    id: str
+    # English, always.
+    title: str
+    due_at: dt.datetime
+    # The zone the rule is expressed in, so a client can show the time in the
+    # zone it was *set* in rather than the one the reader happens to be in.
+    timezone: str
+    status: ReminderStatus
+    recurrence: RecurrenceOut | None
+    # "Tomorrow · 10:00 AM" — what the confirmation card and the list show.
+    due_label: str
+    snoozed: bool
+    last_fired_at: dt.datetime | None
+    fire_count: int
+    completed_at: dt.datetime | None
+    source: Literal["text", "voice"]
+    # The language that was *spoken*, as a tag. A label, never a sample of
+    # the speech, and null for anything typed.
+    language: str | None
+    created_at: dt.datetime
+
+
+class ReminderListResponse(BaseModel):
+    reminders: list[ReminderOut]
+    # Split out rather than left for the client to compute: "today" depends on
+    # the user's zone, and the server is the only place that knows it for
+    # certain.
+    today: list[ReminderOut]
+    upcoming: list[ReminderOut]
+
+
+# ---------------------------------------------------------------------------
+# Understanding
+# ---------------------------------------------------------------------------
+ReminderAction = Literal[
+    "create",
+    "list_today",
+    "list_upcoming",
+    "cancel",
+    "reschedule",
+    "snooze",
+    "complete",
+    "pause",
+    "resume",
+    "unknown",
+]
+
+
+class ParseReminderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The English transcript, typed or spoken. When spoken it comes from
+    # /v1/ai/transcribe unchanged — there is no second speech path.
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+    # The speaker's IANA zone. The client knows this and the server does not
+    # get to guess it; when absent, the account's stored zone is used.
+    timezone: Annotated[str, Field(max_length=64)] | None = None
+    # What was spoken, for the audit trail. The text is already English.
+    language: Annotated[str, Field(max_length=16)] | None = None
+    source: Literal["text", "voice"] = "text"
+
+
+class ReminderPreview(BaseModel):
+    """What we understood — and nothing written down yet.
+
+    This endpoint never creates anything. The whole feature rests on the user
+    seeing the English title and the resolved time and agreeing to it before a
+    row exists, which is the same shape voice routing uses for recipients.
+    """
+
+    action: ReminderAction
+    title: str
+    due_at: dt.datetime | None
+    due_label: str
+    recurrence: RecurrenceOut | None
+    timezone: str
+
+    # True when we could not safely act. The client shows `question` and asks
+    # again rather than creating something at a guessed time.
+    needs_clarification: bool
+    question: str
+
+    # For the actions that target existing reminders: what matched. Empty when
+    # nothing did; more than one entry means the request was ambiguous and
+    # the user must choose, which is why this is a list and not an id.
+    matches: list[ReminderOut] = []
+    # True when `matches` holds more than one and we refused to act.
+    ambiguous: bool = False
+
+    # For snooze.
+    snooze_minutes: int | None = None
+    # Why the parse landed here, for the audit record and for debugging a
+    # misread without re-running it.
+    reason: str = ""
+
+
+class CreateReminderRequest(BaseModel):
+    """Confirming a preview, or creating one outright.
+
+    Deliberately takes the resolved fields rather than a preview id: the user
+    may have edited the title or the time on the confirmation card, and a
+    server that re-read a stored preview would quietly discard those edits.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Title
+    due_at: dt.datetime
+    timezone: Annotated[str, Field(max_length=64)] | None = None
+    recurrence: RecurrenceIn | None = None
+    source: Literal["text", "voice"] = "text"
+    source_transcript: Annotated[str, Field(max_length=2000)] | None = None
+    language: Annotated[str, Field(max_length=16)] | None = None
+
+
+class UpdateReminderRequest(BaseModel):
+    """Every field optional: editing the time must not blank the title."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Title | None = None
+    due_at: dt.datetime | None = None
+    timezone: Annotated[str, Field(max_length=64)] | None = None
+    # Explicitly nullable: sending null removes the repeat and leaves a
+    # one-off, which is a thing users ask for and a PATCH that could only add
+    # a rule could not express.
+    recurrence: RecurrenceIn | None = None
+    clear_recurrence: bool = False
+
+
+class SnoozeReminderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Bounded: a "snooze" measured in weeks is a reschedule, and letting it
+    # through here would hide that in the wrong audit action.
+    minutes: Annotated[int, Field(ge=1, le=60 * 24 * 7)] = 10

@@ -9,6 +9,20 @@ default suite.
 from __future__ import annotations
 
 import os
+
+# Pin every external AI driver to its stub *before* anything imports the
+# settings, which are cached and read `.env` on first construction.
+#
+# Without this the suite inherits whatever the developer has configured — and
+# a machine with TOKTOK_ASR_DRIVER=sarvam runs the tests against the real
+# vendor: slow, flaky, dependent on a network, and spending the owner's API
+# credits every time anyone types `pytest`. Tests that want to observe a real
+# adapter inject a fake one directly.
+os.environ["TOKTOK_ASR_DRIVER"] = "stub"
+os.environ["TOKTOK_LLM_DRIVER"] = "stub"
+os.environ["TOKTOK_TTS_DRIVER"] = "stub"
+os.environ["TOKTOK_TRANSLATION_DRIVER"] = "stub"
+
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -29,7 +43,7 @@ TRUNCATE_SQL = text(
     "TRUNCATE TABLE refresh_tokens, profiles, contacts, conversation_members, "
     "conversation_invites, message_translations, "
     "voice_notes, attachments, messages, conversations, "
-    "document_chunks, documents, ai_routings, devices, audit_log, users "
+    "document_chunks, documents, ai_routings, reminders, devices, audit_log, users "
     "RESTART IDENTITY CASCADE"
 )
 

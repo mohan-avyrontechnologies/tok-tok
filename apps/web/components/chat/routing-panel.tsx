@@ -6,7 +6,7 @@ import type { components } from '@toktok/api-client';
 
 import { Button } from '@/components/ui/button';
 import { api, errorMessage } from '@/lib/api';
-import { useT, type Translator } from '@/lib/i18n';
+import { useEnglishT, type Translator } from '@/lib/i18n';
 import { RecorderError, VoiceRecorder, formatDuration } from '@/lib/recorder';
 
 type Routing = components['schemas']['RoutingOut'];
@@ -61,7 +61,7 @@ export function RoutingPanel({
   onClose: () => void;
   onDelivered: () => void;
 }) {
-  const t = useT();
+  const t = useEnglishT();
   const T = titles(t);
 
   const [stage, setStage] = useState<Stage>(initialTranscript ? 'review' : 'idle');
@@ -182,8 +182,19 @@ export function RoutingPanel({
       return;
     }
 
-    setTranscript(transcribed.text);
-    await analyse(transcribed.text);
+    const english = transcribed.text.trim();
+    if (!english) {
+      // Silence, or speech the engine could not make out. Without this the
+      // panel sits on "Making out the words" for ever, because `analyse`
+      // declines an empty transcript and never moves the stage on.
+      setTranscript('');
+      setStage('review');
+      setError(t('voice.errorHeardNothing'));
+      return;
+    }
+
+    setTranscript(english);
+    await analyse(english);
   }
 
   // --- understanding -------------------------------------------------------
@@ -194,6 +205,8 @@ export function RoutingPanel({
     setStage('analysing');
     setError(null);
     const result = await api.POST('/v1/ai/route', {
+      // `language` records what was *spoken*, for the audit trail. The
+      // transcript itself is English whatever that value says.
       body: { transcript: spoken, language: heard?.language ?? null },
     });
 
@@ -353,7 +366,13 @@ export function RoutingPanel({
         />
       )}
 
-      {(stage === 'review' || stage === 'deciding' || stage === 'sending') && (
+      {/* Only while reviewing. Once the routing has resolved, the screen shows
+          the recipient and the message that will actually be delivered —
+          nothing else. Leaving the whole utterance on screen beside them
+          ("Send this message to Abhilash, tell him ...") invites the reader to
+          check the wrong text: the sentence they spoke is not the sentence
+          anyone receives. */}
+      {stage === 'review' && (
         <>
           <label className="flex flex-col gap-1.5 text-[13px] font-medium text-ink">
             {t('voice.whatYouSaid')}
@@ -361,7 +380,7 @@ export function RoutingPanel({
               value={transcript}
               onChange={(event) => setTranscript(event.target.value)}
               rows={3}
-              autoFocus={stage === 'review'}
+              autoFocus
               placeholder={t('voice.transcriptPlaceholder')}
               aria-label={t('voice.transcriptLabel')}
               className="resize-none rounded-lg border border-rule bg-ground px-3 py-2 text-[14px] font-normal text-ink transition-colors placeholder:text-ink-soft/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
@@ -375,23 +394,21 @@ export function RoutingPanel({
             </span>
           </label>
 
-          {heard && !heard.stub && stage === 'review' && <HeardBadge heard={heard} />}
+          {heard && !heard.stub && <HeardBadge heard={heard} />}
 
-          {stage === 'review' && (
-            <div className="flex items-center gap-2">
-              <Button onClick={() => void analyse(transcript)} disabled={!transcript.trim()}>
-                {t('voice.analyse')}
-              </Button>
-              <button
-                type="button"
-                onClick={() => void startRecording()}
-                className="flex items-center gap-1.5 rounded-full border border-rule px-3 py-1.5 text-[13px] text-ink-mid transition-colors hover:border-accent hover:text-ink"
-              >
-                <MicIcon className="size-3.5" />
-                {t('voice.sayItAgain')}
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <Button onClick={() => void analyse(transcript)} disabled={!transcript.trim()}>
+              {t('voice.analyse')}
+            </Button>
+            <button
+              type="button"
+              onClick={() => void startRecording()}
+              className="flex items-center gap-1.5 rounded-full border border-rule px-3 py-1.5 text-[13px] text-ink-mid transition-colors hover:border-accent hover:text-ink"
+            >
+              <MicIcon className="size-3.5" />
+              {t('voice.sayItAgain')}
+            </button>
+          </div>
         </>
       )}
 
@@ -410,6 +427,12 @@ export function RoutingPanel({
             <p className="rounded-lg border border-rule bg-ground px-3 py-2 text-[13.5px] text-ink-soft">
               {t('voice.noRecipient')}
             </p>
+          )}
+
+          {routing.targets.length > 0 && (
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-soft">
+              {routing.targets.length === 1 ? t('voice.recipient') : t('voice.recipients')}
+            </span>
           )}
 
           <div className="flex flex-col gap-3">
@@ -453,7 +476,7 @@ export function RoutingPanel({
  * dialog rather than a button in a row of buttons.
  */
 function MicStage({ onStart, onType }: { onStart: () => void; onType: () => void }) {
-  const t = useT();
+  const t = useEnglishT();
   return (
     <div className="flex flex-col items-center gap-4 py-4">
       <button
@@ -506,7 +529,7 @@ function RecordingStage({
   onCancel: () => void;
   onFinish: () => void;
 }) {
-  const t = useT();
+  const t = useEnglishT();
   const BARS = 40;
   return (
     <div className="flex flex-col items-center gap-5 py-2">
@@ -581,12 +604,19 @@ function Working({ label, detail }: { label: string; detail: string }) {
 
 /** What the recogniser heard, and how sure it was. Shown, not hidden. */
 function HeardBadge({ heard }: { heard: Transcript }) {
-  const t = useT();
+  const t = useEnglishT();
   return (
     <div className="flex items-center gap-2 text-[12px] text-ink-soft">
       <span className="font-mono text-[10.5px] uppercase tracking-[0.12em]">{t('voice.heard')}</span>
-      <span className="rounded-full border border-rule px-2 py-0.5">{heard.language}</span>
-      <span className="font-mono tabular-nums">{Math.round(heard.confidence * 100)}%</span>
+      {/* The language that was *spoken*, named in English. A person who said
+          something in Telugu should be told it was understood as Telugu —
+          that is reassurance, not a sample of their words. The raw tag
+          ("te-IN") said the same thing in a form nobody reads.
+
+          The confidence figure that used to sit here is gone: Sarvam reports
+          how sure it is about *which language* was spoken, not about the
+          words, and showing it beside a transcript read as accuracy. */}
+      <span className="rounded-full border border-rule px-2 py-0.5">{heard.language_name}</span>
     </div>
   );
 }
@@ -607,7 +637,7 @@ function TargetRow({
   chosenId?: string;
   onChoose: (id: string) => void;
 }) {
-  const t = useT();
+  const t = useEnglishT();
   const settled = target.decision === 'confident';
 
   return (
@@ -744,7 +774,7 @@ function Shell({
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  const t = useT();
+  const t = useEnglishT();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();

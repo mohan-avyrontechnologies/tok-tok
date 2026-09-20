@@ -19,6 +19,7 @@ from sqlalchemy import select
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
 from toktok.api.rate_limit import transcribe_rate_limit
+from toktok.core import languages
 from toktok.core.errors import ValidationError
 from toktok.db.models import AiRouting, Conversation, Message
 from toktok.modules.ai_router.schemas import (
@@ -146,8 +147,14 @@ async def transcribe(
     resolved — a misheard name should be fixable before it becomes a
     delivery rather than after.
 
-    The engine is chosen per language: whichever adapter hears Telugu best
-    is not necessarily the one that hears Hindi best.
+    What comes back is English, whatever was spoken. The engine is chosen per
+    language, because whichever adapter hears Telugu best is not necessarily
+    the one that hears Hindi best.
+
+    ``language`` here is the speaker's *app* language, used only to pick an
+    adapter. It is not asserted to the engine: someone whose app is in English
+    may still say a sentence in Telugu, and that is the case this product
+    exists for.
     """
     # Bounded read. Trusting a client-declared length would let one request
     # pull an arbitrary amount of audio into memory.
@@ -161,8 +168,11 @@ async def transcribe(
         language=language,
     )
     return TranscriptOut(
+        # English. `Transcript.text` is the English rendering by contract, so
+        # there is no regional-language field to forget to strip here.
         text=result.text,
         language=result.language,
+        language_name=languages.get(result.language).name,
         confidence=result.confidence,
         duration_ms=result.duration_ms,
         provider=asr.name,
