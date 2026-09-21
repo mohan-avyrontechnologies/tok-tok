@@ -16,11 +16,13 @@ powers, and the second one is not granted by being an admin.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, status
 
 from toktok.api.deps import CurrentAdmin, DbSession, SettingsDep, SioDep
+from toktok.config import Settings
 from toktok.core.permissions import EMPLOYEE_ROLES, PlatformRole
 from toktok.modules.admin.credentials import CredentialService
 from toktok.modules.admin.schemas import (
@@ -262,17 +264,38 @@ async def create_reset_link(
     """
     token, expires_at = await CredentialService(db).issue_reset_link(actor=admin, user_id=user_id)
 
-    # Built from the configured web origin, falling back to the requesting
-    # one. An admin on localhost gets a localhost link; a deployment gets its
-    # own domain, without this endpoint having to guess.
-    origin = (
-        settings.cors_origins[0] if settings.cors_origins else str(request.base_url).rstrip("/")
-    )
     return ResetLink(
-        url=f"{origin}/reset-password?token={token}",
+        url=f"{web_origin(request, settings)}/reset-password?token={token}",
         token=token,
         expires_at=expires_at,
     )
+
+
+def web_origin(request: Request, settings: Settings) -> str:
+    """Which front end to build the link for.
+
+    The admin's own browser is the best evidence available: whoever is
+    clicking the button is looking at the front end the recipient will use,
+    and in development Next.js moves to :3001 whenever :3000 is taken —
+    a link hard-coded to the configured origin would then point at nothing.
+
+    Only honoured when the origin is one CORS would already have accepted,
+    which is the same check the middleware makes. Without that, a forged
+    ``Origin`` header would decide where an admin's reset links point, and
+    the header is attacker-controlled.
+    """
+    origin = request.headers.get("origin")
+    if origin and (
+        origin in settings.cors_origins
+        or (
+            settings.cors_origin_regex
+            and re.fullmatch(settings.cors_origin_regex, origin) is not None
+        )
+    ):
+        return origin
+    if settings.cors_origins:
+        return settings.cors_origins[0]
+    return str(request.base_url).rstrip("/")
 
 
 @router.post(

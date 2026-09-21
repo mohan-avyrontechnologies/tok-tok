@@ -59,6 +59,34 @@ class TestResetLink:
         assert await sign_in(second_device, "uday@example.com", NEW_PASSWORD) == 200
         assert await sign_in(second_device, "uday@example.com", DEFAULT_PASSWORD) == 401
 
+    async def test_the_link_points_at_the_front_end_the_admin_is_using(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Next.js moves to :3001 when :3000 is taken, and a link built from
+        the configured origin would then point at nothing."""
+        subject = await register(second_device, email="uday@example.com")
+        headers = await admin_session(client)
+
+        issued = await client.post(
+            f"/v1/admin/users/{subject['user']['id']}/reset-link",
+            headers={**headers, "Origin": "http://localhost:3001"},
+        )
+        assert issued.json()["url"].startswith("http://localhost:3001/reset-password")
+
+    async def test_a_forged_origin_does_not_decide_where_the_link_points(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The header is attacker-controlled, so it is honoured only when CORS
+        would already have accepted it."""
+        subject = await register(second_device, email="uday@example.com")
+        headers = await admin_session(client)
+
+        issued = await client.post(
+            f"/v1/admin/users/{subject['user']['id']}/reset-link",
+            headers={**headers, "Origin": "https://not-tok-tok.example"},
+        )
+        assert not issued.json()["url"].startswith("https://not-tok-tok.example")
+
     async def test_the_raw_token_is_not_what_is_stored(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
