@@ -55,7 +55,19 @@ export function createApi({
     },
     async onResponse({ response }) {
       if (response.status === 401) await onUnauthorized?.();
-      return response;
+      // Returns nothing, deliberately. This middleware *observes* the
+      // response; it never replaces one. openapi-fetch reads any truthy
+      // return as a replacement and asserts `instanceof Response` on it —
+      // which is true in a browser and **false** under React Native's fetch
+      // polyfill, where the constructor the check sees is not the one that
+      // produced the object. Returning the response therefore threw
+      // "onResponse: must return new Response() when modifying the
+      // response" on every single request the Android app made, and the
+      // rejection surfaced as "cannot reach Tok-Tok" — a successful 200
+      // reported as a network failure.
+      //
+      // Web never noticed, which is exactly why this survived until the app
+      // was first run on real hardware.
     },
   };
 
