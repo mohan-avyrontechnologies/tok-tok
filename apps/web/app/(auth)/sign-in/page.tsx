@@ -92,7 +92,14 @@ export default function SignInPage() {
         </div>
       </form>
 
-      <p className="tt-reveal text-center text-[14px] text-ink-mid" style={reveal(400)}>
+      {/* No self-service "email me a link" here: Tok-Tok sends no mail yet,
+          so a form that promised one would be a lie. An administrator issues
+          the link, and this says who to ask. */}
+      <p className="tt-reveal text-center text-[13px] text-ink-soft" style={reveal(380)}>
+        Forgotten it? Ask an administrator for a reset link.
+      </p>
+
+      <p className="tt-reveal text-center text-[14px] text-ink-mid" style={reveal(440)}>
         New to Tok-Tok?{' '}
         <Link
           href="/sign-up"

@@ -207,6 +207,55 @@ export interface paths {
         patch: operations["update_user_v1_admin_users__user_id__patch"];
         trace?: never;
     };
+    "/v1/admin/users/{user_id}/reset-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a single-use link for somebody to set their own password
+         * @description The one to reach for.
+         *
+         *     The person chooses their own password, so it is never spoken aloud and
+         *     never ends up in a chat log. The raw token exists only in this response
+         *     and in the URL — the database keeps a hash, so the link cannot be
+         *     recovered from a backup.
+         */
+        post: operations["create_reset_link_v1_admin_users__user_id__reset_link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/users/{user_id}/temporary-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace somebody's password with one you can pass on
+         * @description For when a link cannot be delivered.
+         *
+         *     Words rather than symbols, because this gets read over a phone. Returned
+         *     exactly once: there is no endpoint that can show it again, since what is
+         *     stored is an argon2 hash.
+         */
+        post: operations["issue_temporary_password_v1_admin_users__user_id__temporary_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ai/route": {
         parameters: {
             query?: never;
@@ -377,6 +426,58 @@ export interface paths {
         get: operations["me_v1_auth_me_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/password/change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change your own password
+         * @description Every session ends, including this one.
+         *
+         *     Signing back in once is a small price for knowing nothing else is still
+         *     holding the account — which is the point of changing a password at all.
+         */
+        post: operations["change_password_v1_auth_password_change_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/password/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set a new password using a reset link
+         * @description Unauthenticated on purpose — the token is the credential.
+         *
+         *     Being locked out is the whole reason somebody is here, so requiring a
+         *     session would make the endpoint useless. Rate-limited on the same bucket
+         *     as sign-in, because a reset token is guessable in exactly the way a
+         *     password is.
+         *
+         *     Every failure says the same thing. Telling apart "no such token" from
+         *     "expired" from "already used" would let somebody map which links had
+         *     once been real.
+         */
+        post: operations["reset_password_v1_auth_password_reset_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1273,6 +1374,13 @@ export interface components {
             /** Language */
             language?: string | null;
         };
+        /** ChangePasswordRequest */
+        ChangePasswordRequest: {
+            /** Current Password */
+            current_password: string;
+            /** New Password */
+            new_password: string;
+        };
         /** ChangeRoleRequest */
         ChangeRoleRequest: {
             /** @default member */
@@ -1637,6 +1745,17 @@ export interface components {
             timezone?: string | null;
         };
         /**
+         * PasswordResetRequest
+         * @description Spend a reset link. Deliberately unauthenticated — the token is the
+         *     credential, which is the whole point of being locked out.
+         */
+        PasswordResetRequest: {
+            /** Password */
+            password: string;
+            /** Token */
+            token: string;
+        };
+        /**
          * PlatformRole
          * @description What someone is in the organisation, and what that lets them do.
          *
@@ -1883,6 +2002,26 @@ export interface components {
             /** Title */
             title: string;
         };
+        /**
+         * ResetLink
+         * @description A single-use link the person opens to choose their own password.
+         */
+        ResetLink: {
+            /**
+             * Advice
+             * @default Single use. Anyone holding this link can set the password.
+             */
+            advice: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Token */
+            token: string;
+            /** Url */
+            url: string;
+        };
         /** RouteTranscriptRequest */
         RouteTranscriptRequest: {
             /** Language */
@@ -2020,6 +2159,24 @@ export interface components {
             provider: string;
             /** Url */
             url: string | null;
+        };
+        /**
+         * TemporaryPassword
+         * @description Shown once, and only in this response.
+         *
+         *     Passwords are stored as argon2 hashes, so there is no endpoint that can
+         *     show it again. If the administrator loses it, they issue another.
+         */
+        TemporaryPassword: {
+            /**
+             * Advice
+             * @default Pass this on, and ask them to change it after signing in.
+             */
+            advice: string;
+            /** Password */
+            password: string;
+            /** Sessions Revoked */
+            sessions_revoked: number;
         };
         /** CreateGroupRequest */
         toktok__modules__admin__schemas__CreateGroupRequest: {
@@ -2650,6 +2807,68 @@ export interface operations {
             };
         };
     };
+    create_reset_link_v1_admin_users__user_id__reset_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetLink"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    issue_temporary_password_v1_admin_users__user_id__temporary_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemporaryPassword"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     route_transcript_v1_ai_route_post: {
         parameters: {
             query?: never;
@@ -2920,6 +3139,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSummary"];
+                };
+            };
+        };
+    };
+    change_password_v1_auth_password_change_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_password_v1_auth_password_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

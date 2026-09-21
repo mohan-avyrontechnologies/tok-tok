@@ -629,6 +629,29 @@
         "title": "Body_transcribe_v1_ai_transcribe_post",
         "type": "object"
       },
+      "ChangePasswordRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "new_password": {
+            "maxLength": 128,
+            "minLength": 10,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "ChangePasswordRequest",
+        "type": "object"
+      },
       "ChangeRoleRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1739,6 +1762,30 @@
         "title": "ParseReminderRequest",
         "type": "object"
       },
+      "PasswordResetRequest": {
+        "additionalProperties": false,
+        "description": "Spend a reset link. Deliberately unauthenticated — the token is the\ncredential, which is the whole point of being locked out.",
+        "properties": {
+          "password": {
+            "maxLength": 128,
+            "minLength": 10,
+            "title": "Password",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ],
+        "title": "PasswordResetRequest",
+        "type": "object"
+      },
       "PlatformRole": {
         "description": "What someone is in the organisation, and what that lets them do.\n\nOne axis, not two. The job roles and the privileged ones share a column\nbecause the admin edits a single \"Role\" control, and because a second\nfield would mean two places to look when answering \"may this person do\nthat\" — which is how a check gets missed.\n\nEverything below ``ADMIN`` ranks equal: a manager has no more platform\nprivilege than a developer. The hierarchy here is about *administering\nTok-Tok*, not about seniority at work, and conflating the two would\nquietly hand the org chart the keys to the admin dashboard.",
         "enum": [
@@ -2353,6 +2400,36 @@
         "title": "RenameGroupRequest",
         "type": "object"
       },
+      "ResetLink": {
+        "description": "A single-use link the person opens to choose their own password.",
+        "properties": {
+          "advice": {
+            "default": "Single use. Anyone holding this link can set the password.",
+            "title": "Advice",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "token",
+          "expires_at"
+        ],
+        "title": "ResetLink",
+        "type": "object"
+      },
       "RouteTranscriptRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2719,6 +2796,30 @@
           "cached"
         ],
         "title": "SpokenMessage",
+        "type": "object"
+      },
+      "TemporaryPassword": {
+        "description": "Shown once, and only in this response.\n\nPasswords are stored as argon2 hashes, so there is no endpoint that can\nshow it again. If the administrator loses it, they issue another.",
+        "properties": {
+          "advice": {
+            "default": "Pass this on, and ask them to change it after signing in.",
+            "title": "Advice",
+            "type": "string"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
+          },
+          "sessions_revoked": {
+            "title": "Sessions Revoked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "password",
+          "sessions_revoked"
+        ],
+        "title": "TemporaryPassword",
         "type": "object"
       },
       "TranscriptOut": {
@@ -4130,6 +4231,102 @@
         ]
       }
     },
+    "/v1/admin/users/{user_id}/reset-link": {
+      "post": {
+        "description": "The one to reach for.\n\nThe person chooses their own password, so it is never spoken aloud and\nnever ends up in a chat log. The raw token exists only in this response\nand in the URL — the database keeps a hash, so the link cannot be\nrecovered from a backup.",
+        "operationId": "create_reset_link_v1_admin_users__user_id__reset_link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create a single-use link for somebody to set their own password",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/users/{user_id}/temporary-password": {
+      "post": {
+        "description": "For when a link cannot be delivered.\n\nWords rather than symbols, because this gets read over a phone. Returned\nexactly once: there is no endpoint that can show it again, since what is\nstored is an argon2 hash.",
+        "operationId": "issue_temporary_password_v1_admin_users__user_id__temporary_password_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemporaryPassword"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Replace somebody's password with one you can pass on",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/ai/route": {
       "post": {
         "operationId": "route_transcript_v1_ai_route_post",
@@ -4509,6 +4706,81 @@
           }
         ],
         "summary": "The signed-in account",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/password/change": {
+      "post": {
+        "description": "Every session ends, including this one.\n\nSigning back in once is a small price for knowing nothing else is still\nholding the account — which is the point of changing a password at all.",
+        "operationId": "change_password_v1_auth_password_change_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Change your own password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/password/reset": {
+      "post": {
+        "description": "Unauthenticated on purpose — the token is the credential.\n\nBeing locked out is the whole reason somebody is here, so requiring a\nsession would make the endpoint useless. Rate-limited on the same bucket\nas sign-in, because a reset token is guessable in exactly the way a\npassword is.\n\nEvery failure says the same thing. Telling apart \"no such token\" from\n\"expired\" from \"already used\" would let somebody map which links had\nonce been real.",
+        "operationId": "reset_password_v1_auth_password_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set a new password using a reset link",
         "tags": [
           "auth"
         ]

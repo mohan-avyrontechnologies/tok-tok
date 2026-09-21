@@ -134,6 +134,34 @@ class RefreshToken(Base, TimestampMixin):
     ip_address: Mapped[str | None] = mapped_column(String(64))
 
 
+class PasswordReset(Base, TimestampMixin):
+    """A single-use ticket to choose a new password.
+
+    Stored hashed, exactly like a refresh token and for the same reason: a
+    leaked database should not hand out working reset links. The raw value
+    exists only in the URL the admin passes on.
+
+    Kept after use rather than deleted — ``used_at`` is what lets a replayed
+    link be recognised as replayed instead of merely unknown, and what
+    answers "who reset this account, and when" afterwards.
+    """
+
+    __tablename__ = "password_resets"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Which administrator issued it. SET NULL rather than CASCADE: the record
+    # of a reset outlives the account of whoever performed it.
+    issued_by_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
 class Contact(Base, TimestampMixin):
     """The address book voice routing resolves against."""
 

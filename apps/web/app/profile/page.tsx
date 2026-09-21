@@ -222,7 +222,119 @@ export default function ProfilePage() {
           </span>
         </div>
       </form>
+
+      <ChangePassword />
     </main>
+  );
+}
+
+/**
+ * Changing your own password.
+ *
+ * The current one is asked for even though you are already signed in: an
+ * unattended browser is the ordinary way a session ends up in the wrong
+ * hands, and that question is what stops it becoming permanent.
+ *
+ * Succeeding signs you out, here and everywhere else. That is the point —
+ * a password change that leaves the old sessions alive has not changed
+ * anything that matters.
+ */
+function ChangePassword() {
+  const { signOut } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setWorking(true);
+
+    const result = await api.POST('/v1/auth/password/change', {
+      body: { current_password: current, new_password: next },
+    });
+    if (result.error) {
+      setError(errorMessage(result.error, 'Could not change your password.'));
+      setWorking(false);
+      return;
+    }
+    // The session this was made from is gone too, so there is nothing to
+    // stay on this page for.
+    await signOut();
+  }
+
+  if (!open) {
+    return (
+      <div className="flex items-center justify-between rounded-xl border border-rule bg-surface p-5">
+        <div className="flex flex-col gap-0.5">
+          <span className="text-[14px] font-semibold text-ink">Password</span>
+          <span className="text-[13px] text-ink-soft">
+            Changing it signs you out of every device.
+          </span>
+        </div>
+        <Button variant="secondary" onClick={() => setOpen(true)}>
+          Change
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      onSubmit={submit}
+      noValidate
+      className="flex flex-col gap-1 rounded-xl border border-rule bg-surface p-5"
+    >
+      <Field
+        label="Current password"
+        type="password"
+        name="current-password"
+        autoComplete="current-password"
+        required
+        value={current}
+        onChange={(event) => setCurrent(event.target.value)}
+      />
+      <Field
+        label="New password"
+        type="password"
+        name="new-password"
+        autoComplete="new-password"
+        placeholder="At least 8 characters"
+        required
+        minLength={8}
+        value={next}
+        onChange={(event) => setNext(event.target.value)}
+      />
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-3 rounded-lg border border-danger bg-danger-wash px-3.5 py-2.5 text-[13.5px] text-danger"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="flex items-center gap-3">
+        <Button type="submit" loading={working} disabled={next.length < 8 || !current}>
+          {working ? 'Changing' : 'Change password'}
+        </Button>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(false);
+            setError(null);
+            setCurrent('');
+            setNext('');
+          }}
+          className="text-[13.5px] text-ink-soft transition-colors hover:text-ink"
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

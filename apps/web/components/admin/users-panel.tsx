@@ -15,6 +15,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
+  createResetLink,
+  createTemporaryPassword,
   getAssignableRoles,
   isPrivileged,
   listUsers,
@@ -403,6 +405,8 @@ function EditUserDrawer({
           </p>
         )}
 
+        <SignInHelp user={user} />
+
         <div className="flex items-center gap-2">
           <Button onClick={() => void save()} loading={saving} disabled={!displayName.trim()}>
             Save changes
@@ -416,6 +420,126 @@ function EditUserDrawer({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Getting somebody back into their account.
+ *
+ * Two buttons, and they are not equivalent — the link is the one to reach
+ * for, so it is first and the temporary password reads as the fallback it
+ * is. Neither reveals the old password: what the server stores is an argon2
+ * hash, and an administrator can replace a password but never read one.
+ *
+ * What comes back is shown here and nowhere else. There is no request that
+ * can fetch it again, so the copy button matters more than it looks.
+ */
+function SignInHelp({ user }: { user: AdminUser }) {
+  const [issuing, setIssuing] = useState<'link' | 'password' | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const [password, setPassword] = useState<string | null>(null);
+  const [revoked, setRevoked] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  async function issue(kind: 'link' | 'password') {
+    setIssuing(kind);
+    setError(null);
+    setCopied(false);
+    try {
+      if (kind === 'link') {
+        const issued = await createResetLink(user.id);
+        setLink(issued.url);
+        setPassword(null);
+      } else {
+        const issued = await createTemporaryPassword(user.id);
+        setPassword(issued.password);
+        setRevoked(issued.sessions_revoked);
+        setLink(null);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not do that.');
+    } finally {
+      setIssuing(null);
+    }
+  }
+
+  const secret = link ?? password;
+
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-rule bg-ground p-4">
+      <div className="flex flex-col gap-0.5">
+        <h3 className="text-[13px] font-semibold text-ink">Can&rsquo;t sign in</h3>
+        <p className="text-[12.5px] text-ink-soft">
+          Both of these end every session this account currently has.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="secondary"
+          onClick={() => void issue('link')}
+          loading={issuing === 'link'}
+          disabled={issuing !== null}
+        >
+          Send a reset link
+        </Button>
+        <button
+          type="button"
+          onClick={() => void issue('password')}
+          disabled={issuing !== null}
+          className="rounded-full border border-rule px-4 py-1.5 text-[13px] text-ink-mid transition-colors hover:border-ink-soft hover:text-ink disabled:opacity-50"
+        >
+          {issuing === 'password' ? 'Working…' : 'Temporary password'}
+        </button>
+      </div>
+
+      {secret && (
+        <div className="flex flex-col gap-2 rounded-lg border border-accent/30 bg-surface p-3">
+          <p className="text-[12.5px] font-medium text-ink">
+            {link
+              ? 'Give this link to them. Single use, valid for 24 hours.'
+              : `Read this to them. Shown once — it cannot be looked up again.`}
+          </p>
+          <code className="break-all rounded bg-ground px-2 py-1.5 font-mono text-[12.5px] text-ink">
+            {secret}
+          </code>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(secret).then(() => setCopied(true));
+              }}
+              className="rounded-full border border-rule px-3 py-1 text-[12.5px] text-ink-mid transition-colors hover:border-ink-soft hover:text-ink"
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+            {password && revoked > 0 && (
+              <span className="text-[12px] text-ink-soft">
+                {revoked === 1 ? '1 session ended' : `${revoked} sessions ended`}
+              </span>
+            )}
+          </div>
+          {link && (
+            <p className="text-[12px] text-ink-soft">
+              Anyone holding this link can set the password, so send it the way you would send a
+              password.
+            </p>
+          )}
+          {password && (
+            <p className="text-[12px] text-ink-soft">
+              Ask them to change it once they are back in.
+            </p>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="text-[13px] text-danger">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

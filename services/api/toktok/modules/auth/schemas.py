@@ -143,3 +143,22 @@ class AuthSession(BaseModel):
     # is delivered as an httpOnly cookie.
     refresh_token: str | None = None
     user: UserSummary
+
+
+class PasswordResetRequest(BaseModel):
+    """Spend a reset link. Deliberately unauthenticated — the token is the
+    credential, which is the whole point of being locked out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: Annotated[str, Field(min_length=16, max_length=256)]
+    password: Password
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Required even though the caller is signed in: an unattended browser is
+    # the ordinary way a session ends up in the wrong hands.
+    current_password: Annotated[str, Field(min_length=1, max_length=128)]
+    new_password: Password

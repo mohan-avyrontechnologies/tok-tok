@@ -18,10 +18,11 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
-from toktok.api.deps import CurrentAdmin, DbSession, SioDep
+from toktok.api.deps import CurrentAdmin, DbSession, SettingsDep, SioDep
 from toktok.core.permissions import EMPLOYEE_ROLES, PlatformRole
+from toktok.modules.admin.credentials import CredentialService
 from toktok.modules.admin.schemas import (
     AdminGroup,
     AdminGroupPage,
@@ -30,6 +31,8 @@ from toktok.modules.admin.schemas import (
     AdminUserPage,
     CreateGroupRequest,
     GroupMembersRequest,
+    ResetLink,
+    TemporaryPassword,
     UpdateGroupRequest,
     UpdateUserRequest,
 )
@@ -232,3 +235,62 @@ async def remove_member(
 )
 async def archive_group(conversation_id: str, service: ServiceDep, admin: CurrentAdmin) -> None:
     await service.archive_group(actor=admin, conversation_id=conversation_id)
+
+
+# ---------------------------------------------------------------------------
+# Credentials
+# ---------------------------------------------------------------------------
+@router.post(
+    "/users/{user_id}/reset-link",
+    response_model=ResetLink,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a single-use link for somebody to set their own password",
+)
+async def create_reset_link(
+    user_id: str,
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+    admin: CurrentAdmin,
+) -> ResetLink:
+    """The one to reach for.
+
+    The person chooses their own password, so it is never spoken aloud and
+    never ends up in a chat log. The raw token exists only in this response
+    and in the URL — the database keeps a hash, so the link cannot be
+    recovered from a backup.
+    """
+    token, expires_at = await CredentialService(db).issue_reset_link(actor=admin, user_id=user_id)
+
+    # Built from the configured web origin, falling back to the requesting
+    # one. An admin on localhost gets a localhost link; a deployment gets its
+    # own domain, without this endpoint having to guess.
+    origin = (
+        settings.cors_origins[0] if settings.cors_origins else str(request.base_url).rstrip("/")
+    )
+    return ResetLink(
+        url=f"{origin}/reset-password?token={token}",
+        token=token,
+        expires_at=expires_at,
+    )
+
+
+@router.post(
+    "/users/{user_id}/temporary-password",
+    response_model=TemporaryPassword,
+    status_code=status.HTTP_201_CREATED,
+    summary="Replace somebody's password with one you can pass on",
+)
+async def issue_temporary_password(
+    user_id: str, db: DbSession, admin: CurrentAdmin
+) -> TemporaryPassword:
+    """For when a link cannot be delivered.
+
+    Words rather than symbols, because this gets read over a phone. Returned
+    exactly once: there is no endpoint that can show it again, since what is
+    stored is an argon2 hash.
+    """
+    password, revoked = await CredentialService(db).issue_temporary_password(
+        actor=admin, user_id=user_id
+    )
+    return TemporaryPassword(password=password, sessions_revoked=revoked)

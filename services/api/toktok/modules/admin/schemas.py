@@ -153,3 +153,26 @@ class AdminStats(BaseModel):
     # department needs no schema change.
     by_role: dict[str, int]
     by_department: dict[str, int]
+
+
+class TemporaryPassword(BaseModel):
+    """Shown once, and only in this response.
+
+    Passwords are stored as argon2 hashes, so there is no endpoint that can
+    show it again. If the administrator loses it, they issue another.
+    """
+
+    password: str
+    sessions_revoked: int
+    # Said plainly so the dashboard can say it to the admin, who has to say
+    # it to the person.
+    advice: str = "Pass this on, and ask them to change it after signing in."
+
+
+class ResetLink(BaseModel):
+    """A single-use link the person opens to choose their own password."""
+
+    url: str
+    token: str
+    expires_at: dt.datetime
+    advice: str = "Single use. Anyone holding this link can set the password."

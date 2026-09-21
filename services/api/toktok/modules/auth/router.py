@@ -10,15 +10,18 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response, status
 
-from toktok.api.deps import CurrentUserId, DbSession, SettingsDep
+from toktok.api.deps import CurrentUser, CurrentUserId, DbSession, SettingsDep
 from toktok.api.rate_limit import login_rate_limit, refresh_rate_limit, register_rate_limit
 from toktok.config import Settings
 from toktok.core.errors import AuthenticationError
+from toktok.modules.admin.credentials import CredentialService
 from toktok.modules.auth.schemas import (
     AuthSession,
+    ChangePasswordRequest,
     ClientPlatform,
     LoginRequest,
     LogoutRequest,
+    PasswordResetRequest,
     RefreshRequest,
     RegisterRequest,
     UserSummary,
@@ -163,3 +166,42 @@ async def me(
     user_id: CurrentUserId,
 ) -> UserSummary:
     return to_summary(await AuthService(db, settings).current_user(user_id))
+
+
+@router.post(
+    "/password/reset",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(login_rate_limit)],
+    summary="Set a new password using a reset link",
+)
+async def reset_password(body: PasswordResetRequest, db: DbSession) -> None:
+    """Unauthenticated on purpose — the token is the credential.
+
+    Being locked out is the whole reason somebody is here, so requiring a
+    session would make the endpoint useless. Rate-limited on the same bucket
+    as sign-in, because a reset token is guessable in exactly the way a
+    password is.
+
+    Every failure says the same thing. Telling apart "no such token" from
+    "expired" from "already used" would let somebody map which links had
+    once been real.
+    """
+    await CredentialService(db).redeem(token=body.token, new_password=body.password)
+
+
+@router.post(
+    "/password/change",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Change your own password",
+)
+async def change_password(body: ChangePasswordRequest, db: DbSession, user: CurrentUser) -> None:
+    """Every session ends, including this one.
+
+    Signing back in once is a small price for knowing nothing else is still
+    holding the account — which is the point of changing a password at all.
+    """
+    await CredentialService(db).change_own_password(
+        user=user,
+        current_password=body.current_password,
+        new_password=body.new_password,
+    )

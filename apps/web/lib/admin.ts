@@ -16,6 +16,8 @@ export type AdminUser = components['schemas']['AdminUser'];
 export type AdminGroup = components['schemas']['AdminGroup'];
 export type AdminGroupMember = components['schemas']['AdminGroupMember'];
 export type AdminStats = components['schemas']['AdminStats'];
+export type TemporaryPassword = components['schemas']['TemporaryPassword'];
+export type ResetLink = components['schemas']['ResetLink'];
 
 export interface UserFilters {
   search?: string;
@@ -99,6 +101,38 @@ export async function updateUser(
     }),
     'Could not save that change.',
   ) as AdminUser;
+}
+
+// --- getting somebody back in ----------------------------------------------
+/**
+ * Mint a single-use link for somebody to choose their own password.
+ *
+ * The one to reach for. The person picks the password themselves, so it is
+ * never spoken aloud and never sits in a chat log. The raw token comes back
+ * once, in this response — the server stores only a hash.
+ */
+export async function createResetLink(userId: string): Promise<ResetLink> {
+  return unwrap(
+    await api.POST('/v1/admin/users/{user_id}/reset-link', {
+      params: { path: { user_id: userId } },
+    }),
+    'Could not create a reset link.',
+  ) as ResetLink;
+}
+
+/**
+ * Replace somebody's password with one you can read down a phone line.
+ *
+ * For when the link cannot be delivered. Shown exactly once: what the server
+ * keeps is an argon2 hash, so there is no request that can fetch it again.
+ */
+export async function createTemporaryPassword(userId: string): Promise<TemporaryPassword> {
+  return unwrap(
+    await api.POST('/v1/admin/users/{user_id}/temporary-password', {
+      params: { path: { user_id: userId } },
+    }),
+    'Could not issue a temporary password.',
+  ) as TemporaryPassword;
 }
 
 // --- groups ----------------------------------------------------------------
