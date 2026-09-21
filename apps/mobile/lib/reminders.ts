@@ -20,6 +20,7 @@ import {
   useAudioRecorder,
   type AudioRecorder,
 } from 'expo-audio';
+import { File } from 'expo-file-system';
 
 import type { components } from '@toktok/api-client';
 
@@ -113,15 +114,18 @@ export function useReminders(): ReminderFlow {
     ticker.current = null;
   }, []);
 
-  // The microphone must be released however this unmounts — a sheet
-  // dismissed mid-recording otherwise leaves the OS recording indicator lit.
-  useEffect(
-    () => () => {
-      stopTicker();
-      if (recorder.isRecording) void recorder.stop();
-    },
-    [recorder, stopTicker],
-  );
+  // Only our own timer. The recorder is deliberately *not* touched here.
+  //
+  // `useAudioRecorder` builds it with `useReleasingSharedObject`, which
+  // releases the native object in its own unmount effect — and that hook is
+  // called above this one, so React runs its cleanup first. Reading
+  // `recorder.isRecording` afterwards touches a freed handle and throws
+  // "Cannot use shared object that was already released", which surfaces as
+  // a render error while the screen is being torn down.
+  //
+  // The microphone still gets freed: releasing the recorder stops it. Doing
+  // it ourselves was never necessary, only a race we lose.
+  useEffect(() => stopTicker, [stopTicker]);
 
   // --- the list ------------------------------------------------------------
   const refresh = useCallback(async () => {
@@ -334,11 +338,27 @@ export function useReminders(): ReminderFlow {
       return;
     }
 
-    // React Native's FormData takes a file descriptor rather than a Blob:
-    // the runtime streams straight from the path, so the audio never sits in
-    // the JS heap.
+    // Expo's fetch builds the multipart body itself, and its converter
+    // accepts only three shapes: a string, a Blob, or an object exposing
+    // `bytes()`. React Native's classic `{ uri, name, type }` file
+    // descriptor — which RN's own XMLHttpRequest does understand — is none
+    // of those, so it threw "Unsupported FormDataPart implementation" and
+    // every recording failed before it left the device.
+    //
+    // `name` and `type` are stated rather than inferred from the path, and
+    // both are load-bearing: the filename is what makes python-multipart
+    // treat this as a file part (without one FastAPI sees a plain string
+    // field), and the content type has to be a value the server's audio
+    // allowlist actually contains — it has `audio/mp4`, not `audio/m4a`,
+    // which is what the extension alone would have produced.
+    const recording = new File(uri);
     const form = new FormData();
-    form.append('audio', { uri, name: 'utterance.m4a', type: RECORDING_MIME } as unknown as Blob);
+    form.append('audio', {
+      name: 'utterance.m4a',
+      type: RECORDING_MIME,
+      // Read lazily, only when the body is serialised.
+      bytes: () => recording.bytes(),
+    } as unknown as Blob);
 
     try {
       // The same endpoint voice routing uses, unchanged. English comes back

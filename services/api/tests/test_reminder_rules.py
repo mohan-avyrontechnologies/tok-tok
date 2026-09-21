@@ -261,6 +261,54 @@ class TestManagingExistingReminders:
         assert parse("Resume my standup reminder").action == "resume"
 
 
+class TestOpeningFiller:
+    """People do not start sentences with the verb.
+
+    Speech translation reproduces the opener faithfully — "Ah, remind
+    me..." — and an earlier version anchored the reminder verb to the very
+    start of the string, so a single unlisted word made the whole sentence
+    unparseable and the user was told "could not work out what to remind you
+    about" for a perfectly clear request.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Ah, remind me tomorrow at 9 AM to call the bank",
+            "So remind me tomorrow at 9 AM to call the bank",
+            "Umm, please remind me tomorrow at 9 AM to call the bank",
+            "Well, remind me tomorrow at 9 AM to call the bank",
+            "Hey can you remind me tomorrow at 9 AM to call the bank",
+            "Right, set a reminder for tomorrow at 9 AM to call the bank",
+        ],
+    )
+    def test_filler_before_the_verb_is_skipped(self, text: str) -> None:
+        result = parse(text)
+        assert result.action == "create", result.reason
+        assert result.title == "Call the bank"
+        assert local(result.due_at).strftime("%H:%M") == "09:00"
+
+    def test_the_opener_does_not_end_up_in_the_title(self) -> None:
+        result = parse("Ah, remind me tomorrow morning that there is a meeting at 10:30")
+        # "tomorrow morning" sets the time; the 10:30 belongs to the meeting,
+        # not to the reminder, and must survive into the title.
+        assert result.title == "There is a meeting at 10:30"
+        # NOW is a Sunday, so "tomorrow morning" is Monday at the daypart hour.
+        assert local(result.due_at).strftime("%a %H:%M") == "Mon 09:00"
+
+    def test_filler_does_not_turn_a_cancel_into_a_create(self) -> None:
+        """The guard this nearly broke.
+
+        The cancel branch only runs when the text is *not* a creation
+        request, and the bare word "reminder" appears in both. Letting the
+        lead match anywhere would make "cancel my ... reminder" look like a
+        creation and silently stop cancelling working.
+        """
+        assert parse("Cancel my electricity bill reminder").action == "cancel"
+        assert parse("Hey, cancel my electricity bill reminder").action == "cancel"
+        assert parse("Mark my project reminder as done").action == "complete"
+
+
 class TestTimezones:
     def test_the_same_sentence_means_different_instants_in_different_zones(self) -> None:
         """The whole reason the zone travels with the request."""

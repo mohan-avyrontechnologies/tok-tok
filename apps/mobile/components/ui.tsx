@@ -5,7 +5,7 @@
  * it needs a button that always has the right hit area, a field that never
  * hides behind the keyboard, and one avatar that looks the same everywhere.
  */
-import { forwardRef, type ReactNode } from 'react';
+import { forwardRef, useEffect, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -19,6 +19,7 @@ import {
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -230,7 +231,19 @@ export function Skeleton({
 }) {
   const theme = useTheme();
   const pulse = useSharedValue(0.5);
-  pulse.value = withTiming(1, { duration: 900 });
+
+  // In an effect, not during render. Reanimated's strict mode flags a write
+  // to a shared value while React is rendering, because render must stay
+  // pure — it can run twice, or be thrown away, and the animation would be
+  // started twice or against a fiber that never commits.
+  //
+  // It also fixes the animation itself: assigning during render started a
+  // single 0.5 -> 1 fade that then sat still. A skeleton is meant to pulse
+  // while the thing it stands in for is loading, which is what `withRepeat`
+  // reversing forever actually does.
+  useEffect(() => {
+    pulse.value = withRepeat(withTiming(1, { duration: 900 }), -1, true);
+  }, [pulse]);
 
   const animated = useAnimatedStyle(() => ({ opacity: pulse.value }));
 

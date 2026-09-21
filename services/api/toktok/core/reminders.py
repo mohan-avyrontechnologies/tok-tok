@@ -456,9 +456,7 @@ def _match_recurrence(text: str) -> tuple[Recurrence, re.Match[str]] | None:
         raw_day = match.group("monthday")
         optional_monthday = int(raw_day) if raw_day else None
         return (
-            Recurrence(
-                "monthly", by_monthday=optional_monthday, hour=clock[0], minute=clock[1]
-            ),
+            Recurrence("monthly", by_monthday=optional_monthday, hour=clock[0], minute=clock[1]),
             match,
         )
 
@@ -667,8 +665,20 @@ _TITLE_LEAD = re.compile(
     r"^(?:that\s+i\s+(?:have\s+to|need\s+to|should)|to|about|of|for|that|i\s+(?:have\s+to|need\s+to|should))\b",
     _FLAGS,
 )
+# Noise people open a sentence with before getting to the point. Speech
+# translation reproduces it faithfully — "Ah, remind me...", "So remind
+# me...", "Umm okay remind me..." — and a fixed list of openers is never
+# complete, which is why a generic short run ending in a comma is allowed
+# too.
+_LEAD_FILLER = r"(?:hey|hi|ok|okay|so|well|um+|uh+|ah+|yeah|yep|right|alright|please)\s*,?\s*"
+
 _REMIND_LEAD = re.compile(
-    r"^\s*(?:hey\s+|ok\s+|okay\s+|please\s+)*"
+    # Still anchored at the start, deliberately. Unanchoring would let the
+    # bare word "reminder" match anywhere — and "cancel my electricity bill
+    # reminder" would then read as a *creation* lead, which is what the
+    # cancel branch checks this pattern to rule out. Filler is skipped over;
+    # the reminder verb still has to be the first real thing said.
+    rf"^\s*(?:[^,.!?]{{0,24}},\s*)?(?:{_LEAD_FILLER})*"
     r"(?:(?:can\s+you|could\s+you|would\s+you)\s+)?(?:please\s+)?"
     r"(?:remind(?:\s+me)?|set(?:\s+up)?\s+(?:a|an|the)?\s*reminder|create\s+(?:a|an)?\s*reminder"
     r"|add\s+(?:a|an)?\s*reminder|make\s+(?:a|an)?\s*reminder|reminder)\b",
