@@ -23,8 +23,15 @@ ZONE = rules.resolve_zone(TZ)
 NOW = dt.datetime(2026, 9, 20, 8, 30, tzinfo=dt.UTC)
 
 
-def local(request_due: dt.datetime) -> dt.datetime:
-    """A due instant as the user's own wall clock reads it."""
+def local(request_due: dt.datetime | None) -> dt.datetime:
+    """A due instant as the user's own wall clock reads it.
+
+    Takes the optional type the parser actually returns and asserts here, so
+    the fourteen call sites do not each have to narrow it. A parse that
+    declined to resolve a time then fails on this line, naming the problem,
+    rather than further down on an attribute of None.
+    """
+    assert request_due is not None, "expected the parser to resolve a time"
     return request_due.astimezone(ZONE)
 
 

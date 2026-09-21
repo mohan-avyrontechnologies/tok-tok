@@ -30,12 +30,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-import asyncpg
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from toktok.config import Settings, get_settings
 from toktok.db.session import init_engine, session_scope
@@ -127,27 +127,34 @@ async def _create_test_database() -> None:
     schema needs both — so they are installed here rather than left to fail
     halfway through a migration.
     """
-    dsn = TEST_DATABASE_URL.replace("+asyncpg", "")
-    split = urlsplit(dsn)
+    split = urlsplit(TEST_DATABASE_URL)
     name = split.path.lstrip("/")
 
-    # CREATE DATABASE cannot run inside the database being created, so this
-    # connects to the always-present `postgres` one to ask.
-    admin = await asyncpg.connect(urlunsplit(split._replace(path="/postgres")))
+    # AUTOCOMMIT because CREATE DATABASE cannot run inside a transaction, and
+    # against `postgres` because it cannot run inside the database being
+    # created either.
+    admin = create_async_engine(
+        urlunsplit(split._replace(path="/postgres")), isolation_level="AUTOCOMMIT"
+    )
     try:
-        if not await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):
-            # The name is derived from configuration, not user input, and is
-            # quoted so an unusual one cannot break the statement.
-            await admin.execute(f'CREATE DATABASE "{name}"')
+        async with admin.connect() as connection:
+            found = await connection.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}
+            )
+            if not found:
+                # The name comes from configuration, not from user input, and
+                # is quoted so an unusual one cannot break the statement.
+                await connection.execute(text(f'CREATE DATABASE "{name}"'))
     finally:
-        await admin.close()
+        await admin.dispose()
 
-    connection = await asyncpg.connect(dsn)
+    engine = create_async_engine(TEST_DATABASE_URL, isolation_level="AUTOCOMMIT")
     try:
-        await connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        await connection.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+        async with engine.connect() as connection:
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
     finally:
-        await connection.close()
+        await engine.dispose()
 
 
 def _migrate_test_database() -> None:
