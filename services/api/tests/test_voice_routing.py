@@ -11,8 +11,11 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
-from tests.conftest import auth_headers, register
+from tests.conftest import DEFAULT_PASSWORD, auth_headers, register
+from toktok.db.models import User
+from toktok.db.session import session_scope
 
 pytestmark = pytest.mark.integration
 
@@ -167,14 +170,37 @@ class TestRefusing:
         )
         assert sent.status_code == 422
 
-    async def test_a_stranger_is_not_a_candidate(self, client: AsyncClient) -> None:
-        """Someone with an account but not in the speaker's contacts must be
-        unreachable, however exactly the name matches."""
+    async def test_a_colleague_is_found_but_not_written_to_unseen(
+        self, client: AsyncClient
+    ) -> None:
+        """This rule changed deliberately, and it is worth saying why.
+
+        It used to read "a stranger is not a candidate": an account that was
+        not in the speaker's contacts had to be unreachable, however exactly
+        the name matched. That was right while Tok-Tok was an address book.
+
+        It stopped being right once Tok-Tok grew a directory — departments,
+        roles, an administrator who adds people to groups. In an
+        organisation everyone registered is a colleague, and refusing to
+        find them meant saying a name reached nobody while that person sat
+        in the admin dashboard.
+
+        What survives is the half that protects anyone: they are *found*,
+        and then shown. A colleague the speaker has never messaged is never
+        written to before a human has looked at it.
+        """
         speaker = await person(client, "Speaker")
         await person(client, "Abhilash")  # registered, deliberately not a contact
 
         routing = await route(client, speaker, "Hello. Send this to Abhilash.")
-        assert routing["targets"][0]["decision"] == "unresolved"
+        assert "Abhilash" in [c["display_name"] for c in routing["targets"][0]["candidates"]]
+        assert routing["requires_confirmation"] is True
+
+        # And the auto-send route refuses it, not just the flag on the response.
+        sent = await client.post(
+            f"/v1/ai/routings/{routing['id']}/send", headers=auth_headers(speaker)
+        )
+        assert sent.status_code == 422
 
 
 class TestConfirming:
@@ -468,3 +494,121 @@ class TestTranscription:
         assert seen["mime_type"] == "audio/webm"
         # A real engine is not a stub, and the interface must not say it is.
         assert response.json()["stub"] is False
+
+
+class TestTheDirectory:
+    """Saying a colleague's name reaches them, even without a contact.
+
+    Voice routing used to consider only the speaker's own address book, so a
+    registered colleague who had never been messaged was unreachable: the
+    resolver reported "closest match scored 0.05" and offered unrelated
+    groups while the person sat in the admin dashboard.
+    """
+
+    async def test_a_colleague_who_is_not_a_contact_is_found(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Dinesh the login logic needs finishing", "language": "en-IN"},
+        )
+        assert routed.status_code == 201, routed.text
+        targets = routed.json()["targets"]
+        assert [t["spoken"] for t in targets] == ["Dinesh"]
+        assert "Dinesh" in [c["display_name"] for c in targets[0]["candidates"]]
+
+    async def test_a_directory_match_is_never_sent_unseen(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Found is the new part. Written to unseen is not.
+
+        The name may match perfectly, but this is somebody the speaker has
+        never messaged, and a wrong guess reaches a real colleague at work
+        before anyone has looked at it.
+        """
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Dinesh the login logic needs finishing", "language": "en-IN"},
+        )
+        assert routed.json()["requires_confirmation"] is True
+
+    async def test_a_directory_match_can_be_confirmed(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The confirmation has to actually work.
+
+        `confirm_targets` re-checks the chosen id against the candidate set.
+        Rebuilt without the spoken names the directory is not consulted, and
+        confirming the chooser's own suggestion would be refused.
+        """
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        dinesh = await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Dinesh the login logic needs finishing", "language": "en-IN"},
+        )
+        routing_id = routed.json()["id"]
+
+        sent = await client.post(
+            f"/v1/ai/routings/{routing_id}/confirm",
+            headers=auth_headers(speaker),
+            json={"target_ids": [dinesh["user"]["id"]]},
+        )
+        assert sent.status_code == 200, sent.text
+        assert len(sent.json()["message_ids"]) == 1
+
+    async def test_a_deactivated_colleague_is_not_offered(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """A switched-off account is not a person you can message."""
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        gone = await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        async with session_scope() as db:
+            user = await db.scalar(select(User).where(User.id == gone["user"]["id"]))
+            assert user is not None
+            user.is_active = False
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Dinesh the login logic needs finishing", "language": "en-IN"},
+        )
+        names = [c["display_name"] for t in routed.json()["targets"] for c in t["candidates"]]
+        assert "Dinesh" not in names
+
+    async def test_two_colleagues_sharing_a_name_are_not_guessed_between(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The brief's rule, applied to the directory rather than contacts."""
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        await register(second_device, email="priya.a@example.com", display_name="Priya Sharma")
+        await second_device.post(
+            "/v1/auth/register",
+            json={
+                "email": "priya.b@example.com",
+                "password": DEFAULT_PASSWORD,
+                "display_name": "Priya Nair",
+                "platform": "web",
+            },
+        )
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Priya the release notes are ready", "language": "en-IN"},
+        )
+        body = routed.json()
+        offered = [c["display_name"] for c in body["targets"][0]["candidates"]]
+        assert "Priya Sharma" in offered and "Priya Nair" in offered
+        assert body["requires_confirmation"] is True

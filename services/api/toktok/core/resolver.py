@@ -231,6 +231,11 @@ class Candidate:
     # caller — the resolver does not know the population it is ranking within.
     prior: float = 0.0
     embedding: tuple[float, ...] | None = None
+    # True when this came from the organisation directory rather than the
+    # speaker's own contacts or groups. It changes nothing about scoring —
+    # a colleague's name matches exactly as well either way — and everything
+    # about whether the result may send without being shown to anyone.
+    from_directory: bool = False
 
     def surfaces(self) -> tuple[str, ...]:
         """Everything worth comparing a spoken name against."""

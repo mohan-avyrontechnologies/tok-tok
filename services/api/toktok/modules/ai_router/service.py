@@ -14,17 +14,27 @@ written down so a misroute can be explained rather than guessed at.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from toktok.config import Settings
 from toktok.core import intent as intent_rules
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
 from toktok.core.resolver import Candidate, Resolution, resolve_all
-from toktok.db.models import AiRouting, AuditLog, Contact, Conversation, ConversationMember, Profile
+from toktok.db.models import (
+    AiRouting,
+    AuditLog,
+    Contact,
+    Conversation,
+    ConversationMember,
+    Profile,
+    User,
+)
 from toktok.logging import get_logger
 from toktok.modules.ai_router.schemas import RoutingCandidateOut, RoutingOut, RoutingTargetOut
 from toktok.modules.conversations.service import ConversationService
@@ -49,6 +59,17 @@ MAX_UTTERANCE_BYTES = 8 * 1024 * 1024
 # for — and get worse at — unbounded hint lists.
 MAX_PHRASE_HINTS = 200
 
+# How many colleagues a single utterance may pull out of the directory.
+# Bounded because a common first name in a large organisation would
+# otherwise hand the resolver hundreds of equally weak matches — and a
+# chooser with two hundred rows in it is not a choice.
+MAX_DIRECTORY_CANDIDATES = 40
+
+# Names to look up per utterance. Anything beyond this is a mis-parse that
+# swallowed the message, and `intent.MAX_RECIPIENTS` already caps the
+# recipients themselves.
+MAX_RECIPIENT_NAMES = 8
+
 
 @dataclass(frozen=True, slots=True)
 class RoutingOutcome:
@@ -65,12 +86,35 @@ class VoiceRoutingService:
         self.conversations = ConversationService(db)
 
     # -- candidates -------------------------------------------------------
-    async def candidates_for(self, user_id: str) -> list[Candidate]:
+    async def candidates_for(
+        self, user_id: str, spoken: Sequence[str] | None = None
+    ) -> list[Candidate]:
         """Everyone and everything this speaker could plausibly mean.
 
-        Contacts, plus the groups they belong to. Deliberately *not* every
-        account on the platform: the resolver must not be able to route a
-        message to a stranger, however well the name matches.
+        Three sources, in descending order of how likely they are to be meant:
+
+        1. **Contacts** — carrying an interaction prior, so the person you
+           message daily outranks a namesake you have never spoken to.
+        2. **Groups** you belong to.
+        3. **The directory** — colleagues who are not in your address book,
+           looked up by the name that was actually said.
+
+        The third used to be excluded, on the reasoning that routing to a
+        stranger was worse than failing. That held while Tok-Tok was an
+        address book. It stopped holding when it grew departments, roles and
+        an administrator: everyone in the directory is a colleague, and
+        refusing to find them meant saying "Dinesh" reached nobody while
+        Dinesh sat in the admin dashboard.
+
+        What has *not* changed is the rule that matters: the directory only
+        widens who can be *found*, never who is written to without asking. A
+        directory match carries no prior, so it never auto-sends on its own
+        — it is offered, and a person confirms.
+
+        ``spoken`` is what the resolver is about to look for. Passing it lets
+        the directory be queried for those names rather than loaded whole,
+        which is the difference between one indexed lookup and dragging the
+        entire organisation into memory on every utterance.
         """
         contact_rows = await self.db.execute(
             select(Contact, Profile)
@@ -114,7 +158,73 @@ class VoiceRoutingService:
             for conversation in group_rows.scalars()
             if conversation.title
         )
+
+        if spoken:
+            candidates.extend(
+                await self._directory_candidates(
+                    user_id, spoken, already={c.target_id for c in candidates}
+                )
+            )
         return candidates
+
+    async def _directory_candidates(
+        self, user_id: str, spoken: Sequence[str], *, already: set[str]
+    ) -> list[Candidate]:
+        """Colleagues matching the names that were said.
+
+        Filtered in the database rather than in Python. Two predicates,
+        because each misses what the other catches:
+
+        - ``ILIKE`` finds a name contained in what was said, which covers
+          "Dinesh" against "Dinesh Kumar".
+        - Trigram similarity finds names the recogniser heard *nearly* right.
+          "Danesh" shares no substring with "Dinesh" but scores well here,
+          and the GIN index on ``display_name`` makes it cheap.
+
+        Only a prefilter: the real scoring — phonetics, transliteration,
+        nicknames — is the resolver's, and it needs plausible rows rather
+        than the right one.
+        """
+        wanted = [name.strip() for name in spoken if name and name.strip()]
+        if not wanted:
+            return []
+
+        clauses: list[ColumnElement[bool]] = []
+        for name in wanted[:MAX_RECIPIENT_NAMES]:
+            clauses.append(Profile.display_name.ilike(f"%{name}%"))
+            # `%` is the pg_trgm similarity operator, and the one that uses
+            # the index. `.bool_op` keeps SQLAlchemy from reading it as
+            # modulo.
+            clauses.append(Profile.display_name.bool_op("%")(name))
+            # Someone may be stored under a spelling they are not called by.
+            clauses.append(Profile.name_variants.contains([name]))
+
+        rows = await self.db.execute(
+            select(Profile)
+            .join(User, User.id == Profile.user_id)
+            .where(
+                User.id != user_id,
+                # A switched-off account is not a person you can message.
+                User.is_active.is_(True),
+                or_(*clauses),
+            )
+            .limit(MAX_DIRECTORY_CANDIDATES)
+        )
+
+        return [
+            Candidate(
+                target_id=profile.user_id,
+                target_type="user",
+                display_name=profile.display_name,
+                name_variants=tuple(v for v in (profile.name_variants or []) if v),
+                # No prior: a colleague you have never messaged should be
+                # findable, not assumed.
+                prior=0.0,
+                from_directory=True,
+            )
+            for profile in rows.scalars()
+            if profile.user_id not in already
+        ]
 
     # -- hearing ----------------------------------------------------------
     async def phrase_hints(self, user_id: str) -> list[str]:
@@ -188,13 +298,22 @@ class VoiceRoutingService:
         """Turn a transcript into a pending routing decision."""
         extracted = await self._extract(transcript, language or self.settings.default_language)
 
-        candidates = await self.candidates_for(user_id)
+        candidates = await self.candidates_for(user_id, extracted.recipients)
         resolutions = tuple(resolve_all(list(extracted.recipients), candidates))
 
         # Confident on every name, and at least one name — otherwise a human
         # decides. Partial certainty is not certainty: sending to the one we
         # recognised and silently dropping the other is its own failure.
         auto_send = bool(resolutions) and all(r.decision == "confident" for r in resolutions)
+
+        # ...and never straight to somebody found in the directory. The name
+        # may have matched perfectly, but this is a colleague the speaker has
+        # never messaged, and a wrong guess reaches a real person at work
+        # before anyone sees it. Being found is the new part; being written
+        # to unseen is not. Once they reply they are a contact, and the next
+        # one sends as usual.
+        if any(r.best and r.best.candidate.from_directory for r in resolutions):
+            auto_send = False
 
         if extracted.intent != "send_message" or not extracted.recipients:
             auto_send = False
@@ -367,7 +486,17 @@ class VoiceRoutingService:
             await self.db.flush()
             raise ValidationError("That message expired. Record it again.")
 
-        allowed = {c.target_id for c in await self.candidates_for(user_id)}
+        # Rebuilt against the same names the routing was resolved from, so a
+        # colleague found in the directory is still allowed when the user
+        # picks them. Without the names the directory is not consulted at
+        # all, and confirming the chooser's own suggestion would be refused.
+        spoken = routing.candidates.get("spoken_names") if routing.candidates else None
+        allowed = {
+            c.target_id
+            for c in await self.candidates_for(
+                user_id, [str(name) for name in spoken] if isinstance(spoken, list) else None
+            )
+        }
         chosen = [tid for tid in dict.fromkeys(target_ids) if tid in allowed]
         if not chosen:
             raise PermissionDeniedError("You cannot send to those recipients.")
