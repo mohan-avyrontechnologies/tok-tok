@@ -6,11 +6,13 @@
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
+    "icon": "./assets/icon.png",
     "android": {
       "package": "com.toktok.app",
-      "edgeToEdgeEnabled": true,
+      "versionCode": 1,
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png",
         "backgroundColor": "#B0570C"
       },
       "permissions": [
@@ -28,6 +30,8 @@
       [
         "expo-splash-screen",
         {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
           "backgroundColor": "#EFF3F3",
           "dark": {
             "backgroundColor": "#0A1416"
@@ -44,10 +48,6 @@
     ],
     "experiments": {
       "typedRoutes": true
-    },
-    "extra": {
-      "apiUrl": "http://10.0.2.2:8000",
-      "wsUrl": "http://10.0.2.2:8000"
     }
   }
 }

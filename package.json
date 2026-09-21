@@ -20,6 +20,7 @@
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "infra:reset": "docker compose -f infra/docker-compose.yml down -v",
     "api:dev": "python -m uv run --project . uvicorn toktok.main:app --app-dir services/api --reload --host 127.0.0.1 --port 8000",
+    "api:lan": "python -m uv run --project . uvicorn toktok.main:app --app-dir services/api --reload --host 0.0.0.0 --port 8000",
     "worker:dev": "python -m uv run --project . arq toktok_worker.main.WorkerSettings",
     "db:migrate": "python -m uv run --project . alembic upgrade head",
     "db:revision": "python -m uv run --project . alembic revision --autogenerate -m",
@@ -34,6 +35,7 @@
     "dev:worker": "python -m uv run --project . arq toktok_worker.main.WorkerSettings",
     "test": "turbo run test",
     "dev:mobile": "npm run start --workspace @toktok/mobile",
+    "mobile:build:apk": "npm run build:apk --workspace @toktok/mobile",
     "admin:grant": "python -m uv run --project . python -m toktok.modules.admin.bootstrap",
     "admin:list": "python -m uv run --project . python -m toktok.modules.admin.bootstrap"
   },

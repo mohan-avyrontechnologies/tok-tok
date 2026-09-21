@@ -109,6 +109,82 @@ allowlist, where the origin genuinely is a security boundary.
 | `npm run generate:check` | fail if the committed client is stale (CI runs this) |
 | `npm run db:revision -- "message"` | autogenerate a migration |
 | `npm run infra:reset` | tear down infra **and delete its volumes** |
+| `npm run api:lan` | the API on `0.0.0.0`, so a phone on the same Wi-Fi can reach it |
+| `npm run mobile:build:apk` | EAS release APK for Android (see below) |
+
+## Building an installable Android APK
+
+`apps/mobile` runs in Expo Go for day-to-day work. To put Tok-Tok on a phone
+that has no development server attached, EAS builds a release APK:
+
+```
+cd apps/mobile
+npx eas-cli login          # once
+npx eas-cli init           # once, writes the project id into app.json
+npm run build:apk          # or: npx eas-cli build --platform android --profile preview
+```
+
+EAS builds in the cloud and hands back a download link and a QR code. Install
+the `.apk` directly — nothing goes near the Play Store.
+
+Two profiles, both producing APKs rather than the AAB the Play Store would
+want:
+
+| Profile | Backend |
+| --- | --- |
+| `preview` | `EXPO_PUBLIC_API_URL` pinned in `eas.json` — a laptop on the LAN |
+| `production` | `EXPO_PUBLIC_API_URL` you supply — a deployed, ideally HTTPS, URL |
+
+Neither sets a release `channel`, because `expo-updates` is not installed and
+a channel without it configures nothing. Bump `android.versionCode` in
+`app.json` by hand when you want an upgrade rather than a reinstall; the same
+code reinstalls fine over itself.
+
+### The backend address is the whole problem
+
+A development build defaults to `10.0.2.2:8000`, the Android emulator's alias
+for the host's loopback. An installed APK on a real phone resolves that to
+nothing, and the failure looks like a spinner and a network error rather than
+a misconfiguration.
+
+So `app.config.ts` refuses to build one. Any EAS build outside the
+`development` profile must set `EXPO_PUBLIC_API_URL`, and the value may not
+be a loopback address:
+
+```
+Tok-Tok: EXPO_PUBLIC_API_URL is http://localhost:8000, which is an address
+that only means "this same device". Installed on a phone it reaches nothing.
+```
+
+That is a build-time failure with a sentence attached, which is cheaper than
+the same discovery made on a phone twenty minutes later.
+
+Pointing the APK at a laptop on the same Wi-Fi takes two things: the LAN
+address in `eas.json`, and a backend actually listening on it —
+`npm run api:lan` binds `0.0.0.0`, where the default `npm run api:dev` binds
+`127.0.0.1` and is unreachable from anywhere else. A DHCP lease moves, so
+check the address still matches before blaming the app.
+
+Android has blocked plain HTTP since API 28. When the configured URL is
+`http://`, the build grants the cleartext permission; point it at `https://`
+and the APK carries no such permission at all.
+
+### What is in the APK
+
+Only two values are baked in — the API and websocket URLs, both `EXPO_PUBLIC_`
+and both public by nature. Every vendor key stays on the server, which is
+where the ASR, LLM and translation adapters live. An `EXPO_PUBLIC_` variable
+is inlined into the JavaScript bundle in readable form, so nothing secret may
+ever use that prefix.
+
+### Icons
+
+There were no raster assets; the mark existed only as inline SVG on the web
+and as `View` bars in `components/brand.tsx`. `npm run icons --workspace
+@toktok/mobile` redraws the launcher icon, adaptive foreground, Android 13
+monochrome layer and splash mark from the same geometry. The output is
+committed, because an icon that only appears after someone remembers to run a
+script is an icon that goes missing from a clean clone.
 
 ## How the two languages stay in sync
 
