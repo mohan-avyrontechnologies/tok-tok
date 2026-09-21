@@ -686,6 +686,25 @@ _REMIND_LEAD = re.compile(
 )
 _TRAILING_FILLER = re.compile(r"\b(?:please|thanks|thank\s+you|ok|okay)\b\s*$", _FLAGS)
 
+# The other way round: the thing to be reminded about is said first, and the
+# request comes last — "I have a client meeting at 11:15. Will you remind me
+# tomorrow?". ``core.intent`` carries the same two shapes for routing, because
+# people put the instruction wherever it falls out of the sentence.
+#
+# Only consulted when the instruction-first form did not match, so "remind me
+# to X" is never read this way.
+_REMIND_TRAILING = re.compile(
+    # A clause boundary, so the verb is a request and not a word inside the
+    # content being described.
+    r"(?:^|[.!?;,]\s*|\s+)"
+    r"(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?"
+    # "reminder" cannot match the bare `remind` branch: \b fails against the
+    # following "e", which is why the longer form is spelled out first.
+    r"(?:remind\s+me|set\s+(?:up\s+)?(?:a|an|the)?\s*reminder|remind)\b"
+    r"(?P<tail>.*)$",
+    _FLAGS,
+)
+
 
 def clean_title(raw: str) -> str:
     """Tidy the leftover text into something that reads well on a card.
@@ -906,14 +925,23 @@ def _parse_management(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> Reminder
 def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequest:
     """ "Remind me tomorrow at 10 AM to call Abhilash"."""
     lead = _REMIND_LEAD.search(raw)
-    if lead is None:
-        return ReminderRequest(
-            action="unknown",
-            title=clean_title(raw),
-            reason="no reminder instruction found",
-        )
+    # Whatever was said *before* the request. Empty for the instruction-first
+    # shape, which carries its subject after the verb instead.
+    said_first = ""
 
-    remainder = raw[lead.end() :].strip(_EDGE)
+    if lead is not None:
+        remainder = raw[lead.end() :].strip(_EDGE)
+    else:
+        # "I have a client meeting at 11:15. Will you remind me tomorrow?"
+        trailing = _REMIND_TRAILING.search(raw)
+        if trailing is None:
+            return ReminderRequest(
+                action="unknown",
+                title=clean_title(raw),
+                reason="no reminder instruction found",
+            )
+        remainder = (trailing.group("tail") or "").strip(_EDGE)
+        said_first = raw[: trailing.start()].strip(_EDGE)
 
     # Recurrence first: "every Monday at 9 AM" contains "Monday at 9 AM", and
     # reading the one-off inside it would produce a single reminder next
@@ -938,7 +966,17 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
             due_at, span, label = found_time.due_at, found_time.span, found_time.label
             partial_date = found_time.due_at is None
 
-    title_source = remainder if span is None else remainder[: span[0]] + " " + remainder[span[1] :]
+    if said_first:
+        # The subject was stated before the request, so that is the title.
+        # What trails the verb is scheduling and scaffolding ("tomorrow",
+        # "about this"), not subject matter — and any clock inside the
+        # subject belongs to it: "a meeting at 11:15" is when the meeting
+        # is, not when to be reminded.
+        title_source = said_first
+    else:
+        title_source = (
+            remainder if span is None else remainder[: span[0]] + " " + remainder[span[1] :]
+        )
     title = clean_title(title_source)
 
     if due_at is None:
@@ -947,9 +985,9 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
             # question that reads as understanding and one that reads as
             # failure.
             question = (
-                f'What time should I remind you to "{title}"?'
+                f'What time should I remind you about "{title}"?'
                 if partial_date
-                else f'When should I remind you to "{title}"?'
+                else f'When should I remind you about "{title}"?'
             )
         elif partial_date:
             question = "What should I remind you about, and at what time?"

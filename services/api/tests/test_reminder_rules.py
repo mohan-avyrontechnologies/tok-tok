@@ -309,6 +309,68 @@ class TestOpeningFiller:
         assert parse("Mark my project reminder as done").action == "complete"
 
 
+class TestTheRequestComingLast:
+    """The subject first, the request after it.
+
+    "I have a client meeting tomorrow at 11:15 AM. Will you remind me
+    tomorrow?" is an ordinary way to ask, and an earlier version only knew
+    the instruction-first form, so the whole sentence came back as `unknown`.
+    ``core.intent`` carries both shapes for routing for the same reason.
+    """
+
+    def test_the_subject_said_first_becomes_the_title(self) -> None:
+        result = parse("Buy milk. Remind me at 9 AM.")
+        assert result.action == "create"
+        assert result.title == "Buy milk"
+        assert local(result.due_at).strftime("%H:%M") == "09:00"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Buy milk. Remind me at 9 AM.",
+            "Buy milk. Please remind me at 9 AM.",
+            "Buy milk. Can you remind me at 9 AM?",
+            "Buy milk. Will you remind me at 9 AM?",
+            "Buy milk. Set a reminder for 9 AM.",
+        ],
+    )
+    def test_each_way_of_asking(self, text: str) -> None:
+        result = parse(text)
+        assert result.title == "Buy milk", result.reason
+        assert local(result.due_at).strftime("%H:%M") == "09:00"
+
+    def test_a_clock_inside_the_subject_is_not_the_reminder_time(self) -> None:
+        """The load-bearing distinction in this shape.
+
+        "a client meeting tomorrow at 11:15 AM" says when the *meeting* is.
+        The request — "remind me tomorrow" — carries a day and no hour, so
+        the honest answer is to ask, not to assume the meeting's time is the
+        one wanted. The 11:15 must survive into the title either way.
+        """
+        result = parse("I have a client meeting tomorrow at 11:15 AM. Will you remind me tomorrow?")
+        assert result.action == "create"
+        assert result.title == "I have a client meeting tomorrow at 11:15 AM"
+        assert result.due_at is None
+        assert result.needs_clarification
+        assert "time" in result.question.lower()
+
+    def test_a_repeat_asked_for_at_the_end(self) -> None:
+        result = parse("Call mom. Can you remind me every Sunday at 7 PM?")
+        assert result.title == "Call mom"
+        assert result.recurrence is not None
+        assert result.recurrence.describe() == "Every Sunday at 7:00 PM"
+
+    def test_it_does_not_hijack_the_instruction_first_form(self) -> None:
+        """Only consulted when the leading form found nothing, so a subject
+        that trails the verb is still read as the subject."""
+        result = parse("Remind me at 9 AM to call the bank")
+        assert result.title == "Call the bank"
+
+    def test_it_does_not_hijack_management(self) -> None:
+        assert parse("Cancel my electricity bill reminder").action == "cancel"
+        assert parse("Snooze for 30 minutes").action == "snooze"
+
+
 class TestTimezones:
     def test_the_same_sentence_means_different_instants_in_different_zones(self) -> None:
         """The whole reason the zone travels with the request."""
