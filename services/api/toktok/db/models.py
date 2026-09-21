@@ -63,7 +63,13 @@ class User(Base, TimestampMixin):
     timezone: Mapped[str] = mapped_column(
         String(64), default="Asia/Kolkata", server_default="Asia/Kolkata", nullable=False
     )
+    # One axis for job title and privilege alike — see core.permissions for
+    # why. Indexed because the admin dashboard filters on it.
     platform_role: Mapped[str] = mapped_column(String(16), default="user", index=True)
+    # Free text rather than a table of departments: an organisation renames
+    # and reshapes these constantly, and a foreign key would turn "we are
+    # calling it Platform now" into a migration. Indexed for the filter.
+    department: Mapped[str | None] = mapped_column(String(64), index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -164,6 +170,9 @@ class Conversation(Base, TimestampMixin):
     # two conversations that then diverge. NULL for groups.
     direct_key: Mapped[str | None] = mapped_column(String(56), unique=True)
     title: Mapped[str | None] = mapped_column(String(160))
+    # What the group is for. Shown in the admin dashboard and the group panel;
+    # NULL for directs, which have no name either.
+    description: Mapped[str | None] = mapped_column(Text)
     avatar_url: Mapped[str | None] = mapped_column(String(1024))
     created_by_id: Mapped[str | None] = mapped_column(
         String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")

@@ -79,6 +79,9 @@ async def register(
         password=body.password,
         display_name=body.display_name,
         preferred_language=body.preferred_language,
+        phone=body.phone,
+        role=body.role.value if body.role else None,
+        department=body.department,
         user_agent=request.headers.get("user-agent"),
         ip_address=request.client.host if request.client else None,
     )

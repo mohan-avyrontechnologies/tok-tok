@@ -13,11 +13,14 @@ import socketio
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.config import Settings, get_settings
-from toktok.core.errors import AuthenticationError
+from toktok.core.errors import AuthenticationError, NotFoundError
+from toktok.core.permissions import is_platform_admin
 from toktok.core.security import TokenClaims, decode_token
+from toktok.db.models import User
 from toktok.db.session import get_session_factory
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -86,3 +89,42 @@ async def get_current_user_id(claims: CurrentClaims) -> str:
 
 
 CurrentUserId = Annotated[str, Depends(get_current_user_id)]
+
+
+async def get_current_user(db: DbSession, user_id: CurrentUserId) -> User:
+    """The signed-in account itself, not just its id.
+
+    Loaded from the database on every request rather than read off the access
+    token. A role carried in the token would go stale the moment an admin
+    changed it — someone demoted at 10:00 would keep administering until
+    their token expired, and someone deactivated would keep working. The cost
+    is one indexed primary-key lookup; the alternative is a revocation that
+    does not revoke.
+    """
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if user is None or not user.is_active:
+        raise AuthenticationError("Sign in to continue.")
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def get_current_admin(user: CurrentUser) -> User:
+    """Refuse anyone who is not an administrator.
+
+    This is where admin authority is decided — a dependency on the route, not
+    a check inside a handler that a later endpoint can forget to copy, and
+    certainly not a hidden button in the web app. Every `/v1/admin` route
+    depends on this, so an endpoint added without it does not silently become
+    public: it has no access to the actor at all.
+
+    "Not found" rather than "forbidden" is deliberate. A normal user probing
+    the admin surface learns nothing about whether it exists.
+    """
+    if not is_platform_admin(user.platform_role):
+        raise NotFoundError("No such endpoint.")
+    return user
+
+
+CurrentAdmin = Annotated[User, Depends(get_current_admin)]

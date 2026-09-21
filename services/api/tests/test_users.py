@@ -19,7 +19,11 @@ class TestOwnProfile:
         assert response.status_code == 200
         assert body["display_name"] == "Abhilash"
         assert body["email"] == "abhilash@example.com"
-        assert body["platform_role"] == "user"
+        # A registration that names no role now lands on `employee` rather
+        # than the pre-roles `user` default: every new account should have a
+        # real place in the organisation, and `user` survives only as the
+        # reading for rows that predate roles entirely.
+        assert body["platform_role"] == "employee"
 
     async def test_requires_authentication(self, client: AsyncClient) -> None:
         assert (await client.get("/v1/users/me")).status_code == 401

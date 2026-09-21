@@ -11,6 +11,22 @@ import { useAuth } from '@/lib/auth';
 
 const MIN_PASSWORD_LENGTH = 10;
 
+/**
+ * What someone may choose for themselves when signing up.
+ *
+ * Admin is absent — deliberately, and not only from this list. The server
+ * rejects a privileged role on /v1/auth/register whatever the form sends, so
+ * removing it here is the courtesy and the schema is the control. The first
+ * administrator is made by `npm run admin:grant`; every one after that by an
+ * existing admin.
+ */
+const EMPLOYEE_ROLES = [
+  { value: 'employee', label: 'Employee' },
+  { value: 'developer', label: 'Developer' },
+  { value: 'hr', label: 'HR' },
+  { value: 'manager', label: 'Manager' },
+] as const;
+
 export default function SignUpPage() {
   const { signUp, status } = useAuth();
   const router = useRouter();
@@ -18,6 +34,9 @@ export default function SignUpPage() {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
+  const [role, setRole] = useState<string>('employee');
+  const [department, setDepartment] = useState('');
   const [language, setLanguage] = useState('en-IN');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -36,7 +55,15 @@ export default function SignUpPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await signUp({ email, password, displayName, preferredLanguage: language });
+      await signUp({
+        email,
+        password,
+        displayName,
+        preferredLanguage: language,
+        phone: phone.trim() || null,
+        role,
+        department: department.trim() || null,
+      });
       router.replace('/chat');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not create the account.');
@@ -84,6 +111,46 @@ export default function SignUpPage() {
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
+        <Field
+          label="Mobile number"
+          type="tel"
+          name="phone"
+          autoComplete="tel"
+          placeholder="+91 98765 43210"
+          hint="Optional. Helps colleagues find you, and helps voice routing reach the right person."
+          value={phone}
+          onChange={(event) => setPhone(event.target.value)}
+        />
+
+        <label className="mb-3 flex flex-col gap-1.5 text-[13px] font-medium text-ink">
+          Role
+          <select
+            name="role"
+            value={role}
+            onChange={(event) => setRole(event.target.value)}
+            className="rounded-lg border border-rule bg-ground px-3 py-2 text-[14px] font-normal text-ink transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+          >
+            {EMPLOYEE_ROLES.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-[12.5px] font-normal text-ink-soft">
+            An administrator can change this later.
+          </span>
+        </label>
+
+        <Field
+          label="Department or team"
+          name="department"
+          autoComplete="organization-title"
+          placeholder="Engineering"
+          hint="Optional. Used for search and for the groups you are added to."
+          value={department}
+          onChange={(event) => setDepartment(event.target.value)}
+        />
+
         <LanguageSelect
           label="Language"
           hint="Used for voice messages and for reading documents back to you."

@@ -33,7 +33,9 @@
     "dev:api": "python -m uv run --project . uvicorn toktok.main:app --app-dir services/api --reload --host 127.0.0.1 --port 8000",
     "dev:worker": "python -m uv run --project . arq toktok_worker.main.WorkerSettings",
     "test": "turbo run test",
-    "dev:mobile": "npm run start --workspace @toktok/mobile"
+    "dev:mobile": "npm run start --workspace @toktok/mobile",
+    "admin:grant": "python -m uv run --project . python -m toktok.modules.admin.bootstrap",
+    "admin:list": "python -m uv run --project . python -m toktok.modules.admin.bootstrap"
   },
   "devDependencies": {
     "openapi-typescript": "^7.9.1",

@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 from toktok.config import Settings
 from toktok.core.errors import AuthenticationError, ConflictError, NotFoundError
 from toktok.core.ids import new_id
+from toktok.core.permissions import PlatformRole
 from toktok.core.security import (
     create_token,
     hash_password,
@@ -67,6 +68,9 @@ class AuthService:
         preferred_language: str,
         user_agent: str | None,
         ip_address: str | None,
+        phone: str | None = None,
+        role: str | None = None,
+        department: str | None = None,
     ) -> IssuedSession:
         existing = await self.db.scalar(select(User.id).where(User.email == email))
         if existing is not None:
@@ -74,11 +78,23 @@ class AuthService:
             # to be told. Login and password reset stay non-enumerable.
             raise ConflictError("An account already exists for that email.")
 
+        if phone is not None:
+            taken = await self.db.scalar(select(User.id).where(User.phone == phone))
+            if taken is not None:
+                raise ConflictError("An account already uses that phone number.")
+
         user = User(
             id=new_id(),
             email=email,
+            phone=phone,
             password_hash=hash_password(password),
             preferred_language=preferred_language,
+            # Validated at the edge: the schema refuses any privileged role, so
+            # whatever arrives here is an employee role or nothing. Falling back
+            # to EMPLOYEE rather than USER gives new accounts a meaningful place
+            # in the organisation instead of the pre-roles default.
+            platform_role=role or PlatformRole.EMPLOYEE.value,
+            department=department,
         )
         user.profile = Profile(
             user_id=user.id,
@@ -294,4 +310,11 @@ def to_summary(user: User) -> UserSummary:
         avatar_url=profile.avatar_url if profile else None,
         preferred_language=user.preferred_language,
         platform_role=user.platform_role,
+        # Carried on the session so a client knows who it is looking at
+        # without a second call — the web app decides whether to show the
+        # admin link from this, and the phone shows the department on a
+        # profile. Neither is an authorisation decision: the backend checks
+        # the role again on every admin request.
+        department=user.department,
+        phone=user.phone,
     )

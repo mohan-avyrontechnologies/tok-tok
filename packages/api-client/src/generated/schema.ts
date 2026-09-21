@@ -39,6 +39,174 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All groups */
+        get: operations["list_groups_v1_admin_groups_get"];
+        put?: never;
+        /**
+         * Create a group
+         * @description Create an ordinary Tok-Tok group.
+         *
+         *     Same table and same service normal users use, so it is a real group the
+         *     moment it exists. The members' clients are told through the usual
+         *     ``conversation:created`` event — without that they would not join the
+         *     room and the first message would not arrive until a reload.
+         */
+        post: operations["create_group_v1_admin_groups_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/groups/{conversation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One group */
+        get: operations["get_group_v1_admin_groups__conversation_id__get"];
+        put?: never;
+        post?: never;
+        /** Archive a group */
+        delete: operations["archive_group_v1_admin_groups__conversation_id__delete"];
+        options?: never;
+        head?: never;
+        /** Edit a group */
+        patch: operations["update_group_v1_admin_groups__conversation_id__patch"];
+        trace?: never;
+    };
+    "/v1/admin/groups/{conversation_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add people to a group */
+        post: operations["add_members_v1_admin_groups__conversation_id__members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/groups/{conversation_id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove somebody from a group */
+        delete: operations["remove_member_v1_admin_groups__conversation_id__members__user_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Roles this deployment knows about
+         * @description What the role dropdown should offer.
+         *
+         *     Served rather than hardcoded in the client so adding a role is a backend
+         *     change alone — the dashboard picks it up without being redeployed, and
+         *     the two can never disagree about what is assignable.
+         */
+        get: operations["list_roles_v1_admin_roles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Application statistics */
+        get: operations["stats_v1_admin_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search and filter accounts
+         * @description One search box over name, email, phone and department.
+         *
+         *     Four fields rather than name alone, because an administrator looking for
+         *     somebody has whichever handle they happen to have.
+         */
+        get: operations["list_users_v1_admin_users_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One account */
+        get: operations["get_user_v1_admin_users__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit an account
+         * @description Change details, role, department, or whether the account works.
+         *
+         *     The actor is passed through rather than just their id, because the rules
+         *     that matter are about *them*: nobody edits their own role or switches off
+         *     their own account, and nobody grants a role above their own.
+         */
+        patch: operations["update_user_v1_admin_users__user_id__patch"];
+        trace?: never;
+    };
     "/v1/ai/route": {
         parameters: {
             query?: never;
@@ -867,6 +1035,151 @@ export interface components {
             /** Member Ids */
             member_ids: string[];
         };
+        /**
+         * AdminGroup
+         * @description A group, as the dashboard lists it.
+         *
+         *     ``member_count`` and the member list are here; message contents are not.
+         *     An admin manages who is in a room without being handed what was said in
+         *     it.
+         */
+        AdminGroup: {
+            /** Avatar Url */
+            avatar_url: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By Id */
+            created_by_id: string | null;
+            /** Description */
+            description: string | null;
+            /** Id */
+            id: string;
+            /** Last Message At */
+            last_message_at: string | null;
+            /** Member Count */
+            member_count: number;
+            /**
+             * Members
+             * @default []
+             */
+            members: components["schemas"]["AdminGroupMember"][];
+            /** Title */
+            title: string;
+        };
+        /** AdminGroupMember */
+        AdminGroupMember: {
+            /** Avatar Url */
+            avatar_url: string | null;
+            /** Department */
+            department: string | null;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "member";
+            /** User Id */
+            user_id: string;
+        };
+        /** AdminGroupPage */
+        AdminGroupPage: {
+            /** Groups */
+            groups: components["schemas"]["AdminGroup"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+        };
+        /**
+         * AdminStats
+         * @description The numbers the dashboard opens with.
+         */
+        AdminStats: {
+            /** Active Users */
+            active_users: number;
+            /** Admins */
+            admins: number;
+            /** By Department */
+            by_department: {
+                [key: string]: number;
+            };
+            /** By Role */
+            by_role: {
+                [key: string]: number;
+            };
+            /** Inactive Users */
+            inactive_users: number;
+            /** Recently Seen */
+            recently_seen: number;
+            /** Total Conversations */
+            total_conversations: number;
+            /** Total Groups */
+            total_groups: number;
+            /** Total Users */
+            total_users: number;
+        };
+        /**
+         * AdminUser
+         * @description One account, as the dashboard lists it.
+         */
+        AdminUser: {
+            /** Avatar Url */
+            avatar_url: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Department */
+            department: string | null;
+            /** Display Name */
+            display_name: string;
+            /** Email */
+            email: string | null;
+            /**
+             * Group Count
+             * @default 0
+             */
+            group_count: number;
+            /** Id */
+            id: string;
+            /** Is Active */
+            is_active: boolean;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Phone */
+            phone: string | null;
+            /** Preferred Language */
+            preferred_language: string;
+            /** Role */
+            role: string;
+            /** Timezone */
+            timezone: string;
+        };
+        /**
+         * AdminUserPage
+         * @description A page of accounts.
+         *
+         *     Paged rather than returned whole: an organisation is not a screenful, and
+         *     an endpoint that returns every user is one that gets slower every time
+         *     somebody joins.
+         */
+        AdminUserPage: {
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+            /** Users */
+            users: components["schemas"]["AdminUser"][];
+        };
         /** ArchiveRequest */
         ArchiveRequest: {
             /** Archived */
@@ -1050,13 +1363,6 @@ export interface components {
             /** Unread Count */
             unread_count: number;
         };
-        /** CreateGroupRequest */
-        CreateGroupRequest: {
-            /** Member Ids */
-            member_ids?: string[];
-            /** Title */
-            title: string;
-        };
         /** CreateInviteRequest */
         CreateInviteRequest: {
             /**
@@ -1108,6 +1414,11 @@ export interface components {
         EditMessageRequest: {
             /** Body */
             body: string;
+        };
+        /** GroupMembersRequest */
+        GroupMembersRequest: {
+            /** User Ids */
+            user_ids: string[];
         };
         /** HealthResponse */
         HealthResponse: {
@@ -1326,6 +1637,22 @@ export interface components {
             timezone?: string | null;
         };
         /**
+         * PlatformRole
+         * @description What someone is in the organisation, and what that lets them do.
+         *
+         *     One axis, not two. The job roles and the privileged ones share a column
+         *     because the admin edits a single "Role" control, and because a second
+         *     field would mean two places to look when answering "may this person do
+         *     that" — which is how a check gets missed.
+         *
+         *     Everything below ``ADMIN`` ranks equal: a manager has no more platform
+         *     privilege than a developer. The hierarchy here is about *administering
+         *     Tok-Tok*, not about seniority at work, and conflating the two would
+         *     quietly hand the org chart the keys to the admin dashboard.
+         * @enum {string}
+         */
+        PlatformRole: "user" | "developer" | "employee" | "hr" | "manager" | "admin" | "super_admin";
+        /**
          * PublicProfile
          * @description What any signed-in user may see about another.
          *
@@ -1426,6 +1753,8 @@ export interface components {
         };
         /** RegisterRequest */
         RegisterRequest: {
+            /** Department */
+            department?: string | null;
             /** Display Name */
             display_name: string;
             /**
@@ -1435,6 +1764,8 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+            /** Phone */
+            phone?: string | null;
             /**
              * Platform
              * @default web
@@ -1446,6 +1777,7 @@ export interface components {
              * @default en-IN
              */
             preferred_language: string;
+            role?: components["schemas"]["PlatformRole"] | null;
         };
         /** ReminderListResponse */
         ReminderListResponse: {
@@ -1689,6 +2021,27 @@ export interface components {
             /** Url */
             url: string | null;
         };
+        /** CreateGroupRequest */
+        toktok__modules__admin__schemas__CreateGroupRequest: {
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Member Ids
+             * @default []
+             */
+            member_ids: string[];
+            /** Title */
+            title: string;
+        };
+        /** CreateGroupRequest */
+        toktok__modules__conversations__group_router__CreateGroupRequest: {
+            /** Member Ids */
+            member_ids?: string[];
+            /** Title */
+            title: string;
+        };
         /**
          * TranscriptOut
          * @description What was said, in English.
@@ -1741,6 +2094,15 @@ export interface components {
             /** Target Language */
             target_language?: string | null;
         };
+        /** UpdateGroupRequest */
+        UpdateGroupRequest: {
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Title */
+            title?: string | null;
+        };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
             /** Display Name */
@@ -1771,6 +2133,23 @@ export interface components {
             timezone?: string | null;
             /** Title */
             title?: string | null;
+        };
+        /**
+         * UpdateUserRequest
+         * @description Every field optional: editing a department must not blank a phone.
+         */
+        UpdateUserRequest: {
+            /** Department */
+            department?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Email */
+            email?: string | null;
+            /** Is Active */
+            is_active?: boolean | null;
+            /** Phone */
+            phone?: string | null;
+            role?: components["schemas"]["PlatformRole"] | null;
         };
         /**
          * UploadTicket
@@ -1804,12 +2183,16 @@ export interface components {
         UserSummary: {
             /** Avatar Url */
             avatar_url: string | null;
+            /** Department */
+            department?: string | null;
             /** Display Name */
             display_name: string;
             /** Email */
             email: string | null;
             /** Id */
             id: string;
+            /** Phone */
+            phone?: string | null;
             /** Platform Role */
             platform_role: string;
             /** Preferred Language */
@@ -1891,6 +2274,378 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+        };
+    };
+    list_groups_v1_admin_groups_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGroupPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_group_v1_admin_groups_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["toktok__modules__admin__schemas__CreateGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGroup"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_group_v1_admin_groups__conversation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGroup"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_group_v1_admin_groups__conversation_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_group_v1_admin_groups__conversation_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGroup"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_members_v1_admin_groups__conversation_id__members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupMembersRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGroup"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_member_v1_admin_groups__conversation_id__members__user_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminGroup"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_roles_v1_admin_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string[];
+                    };
+                };
+            };
+        };
+    };
+    stats_v1_admin_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStats"];
+                };
+            };
+        };
+    };
+    list_users_v1_admin_users_get: {
+        parameters: {
+            query?: {
+                department?: string | null;
+                is_active?: boolean | null;
+                limit?: number;
+                offset?: number;
+                role?: string | null;
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_user_v1_admin_users__user_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUser"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_user_v1_admin_users__user_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUser"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2521,7 +3276,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateGroupRequest"];
+                "application/json": components["schemas"]["toktok__modules__conversations__group_router__CreateGroupRequest"];
             };
         };
         responses: {

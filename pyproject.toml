@@ -55,6 +55,9 @@ ignore = [
 # T201: the accuracy report prints its figure on purpose — that number is
 # the deliverable, not a stray debug statement.
 "**/tests/**" = ["S101", "T201"]
+# T201: the admin bootstrap is a command-line tool. Its output *is* its
+# interface — there is no caller to return a value to.
+"**/modules/admin/bootstrap.py" = ["T201"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["toktok", "toktok_worker"]

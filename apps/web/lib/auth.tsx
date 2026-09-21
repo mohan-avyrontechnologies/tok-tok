@@ -21,7 +21,22 @@ export interface CurrentUser {
   display_name: string;
   avatar_url: string | null;
   preferred_language: string;
+  /**
+   * What this person is in the organisation, and whether they administer it.
+   * One axis — see core/permissions.py for why.
+   *
+   * Used here only to decide whether to *show* the admin link. It is never
+   * what grants access: every admin request is checked again on the server,
+   * so editing this in devtools reveals a link that leads to 404s.
+   */
   platform_role: string;
+  department: string | null;
+  phone: string | null;
+}
+
+/** True when the admin entry point should be offered. Not an authorisation. */
+export function isAdmin(user: CurrentUser | null): boolean {
+  return user?.platform_role === 'admin' || user?.platform_role === 'super_admin';
 }
 
 type Status = 'loading' | 'authenticated' | 'anonymous';
@@ -35,6 +50,9 @@ interface AuthContextValue {
     password: string;
     displayName: string;
     preferredLanguage: string;
+    phone?: string | null;
+    role?: string | null;
+    department?: string | null;
   }) => Promise<void>;
   signOut: () => Promise<void>;
   updateUser: (patch: Partial<CurrentUser>) => void;
@@ -146,13 +164,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signUp = useCallback<AuthContextValue['signUp']>(
-    async ({ email, password, displayName, preferredLanguage }) => {
+    async ({ email, password, displayName, preferredLanguage, phone, role, department }) => {
       const result = await api
         .POST('/v1/auth/register', {
           body: {
             email,
             password,
             display_name: displayName,
+            phone: phone || null,
+            // Employee roles only. The server refuses a privileged one
+            // whatever this sends, which is what actually protects it.
+            role: (role as never) || null,
+            department: department || null,
             preferred_language: preferredLanguage,
             platform: 'web',
           },

@@ -6,11 +6,17 @@ constraint the web and native clients get for free.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from toktok.core.permissions import PlatformRole, can_register_as
+
 ClientPlatform = Literal["web", "android", "ios"]
+
+Phone = Annotated[str, Field(min_length=6, max_length=32)]
+Department = Annotated[str, Field(max_length=64)]
 
 # Length over composition rules: a 12-character passphrase beats an
 # 8-character one with a symbol bolted on, and composition rules mostly
@@ -25,8 +31,51 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: Password
     display_name: DisplayName
+    # Optional because an account is reachable by email alone, and because
+    # every existing row predates this field. Where it is given it becomes a
+    # search key for the admin dashboard and for voice recipient resolution.
+    phone: Phone | None = None
+    # Public registration offers employee roles only. `admin` is rejected
+    # below rather than merely absent from the dropdown, because the dropdown
+    # is not what stops a crafted request.
+    role: PlatformRole | None = None
+    department: Department | None = None
     preferred_language: str = "en-IN"
     platform: ClientPlatform = "web"
+
+    @field_validator("role")
+    @classmethod
+    def refuse_privileged_roles(cls, value: PlatformRole | None) -> PlatformRole | None:
+        """The rule that makes the admin surface hard to reach.
+
+        Anyone can POST to /v1/auth/register with any body they like, so the
+        check lives here and not in the web form. The first admin comes from
+        the bootstrap command; every one after that from an existing admin.
+        """
+        if value is not None and not can_register_as(value):
+            raise ValueError("That role cannot be chosen when signing up.")
+        return value
+
+    @field_validator("phone")
+    @classmethod
+    def normalise_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        # Spaces, dashes and brackets are how people type a number, not part
+        # of it. Stored bare so two spellings of one number collide on the
+        # unique index instead of becoming two accounts.
+        cleaned = re.sub(r"[\s()\-.]", "", value.strip())
+        if not cleaned:
+            return None
+        if not re.fullmatch(r"\+?\d{6,20}", cleaned):
+            raise ValueError("That does not look like a phone number.")
+        return cleaned
+
+    @field_validator("department")
+    @classmethod
+    def strip_department(cls, value: str | None) -> str | None:
+        cleaned = (value or "").strip()
+        return cleaned or None
 
     @field_validator("email")
     @classmethod
@@ -80,6 +129,8 @@ class UserSummary(BaseModel):
     avatar_url: str | None
     preferred_language: str
     platform_role: str
+    department: str | None = None
+    phone: str | None = None
 
 
 class AuthSession(BaseModel):

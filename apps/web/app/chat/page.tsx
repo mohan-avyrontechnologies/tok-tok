@@ -11,7 +11,7 @@ import { ReminderBanner } from '@/components/reminders/reminder-banner';
 import { ReminderPanel } from '@/components/reminders/reminder-panel';
 import { Thread } from '@/components/chat/thread';
 import { api } from '@/lib/api';
-import { useAuth, useRequireAuth } from '@/lib/auth';
+import { isAdmin, useAuth, useRequireAuth } from '@/lib/auth';
 import type { ConversationSummary } from '@/lib/chat';
 import { useT } from '@/lib/i18n';
 import { useSocket, useSocketEvent } from '@/lib/socket';
@@ -179,6 +179,14 @@ export default function ChatPage() {
         <span className="truncate text-[13px] text-ink-soft">
           {t('chat.signedInAs', { name: user?.display_name ?? '' })}
         </span>
+        {isAdmin(user) && (
+          <Link
+            href="/admin"
+            className="text-[13px] font-medium text-accent-ink underline-offset-4 hover:underline"
+          >
+            Admin
+          </Link>
+        )}
         <Link
           href="/profile"
           className="text-[13px] font-medium text-accent-ink underline-offset-4 hover:underline"
