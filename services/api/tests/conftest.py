@@ -23,9 +23,14 @@ os.environ["TOKTOK_LLM_DRIVER"] = "stub"
 os.environ["TOKTOK_TTS_DRIVER"] = "stub"
 os.environ["TOKTOK_TRANSLATION_DRIVER"] = "stub"
 
-from collections.abc import AsyncIterator, Iterator
-from typing import Any
 
+import asyncio
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+import asyncpg
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
@@ -36,6 +41,45 @@ from toktok.config import Settings, get_settings
 from toktok.db.session import init_engine, session_scope
 from toktok.main import create_app, sio
 from toktok.providers.registry import reset_provider_cache
+
+
+def _redirect_to_a_test_database() -> str:
+    """Point the suite at its own database, and say so in the environment.
+
+    This suite empties every table before each test. Until this existed it
+    did that to whatever ``TOKTOK_DATABASE_URL`` pointed at — which for every
+    developer is the database they are actually using. Running ``pytest``
+    therefore deleted their accounts, conversations and reminders, and the
+    symptom was data that "stopped saving": register, work, run the tests,
+    and the account is gone.
+
+    The name is derived rather than configured so it tracks whatever the
+    developer set up: ``toktok`` becomes ``toktok_test`` on the same server,
+    with the same credentials. ``TOKTOK_TEST_DATABASE_URL`` overrides it for
+    anyone who wants the test database somewhere else entirely.
+
+    Set through ``os.environ`` because that outranks ``.env`` in
+    pydantic-settings, so it wins no matter what the file says.
+    """
+    override = os.environ.get("TOKTOK_TEST_DATABASE_URL")
+    url = override or str(Settings().database_url)
+
+    if not override:
+        split = urlsplit(url)
+        name = split.path.lstrip("/") or "toktok"
+        if not name.endswith("_test"):
+            url = urlunsplit(split._replace(path=f"/{name}_test"))
+
+    os.environ["TOKTOK_DATABASE_URL"] = url
+    return url
+
+
+TEST_DATABASE_URL = _redirect_to_a_test_database()
+
+# Anything that read the settings while this module was being imported saw the
+# developer's database. Nothing should have, but clearing costs nothing and
+# the alternative is a suite that silently truncates the wrong one.
+get_settings.cache_clear()
 
 # Every table the identity surface can touch. Truncating is faster than
 # recreating the schema and keeps the pgvector and trigram indexes in place.
@@ -69,6 +113,74 @@ def requires_infra() -> None:
         pytest.skip("set TOKTOK_TEST_INFRA=1 with docker-compose running")
 
 
+def _is_test_database(url: str) -> bool:
+    """True only for a database whose name ends in ``_test``."""
+    return urlsplit(url).path.lstrip("/").endswith("_test")
+
+
+async def _create_test_database() -> None:
+    """Create the test database and its extensions if they are not there.
+
+    ``infra/postgres-init.sql`` installs pgvector and pg_trgm into the
+    database the container creates on first boot, which is the development
+    one. A second database on the same server starts without them, and the
+    schema needs both — so they are installed here rather than left to fail
+    halfway through a migration.
+    """
+    dsn = TEST_DATABASE_URL.replace("+asyncpg", "")
+    split = urlsplit(dsn)
+    name = split.path.lstrip("/")
+
+    # CREATE DATABASE cannot run inside the database being created, so this
+    # connects to the always-present `postgres` one to ask.
+    admin = await asyncpg.connect(urlunsplit(split._replace(path="/postgres")))
+    try:
+        if not await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):
+            # The name is derived from configuration, not user input, and is
+            # quoted so an unusual one cannot break the statement.
+            await admin.execute(f'CREATE DATABASE "{name}"')
+    finally:
+        await admin.close()
+
+    connection = await asyncpg.connect(dsn)
+    try:
+        await connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        await connection.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+    finally:
+        await connection.close()
+
+
+def _migrate_test_database() -> None:
+    """Bring the test database up to head.
+
+    Migrations rather than ``create_all``: it is the same path production
+    takes, so a broken revision fails here instead of on deploy.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    root = Path(__file__).resolve().parents[3]
+    config = Config(str(root / "alembic.ini"))
+    # Absolute, because alembic.ini states these relative to the repository
+    # root and pytest may be invoked from anywhere.
+    config.set_main_option("script_location", str(root / "infra" / "alembic"))
+    # env.py reads the URL from the settings, which now name the test
+    # database, so there is nothing to pass here.
+    command.upgrade(config, "head")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_database() -> Iterator[None]:
+    """Make sure the suite's own database exists before anything runs."""
+    if not _infra_available():
+        yield
+        return
+
+    asyncio.run(_create_test_database())
+    _migrate_test_database()
+    yield
+
+
 @pytest.fixture
 async def clean_state() -> AsyncIterator[None]:
     """Empty database and cleared rate-limit counters before each test.
@@ -79,6 +191,20 @@ async def clean_state() -> AsyncIterator[None]:
     """
     requires_infra()
     cfg = get_settings()
+
+    # The guard that makes the accident above impossible to repeat. Emptying
+    # every table is only ever acceptable against a database that exists for
+    # that purpose, so anything not named `*_test` stops the run outright
+    # rather than deleting somebody's work.
+    if not _is_test_database(cfg.database_url):
+        pytest.fail(
+            "Refusing to truncate "
+            f"{urlsplit(cfg.database_url).path.lstrip('/')!r}: it is not a test "
+            "database. The suite empties every table, so it only ever runs "
+            "against a database whose name ends in '_test'.",
+            pytrace=False,
+        )
+
     init_engine(cfg)
 
     async with session_scope() as db:
