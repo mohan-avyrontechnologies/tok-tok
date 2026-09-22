@@ -13,7 +13,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
+import * as Notifications from 'expo-notifications';
 
+import * as alarms from '@/lib/alarms';
+import { AlertsProvider } from '@/lib/alerts';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { SocketProvider } from '@/lib/socket';
 import { useTheme } from '@/lib/theme';
@@ -22,11 +25,28 @@ import { useTheme } from '@/lib/theme';
 // sees is the right screen rather than a corrected one.
 void SplashScreen.preventAutoHideAsync();
 
+// A reminder that goes off while the app is open should still make a sound.
+// The default is to stay silent in the foreground; for an alarm that is the
+// wrong default, and it has to be set before the first notification arrives
+// rather than inside a component.
+alarms.presentEvenWhenOpen();
+
 function RootNavigator() {
   const { status } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const theme = useTheme();
+
+  // Opening a reminder notification should land on the reminders tab rather
+  // than wherever the app happened to be. Registered once, and deliberately
+  // outside the auth effect: a notification can arrive at any moment, and a
+  // tap that goes nowhere reads as the alarm being broken.
+  useEffect(() => {
+    const subscription = Notifications.addNotificationResponseReceivedListener(() => {
+      router.push('/(app)/reminders');
+    });
+    return () => subscription.remove();
+  }, [router]);
 
   useEffect(() => {
     if (status === 'loading') return;
@@ -66,7 +86,12 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <AuthProvider>
           <SocketProvider>
-            <RootNavigator />
+            {/* Inside the socket, because that is where its news comes from,
+                and inside auth, because it needs to know whose messages are
+                whose. */}
+            <AlertsProvider>
+              <RootNavigator />
+            </AlertsProvider>
           </SocketProvider>
         </AuthProvider>
       </SafeAreaProvider>

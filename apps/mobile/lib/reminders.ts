@@ -24,6 +24,8 @@ import { File } from 'expo-file-system';
 
 import type { components } from '@toktok/api-client';
 
+import * as alarms from './alarms';
+
 import { api, errorMessage } from './api';
 
 export type Reminder = components['schemas']['ReminderOut'];
@@ -138,8 +140,17 @@ export function useReminders(): ReminderFlow {
         setLoading(false);
         return;
       }
-      setToday(result.data.today as Reminder[]);
-      setUpcoming(result.data.upcoming as Reminder[]);
+      const today = result.data.today as Reminder[];
+      const upcoming = result.data.upcoming as Reminder[];
+      setToday(today);
+      setUpcoming(upcoming);
+
+      // Make the phone's alarms match what the server just said. Done here,
+      // on every load, rather than at each place a reminder changes: one of
+      // those would eventually be forgotten, and the list is refreshed after
+      // all of them anyway. It also repairs alarms lost to a reinstall or to
+      // a reminder created on another device.
+      void alarms.sync([...today, ...upcoming]);
     } catch {
       setError('Could not reach Tok-Tok. Check your connection.');
     }

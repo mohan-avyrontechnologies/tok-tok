@@ -24,6 +24,7 @@ import {
 } from 'react';
 import { AppState } from 'react-native';
 
+import * as alarms from './alarms';
 import { api, errorMessage, UNREACHABLE } from './api';
 import { CLIENT_PLATFORM } from './config';
 import { clearStoredSession, getRefreshToken, setAccessToken, setRefreshToken } from './session';
@@ -213,6 +214,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Intentionally ignored — see above.
     } finally {
       await clearSession();
+      // The alarms belong to the person leaving. Left behind, the phone
+      // would ring at eleven for a meeting the next person to sign in knows
+      // nothing about — and the notification would name it.
+      await alarms.clear();
     }
   }, [clearSession]);
 
