@@ -258,3 +258,33 @@ class TestPastedConnectionStrings:
         for raw in pasted:
             url = make_url(Settings(database_url=raw).database_url)
             assert url.drivername == "postgresql+asyncpg", raw
+
+    def test_a_connection_string_that_wrapped_when_pasted_is_repaired(self) -> None:
+        """The failure this exists for is invisible.
+
+        A long URL wrapped across two lines in a terminal or a textarea takes
+        the newline with it. `make_url` folds that into the hostname, DNS has
+        never heard of the result, and the error prints a host that looks
+        exactly right because a newline renders as nothing.
+        """
+        from sqlalchemy.engine.url import make_url
+
+        newline = chr(10)
+        wrapped = (
+            "postgresql://u:p@ep-cool-sun-a1b2c3d4.ap-southeast-1.aws.n"
+            + newline
+            + "eon.tech/neondb?sslmode=require"
+        )
+
+        # What it does without help, i.e. the bug.
+        assert "\n" in str(make_url(wrapped).host)
+
+        host = make_url(Settings(database_url=wrapped).database_url).host
+        assert host == "ep-cool-sun-a1b2c3d4.ap-southeast-1.aws.neon.tech"
+
+    def test_trailing_whitespace_does_not_reach_the_hostname(self) -> None:
+        url = "postgresql://u:p@ep-x.aws.neon.tech/neondb " + chr(10)
+
+        from sqlalchemy.engine.url import make_url
+
+        assert make_url(Settings(database_url=url).database_url).host == "ep-x.aws.neon.tech"

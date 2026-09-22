@@ -107,9 +107,11 @@ def main() -> int:
         target = make_url(settings.database_url)
         for line in (
             "prestart: could not reach the database.",
-            f"  host:     {target.host}",
+            # `repr`, so a stray newline or trailing space from a wrapped
+            # paste is shown as an escape rather than as nothing at all.
+            f"  host:     {target.host!r}",
             f"  port:     {target.port or 5432}",
-            f"  database: {target.database}",
+            f"  database: {target.database!r}",
             f"  {type(error).__name__}: {error}",
             "",
             "  'Name or service not known' means DNS has never heard of that",

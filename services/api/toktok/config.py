@@ -159,6 +159,17 @@ class Settings(BaseSettings):
         # somebody being careful.
         if len(url) >= 2 and url[0] == url[-1] and url[0] in "\"'":
             url = url[1:-1].strip()
+
+        # Whitespace anywhere inside it, which is always a paste artefact: a
+        # long connection string wrapped across two lines in a terminal or a
+        # textarea, and the newline came along. A correctly formed URL cannot
+        # contain literal whitespace — a space in a password has to be
+        # percent-encoded — so removing it can only ever help.
+        #
+        # This one is worth the trouble because it is invisible. The newline
+        # lands inside the hostname, DNS has never heard of the result, and
+        # the error prints a host that looks exactly right.
+        url = "".join(url.split())
         # Only the bare scheme is rewritten: `+asyncpg` is already right, and
         # `+psycopg` would be a deliberate choice worth respecting.
         if url.startswith("postgresql://"):
