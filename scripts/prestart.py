@@ -31,7 +31,8 @@ import sys
 from pathlib import Path
 
 import sqlalchemy as sa
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -92,6 +93,30 @@ def main() -> int:
             "  Expected a bare URL beginning 'postgresql://'.",
             "  Neon's psql tab hands you a whole shell command — copy the",
             "  connection string itself, without the 'psql' or the quotes.",
+        ):
+            print(line, file=sys.stderr)  # noqa: T201
+        return 1
+    except (OSError, SQLAlchemyError) as error:
+        # A URL that parsed but did not connect. The useful thing to say is
+        # *where* it tried to go — a hostname that does not resolve looks
+        # identical to one that is simply down until you can see it, and the
+        # traceback buries it sixty frames deep inside asyncpg.
+        #
+        # Host, port and database only. The username and password live in the
+        # same URL and are not anybody's business in a build log.
+        target = make_url(settings.database_url)
+        for line in (
+            "prestart: could not reach the database.",
+            f"  host:     {target.host}",
+            f"  port:     {target.port or 5432}",
+            f"  database: {target.database}",
+            f"  {type(error).__name__}: {error}",
+            "",
+            "  'Name or service not known' means DNS has never heard of that",
+            "  host, so it is the address that is wrong rather than the",
+            "  database that is down. A Neon host looks like",
+            "  ep-something-12345678.<region>.aws.neon.tech — check none of it",
+            "  was lost when the string was copied.",
         ):
             print(line, file=sys.stderr)  # noqa: T201
         return 1
