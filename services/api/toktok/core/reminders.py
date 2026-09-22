@@ -140,13 +140,32 @@ _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _DAYPART_ALT = "|".join(sorted(_DAYPARTS, key=len, reverse=True))
 
 # A clock reading: "6", "6:30", "6 PM", "18:00", "6.30 pm".
-_CLOCK = r"(?P<hour>\d{1,2})(?:[:.](?P<minute>\d{2}))?\s*(?P<meridiem>a\.?m\.?|p\.?m\.?)?"
+# `o'clock` is absorbed rather than merely tolerated. Matching the digit and
+# stopping leaves the word behind in whatever text becomes the title, which is
+# how "remind me at 5 o'clock" ended up titled "O'clock".
+_CLOCK = (
+    r"(?P<hour>\d{1,2})(?:[:.](?P<minute>\d{2}))?"
+    r"(?:\s*o'?\s*clock)?\s*(?P<meridiem>a\.?m\.?|p\.?m\.?)?"
+)
 
 # The same, as an optional suffix a date expression may carry: "... at 6 PM",
 # "... in the evening". Both spellings are here because people use both.
+# Three optional slots in sequence rather than two alternatives, because
+# "tomorrow morning at 11" is one phrase and not a choice between two. As an
+# alternation the `at` branch could not match — the next word was "morning" —
+# so it fell through to the daypart, resolved to 9 AM, and left "at 11
+# o'clock" sitting in the title.
+#
+# The daypart is allowed on either side of the clock, under two names, because
+# a pattern may not repeat a group name and people say it both ways: "tomorrow
+# morning at 11" and "tomorrow at 11 in the morning".
 _AT_CLOCK = (
-    rf"(?:\s*(?:,\s*)?(?:at|by|around|@)\s*{_CLOCK}"
-    rf"|\s+(?:in\s+the\s+)?(?P<daypart>{_DAYPART_ALT}))?"
+    rf"(?:\s+(?:in\s+the\s+)?(?P<daypart>{_DAYPART_ALT}))?"
+    rf"(?:\s*(?:,\s*)?(?:at|by|around|@)\s*{_CLOCK})?"
+    # `\s*`, not `\s+`: `_CLOCK` ends with `\s*` before its optional
+    # meridiem, so by the time this slot is reached the space after "at 6"
+    # has already been eaten and a required space would never match.
+    rf"(?:\s*(?:in\s+the\s+)?(?P<daypart2>{_DAYPART_ALT}))?"
 )
 
 
@@ -269,23 +288,35 @@ def to_utc(local: dt.datetime, zone: ZoneInfo) -> dt.datetime:
 def _clock_from(match: re.Match[str]) -> tuple[int, int] | None:
     """The hour and minute a match carried, or None if it carried neither."""
     groups = match.groupdict()
-
-    daypart = groups.get("daypart")
-    if daypart:
-        return _DAYPARTS[daypart.lower()]
+    daypart = groups.get("daypart") or groups.get("daypart2")
 
     raw_hour = groups.get("hour")
     if not raw_hour:
-        return None
+        # Nothing but a part of the day. "Tomorrow morning" is 9 AM.
+        return _DAYPARTS[daypart.lower()] if daypart else None
 
+    # An hour was actually said, so it wins. A part of the day is a rough
+    # gesture and a clock reading is not; "tomorrow morning at 11" means
+    # eleven, and reading it as nine — which is what returning the daypart
+    # first did — is the kind of wrong that is only noticed by missing the
+    # thing being remembered.
     hour = int(raw_hour)
     minute = int(groups.get("minute") or 0)
     meridiem = (groups.get("meridiem") or "").replace(".", "").lower()
+    part = daypart.lower() if daypart else ""
 
     if meridiem == "pm" and hour < 12:
         hour += 12
     elif meridiem == "am" and hour == 12:
         hour = 0
+    elif not meridiem and part and 1 <= hour <= 12:
+        # The part of the day says which half of the clock is meant, which is
+        # better evidence than any default: "morning at 6" is 6 AM even
+        # though a bare "at 6" would be read as the evening.
+        if part in ("afternoon", "evening", "night") and hour < 12:
+            hour += 12
+        elif part == "morning" and hour == 12:
+            hour = 0
     elif not meridiem and 1 <= hour <= 7:
         # "at 6" with no AM/PM, in a reminder, overwhelmingly means the
         # evening — nobody says "remind me at 6" meaning 6 AM without saying
@@ -966,13 +997,43 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
             due_at, span, label = found_time.due_at, found_time.span, found_time.label
             partial_date = found_time.due_at is None
 
+    # Where in the subject a time was found, when the request itself carried
+    # none. Cut out of the title, the same way a time is cut from the tail.
+    subject_span: tuple[int, int] | None = None
+
+    if due_at is None and not partial_date and recurrence is None and said_first:
+        # "I have a meeting with Rahul tomorrow at 11, remind me of that."
+        #
+        # The tail is "of that" — scaffolding with no time in it at all — so
+        # the only clock in the sentence is the one in the subject, and it is
+        # plainly the one meant.
+        #
+        # `partial_date` is what keeps this narrow, and the distinction is
+        # the whole point. "I have a client meeting at 11:15, will you remind
+        # me tomorrow?" names a day *as the request*: the speaker engaged
+        # with when to be reminded and gave half an answer, so the honest
+        # reply is to ask for the other half rather than to assume the
+        # meeting's hour. Only a request that named no time whatsoever falls
+        # back to the subject.
+        #
+        # Without this the whole sentence became the title and the app asked
+        # "when should I remind you about 'I have a meeting with Rahul
+        # tomorrow at 11'?" — quoting the answer back while asking for it.
+        fallback = _match_one_off(said_first, now=now, zone=zone)
+        if fallback is not None and fallback.due_at is not None:
+            due_at = fallback.due_at
+            subject_span = fallback.span
+            label = f"{fallback.label} (from the subject)"
+            partial_date = False
+
     if said_first:
-        # The subject was stated before the request, so that is the title.
-        # What trails the verb is scheduling and scaffolding ("tomorrow",
-        # "about this"), not subject matter — and any clock inside the
-        # subject belongs to it: "a meeting at 11:15" is when the meeting
-        # is, not when to be reminded.
-        title_source = said_first
+        # The subject was stated before the request, so that is the title —
+        # less whichever part of it turned out to be the time.
+        title_source = (
+            said_first
+            if subject_span is None
+            else said_first[: subject_span[0]] + " " + said_first[subject_span[1] :]
+        )
     else:
         title_source = (
             remainder if span is None else remainder[: span[0]] + " " + remainder[span[1] :]

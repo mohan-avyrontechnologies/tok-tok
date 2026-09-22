@@ -437,3 +437,97 @@ class TestTitles:
     def test_a_title_is_bounded(self) -> None:
         result = parse("Remind me at 9 AM to " + "x" * 500)
         assert len(result.title) <= rules.MAX_TITLE_LENGTH
+
+
+class TestSpokenClockReadings:
+    """How people actually say times out loud.
+
+    Each of these was reported from a phone: a reminder that could not be
+    saved, or one saved at the wrong hour with the time still sitting in its
+    title.
+    """
+
+    def test_o_clock_is_part_of_the_time_not_the_title(self) -> None:
+        """Matching the digit and stopping left the word behind, so
+        "remind me at 5 o'clock" was titled "O'clock"."""
+        result = parse("Remind me at 5 o'clock")
+
+        assert local(result.due_at).hour == 17
+        assert "clock" not in result.title.lower()
+
+    def test_an_hour_beats_the_part_of_the_day_it_sits_in(self) -> None:
+        """ "Tomorrow morning at 11" is eleven.
+
+        The two used to be alternatives, so the `at` branch could not match
+        with "morning" in the way, and the daypart won: 9 AM, with "at 11
+        o'clock" left in the title.
+        """
+        result = parse("Remind me tomorrow morning at 11 o'clock")
+        due = local(result.due_at)
+
+        assert (due.hour, due.minute) == (11, 0)
+        assert "11" not in result.title
+
+    @pytest.mark.parametrize(
+        ("said", "hour"),
+        [
+            ("tomorrow morning at 6", 6),
+            ("tomorrow evening at 6", 18),
+            ("tomorrow afternoon at 4", 16),
+            ("tomorrow at 6 in the morning", 6),
+            ("tomorrow at 7 in the evening", 19),
+        ],
+    )
+    def test_the_part_of_the_day_says_which_half_of_the_clock(self, said: str, hour: int) -> None:
+        """Better evidence than any default.
+
+        A bare "at 6" is read as the evening, which is right when nothing
+        else is said and wrong the moment somebody says "morning".
+        """
+        assert local(parse(f"Remind me {said}").due_at).hour == hour
+
+    def test_a_part_of_the_day_alone_still_works(self) -> None:
+        """The clock is optional; this is the case that always worked."""
+        assert local(parse("Remind me tomorrow morning").due_at).hour == 9
+
+
+class TestTheTimeSaidBeforeTheRequest:
+    """ "I have a meeting with Rahul tomorrow at 11, remind me of that."
+
+    The tail is "of that" — no time in it at all — so the only clock in the
+    sentence is the one in the subject. This used to fail completely: the
+    whole sentence became the title and the app asked "when should I remind
+    you about 'I have a meeting with Rahul tomorrow at 11'?", quoting the
+    answer back while asking for it.
+    """
+
+    @pytest.mark.parametrize(
+        "said",
+        [
+            "I have a meeting with Rahul tomorrow morning at 11 o'clock, remind me of that.",
+            "I have a meeting with Rahul tomorrow morning at 11, remind me of that.",
+            "I have a meeting with Rahul tomorrow at 11 AM, remind me of that.",
+        ],
+    )
+    def test_the_subject_supplies_the_time_when_the_request_gives_none(self, said: str) -> None:
+        result = parse(said)
+        due = local(result.due_at)
+
+        assert result.action == "create"
+        assert result.needs_clarification is False
+        assert (due.hour, due.minute) == (11, 0)
+        assert result.title == "I have a meeting with Rahul"
+
+    def test_a_request_that_named_a_day_is_still_asked_about(self) -> None:
+        """The line this fallback must not cross.
+
+        "Remind me tomorrow" engaged with *when to be reminded* and gave
+        half an answer. Taking the meeting's hour instead of asking for the
+        other half would be assuming, and the 11:15 stays in the title
+        because it belongs to the meeting.
+        """
+        result = parse("I have a client meeting tomorrow at 11:15 AM. Will you remind me tomorrow?")
+
+        assert result.due_at is None
+        assert result.needs_clarification is True
+        assert "11:15" in result.title
