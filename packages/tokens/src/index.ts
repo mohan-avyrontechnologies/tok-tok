@@ -2,10 +2,18 @@
  * Tok-Tok design tokens.
  *
  * The single source of visual truth. Web consumes these as CSS custom
- * properties (`tokens.css`, generated from this file); React Native will
- * consume the same objects directly. That is the whole reason tokens live in
- * their own package rather than inside the Tailwind config — a StyleSheet
- * cannot read a CSS variable.
+ * properties (`tokens.css`, generated from this file); React Native consumes
+ * the same objects directly. That is the whole reason tokens live in their
+ * own package rather than inside the Tailwind config — a StyleSheet cannot
+ * read a CSS variable.
+ *
+ * "Directly" is load-bearing, and `package.json` spells it out with a
+ * `react-native` condition pointing here rather than at `dist`. Metro is
+ * handed this file and transpiles it like any other module; the compiled
+ * `dist` is for web and Node only. Pointing Metro at `dist` compiles fine on
+ * a machine that has run `turbo build` and fails on any that has not —
+ * including every EAS builder, which only ever runs `npm install`. This file
+ * therefore imports nothing: it has to stand alone as a Metro entry point.
  *
  * Palette: ink-teal ground with a saffron-amber accent. Cool neutrals carry
  * a deliberate teal bias so they read as chosen rather than inherited, and

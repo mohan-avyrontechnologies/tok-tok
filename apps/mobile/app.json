@@ -48,6 +48,15 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "apiUrl": "http://10.0.2.2:8000",
+      "wsUrl": "http://10.0.2.2:8000",
+      "router": {},
+      "eas": {
+        "projectId": "92972282-a313-4902-b875-7a606017632f"
+      }
+    },
+    "owner": "abhilash55"
   }
 }
