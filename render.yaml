@@ -19,12 +19,24 @@
 # infra/postgres-init.sql.
 
 services:
-  # --- Redis: presence, the Socket.IO manager, and the arq queue -----------
-  - type: keyvalue
-    name: toktok-redis
-    plan: free
-    ipAllowList: []          # reachable only from inside the Render network
-    maxmemoryPolicy: noeviction   # a queue that drops jobs is not a queue
+  # Redis — presence, the Socket.IO manager and the arq queue — is
+  # deliberately not declared here.
+  #
+  # A blueprint cannot say which region a Key Value instance goes in: the
+  # spec has no `region` field for `keyvalue`, only for services and
+  # databases. So the three services below asked for Singapore and the
+  # datastore was placed wherever Render defaults to, and Render's private
+  # network does not span regions. The symptom is the API starting cleanly
+  # and then reporting
+  #
+  #   redis: Error -2 connecting to red-xxxx:6379. Name or service not known.
+  #
+  # — an internal hostname that exists and does not resolve, which reads like
+  # a networking fault rather than a placement one.
+  #
+  # Creating it in the dashboard puts the region back under someone's
+  # control, and `TOKTOK_REDIS_URL` is pasted like any other. An external
+  # Redis works equally well; nothing here assumes Render's.
 
   # --- API ------------------------------------------------------------------
   - type: web
@@ -44,11 +56,10 @@ services:
       # works without being hand-edited first.
       - key: TOKTOK_DATABASE_URL
         sync: false
+      # The internal URL of a Key Value instance created in the *same region*
+      # as this service, or any reachable Redis.
       - key: TOKTOK_REDIS_URL
-        fromService:
-          type: keyvalue
-          name: toktok-redis
-          property: connectionString
+        sync: false
       # Generated once by Render and never seen by anyone. `config.py`
       # refuses to boot in production with the development placeholder, so
       # this cannot be skipped by accident.
@@ -102,11 +113,12 @@ services:
           type: web
           name: toktok-api
           envVarKey: TOKTOK_DATABASE_URL
+      # Copied from the API: one Redis, one place to change it.
       - key: TOKTOK_REDIS_URL
         fromService:
-          type: keyvalue
-          name: toktok-redis
-          property: connectionString
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_REDIS_URL
       # Must match the API's byte for byte: the worker validates the same
       # tokens. `fromService` copies it rather than generating a second one.
       - key: TOKTOK_JWT_SECRET
