@@ -105,6 +105,39 @@ HONORIFICS = frozenset(
     }
 )
 
+# Words that name a collection rather than the collection itself. Somebody
+# saying "the developer group" and an admin who titled it "developer" mean
+# the same room, and neither spelling is more correct than the other.
+#
+# Stripped from both sides, exactly as honorifics are, so the comparison is
+# symmetric: "Engineering Team" and "engineering" match, and so do "dev
+# group" and "Dev Group". Left in, a title has to be repeated word for word
+# to be found, which is not how anyone speaks about a group they are in.
+COLLECTIVES = frozenset(
+    {
+        "group",
+        "groups",
+        "team",
+        "teams",
+        "channel",
+        "squad",
+        "folks",
+        "everyone",
+        "everybody",
+        "all",
+        "people",
+        "guys",
+    }
+)
+
+# Articles, for the same reason. "The marketing group" and "Marketing" are
+# one room, and an article carries no part of the name.
+ARTICLES = frozenset({"the", "a", "an"})
+
+# Both are stripped by the same pass, and under the same condition: never
+# down to nothing.
+_NAME_NOISE = COLLECTIVES | ARTICLES
+
 _WHITESPACE = re.compile(r"\s+")
 _PUNCTUATION = re.compile(r"[^\w\s]", flags=re.UNICODE)
 
@@ -121,7 +154,13 @@ def normalise(text: str) -> str:
     folded = unicodedata.normalize("NFKC", text).casefold().strip()
     folded = _PUNCTUATION.sub(" ", folded)
     words = [w for w in _WHITESPACE.split(folded) if w and w not in HONORIFICS]
-    return " ".join(words)
+
+    # Collectives and articles come off only when something is left behind.
+    # A group someone actually titled "Team" keeps its name; "the team" said
+    # on its own names nothing in particular and is allowed to reduce to
+    # nothing, which the callers already treat as "no name was said".
+    without = [w for w in words if w not in _NAME_NOISE]
+    return " ".join(without if without else words)
 
 
 def latinise(text: str) -> str:

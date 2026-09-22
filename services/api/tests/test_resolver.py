@@ -328,3 +328,66 @@ class TestAccuracy:
             assert result.best.candidate.target_id == expected, (
                 f"{note!r}: sent to {result.best.candidate.display_name} without asking"
             )
+
+
+class TestCollectiveNouns:
+    """Groups are talked about, not addressed by their exact title.
+
+    Nobody says "send this to developer". They say "the developer group", or
+    "the dev team", and the title an administrator typed into a form is
+    whichever half of that they happened to prefer. Stripping the collective
+    from both sides makes the two halves meet.
+    """
+
+    def test_a_group_is_found_by_the_way_people_describe_it(self) -> None:
+        result = resolve("developer group", [group("g1", "developer")])
+
+        assert result.best is not None
+        assert result.best.candidate.target_id == "g1"
+        assert result.best.confidence == 1.0
+
+    def test_the_stripping_works_in_the_other_direction_too(self) -> None:
+        """The collective can be in the title rather than in what was said."""
+        result = resolve("engineering", [group("g1", "Engineering Team")])
+
+        assert result.best is not None
+        assert result.best.confidence == 1.0
+
+    @pytest.mark.parametrize(
+        ("spoken", "title"),
+        [
+            ("dev team", "Dev Group"),
+            ("the marketing folks", "Marketing"),
+            ("hr channel", "HR"),
+        ],
+    )
+    def test_either_side_may_use_any_collective(self, spoken: str, title: str) -> None:
+        result = resolve(spoken, [group("g1", title)])
+
+        assert result.best is not None
+        assert result.best.confidence == 1.0
+
+    def test_a_group_actually_called_team_keeps_its_name(self) -> None:
+        """Stripping must not erase a name, only a description of one.
+
+        "Team" is a perfectly ordinary thing to call a group, and a rule that
+        reduced it to nothing would make it unaddressable.
+        """
+        assert normalise("Team") == "team"
+
+        result = resolve("team", [group("g1", "Team")])
+        assert result.best is not None
+        assert result.best.confidence == 1.0
+
+    def test_a_bare_collective_still_names_nobody_in_particular(self) -> None:
+        """ "Send it to the group" does not say which group."""
+        result = resolve("the group", [group("g1", "Engineering"), group("g2", "Marketing")])
+
+        assert result.decision != "confident"
+
+    def test_a_group_is_never_sent_to_unprompted(self) -> None:
+        """Even a perfect title match. The blast radius is the point."""
+        result = resolve("developer group", [group("g1", "developer")])
+
+        assert result.decision == "ambiguous"
+        assert "confirmed" in result.reason

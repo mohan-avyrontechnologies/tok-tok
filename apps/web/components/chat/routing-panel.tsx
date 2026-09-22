@@ -218,12 +218,16 @@ export function RoutingPanel({
 
     const next = result.data as Routing;
     setRouting(next);
-    // Pre-select the leading candidate for each name so an ambiguous result
-    // is one tap from correct rather than a blank form.
+    // Pre-select the leading candidate so an ambiguous result is one tap
+    // from correct rather than a blank form — but only where the resolver
+    // actually had an opinion. An `unresolved` target is accompanied by a
+    // roster of people it could not choose between, and arming Send with
+    // whoever happens to sit at the top of that list is how a message
+    // reaches a stranger. Those stay unselected on purpose.
     setChosen(
       Object.fromEntries(
         next.targets
-          .filter((t) => t.candidates.length > 0)
+          .filter((t) => t.candidates.length > 0 && t.decision !== 'unresolved')
           .map((t) => [t.spoken, t.candidates[0]!.target_id]),
       ),
     );
@@ -311,6 +315,10 @@ export function RoutingPanel({
   }, [stage, undoLeft, stopCountdown, onClose]);
 
   const busy = stage === 'sending' || stage === 'analysing' || stage === 'transcribing';
+
+  // Names still waiting on an answer. Every one of them has to have somebody
+  // behind it before this can be sent anywhere.
+  const undecided = (routing?.targets ?? []).filter((target) => !chosen[target.spoken]);
 
   // --- sent, counting down -------------------------------------------------
   if (stage === 'sent' && sentRoutingId) {
@@ -447,11 +455,24 @@ export function RoutingPanel({
           </div>
 
           {routing.targets.length > 0 && (
-            <div className="flex justify-end gap-2">
+            <div className="flex items-center justify-end gap-3">
+              {undecided.length > 0 && (
+                <span className="mr-auto text-[12.5px] text-ink-soft">
+                  {t('voice.chooseFirst')}
+                </span>
+              )}
               <Button variant="ghost" onClick={onClose}>
                 {t('voice.cancel')}
               </Button>
-              <Button onClick={() => void confirm()} loading={stage === 'sending'}>
+              {/* Refused rather than attempted. Sending with a name still
+                  unanswered used to reach the server and come back as
+                  "you cannot send to those recipients", which reads as a
+                  permissions problem rather than an unfinished form. */}
+              <Button
+                onClick={() => void confirm()}
+                loading={stage === 'sending'}
+                disabled={undecided.length > 0}
+              >
                 {busy ? t('voice.sending') : t('voice.send')}
               </Button>
             </div>
@@ -654,6 +675,9 @@ function TargetRow({
         <p className="text-[13px] text-danger">{t('voice.noMatch')}</p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
+          {target.decision === 'unresolved' && (
+            <p className="w-full text-[12.5px] text-ink-soft">{t('voice.pickInstead')}</p>
+          )}
           {target.candidates.map((candidate) => (
             <Chip
               key={candidate.target_id}

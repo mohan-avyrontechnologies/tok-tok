@@ -612,3 +612,144 @@ class TestTheDirectory:
         offered = [c["display_name"] for c in body["targets"][0]["candidates"]]
         assert "Priya Sharma" in offered and "Priya Nair" in offered
         assert body["requires_confirmation"] is True
+
+
+class TestWhenTheNameMatchesNobody:
+    """A dead end is not an answer.
+
+    The dialog asks "who this goes to" and then, when the recogniser mangled
+    the name past recognition, showed an empty list and an instruction to
+    choose. There was nothing to choose from. Pressing Send reached the
+    server and came back as "you cannot send to those recipients", which
+    reads as a permissions problem rather than an unfinished form.
+    """
+
+    async def test_colleagues_are_offered_when_nothing_matches(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Bartholomew the deployment is finished", "language": "en-IN"},
+        )
+        targets = routed.json()["targets"]
+
+        assert routed.status_code == 201, routed.text
+        assert targets, "a name was said, so there should be a target to answer"
+        assert targets[0]["candidates"], "an empty list is the bug this test exists for"
+        assert "Dinesh" in [c["display_name"] for c in targets[0]["candidates"]]
+
+    async def test_the_roster_is_offered_rather_than_chosen_from(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The whole list scores near nothing, which is the honest outcome.
+
+        These people are shown because *somebody* was meant, not because any
+        of them matched. The decision must stay unresolved so the interface
+        knows not to pre-select one — arming Send with whoever happens to sit
+        at the top of a roster is how a message reaches a stranger.
+        """
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Bartholomew the deployment is finished", "language": "en-IN"},
+        )
+        body = routed.json()
+
+        assert body["targets"][0]["decision"] == "unresolved"
+        assert body["requires_confirmation"] is True
+
+    async def test_somebody_from_the_roster_can_be_confirmed(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Offering people who cannot then be chosen would be a crueller
+        dead end than the empty list."""
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        dinesh = await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Bartholomew the deployment is finished", "language": "en-IN"},
+        )
+        confirmed = await client.post(
+            f"/v1/ai/routings/{routed.json()['id']}/confirm",
+            headers=auth_headers(speaker),
+            json={"target_ids": [dinesh["user"]["id"]]},
+        )
+
+        assert confirmed.status_code == 200, confirmed.text
+
+    async def test_a_lone_user_still_gets_an_honest_empty_answer(self, client: AsyncClient) -> None:
+        """There is genuinely nobody. Inventing a roster would be worse."""
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={"transcript": "Tell Bartholomew the deployment is finished", "language": "en-IN"},
+        )
+        targets = routed.json()["targets"]
+
+        assert targets[0]["candidates"] == []
+        assert targets[0]["decision"] == "unresolved"
+
+
+class TestGroupsByTheirCommonName:
+    """Nobody says "send this to developer"."""
+
+    async def test_a_group_is_reached_by_how_people_describe_it(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        other = await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        made = await client.post(
+            "/v1/groups",
+            headers=auth_headers(speaker),
+            json={"title": "developer", "member_ids": [other["user"]["id"]]},
+        )
+        assert made.status_code == 201, made.text
+
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={
+                "transcript": "The build is green. Send this to the developer group",
+                "language": "en-IN",
+            },
+        )
+        targets = routed.json()["targets"]
+        names = [c["display_name"] for c in targets[0]["candidates"]]
+
+        assert routed.status_code == 201, routed.text
+        assert "developer" in names, f"the group was not offered; got {names}"
+
+    async def test_a_group_is_still_never_sent_to_unprompted(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """A better name match must not become a licence to broadcast."""
+        speaker = await register(client, email="speaker@example.com", display_name="Speaker")
+        other = await register(second_device, email="dinesh@example.com", display_name="Dinesh")
+
+        await client.post(
+            "/v1/groups",
+            headers=auth_headers(speaker),
+            json={"title": "developer", "member_ids": [other["user"]["id"]]},
+        )
+        routed = await client.post(
+            "/v1/ai/route",
+            headers=auth_headers(speaker),
+            json={
+                "transcript": "The build is green. Send this to the developer group",
+                "language": "en-IN",
+            },
+        )
+
+        assert routed.json()["requires_confirmation"] is True

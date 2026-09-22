@@ -65,6 +65,10 @@ MAX_PHRASE_HINTS = 200
 # chooser with two hundred rows in it is not a choice.
 MAX_DIRECTORY_CANDIDATES = 40
 
+# How many colleagues to offer when a spoken name matched nobody. Short
+# enough to read at a glance on a phone; the alternative is an empty dialog.
+MAX_ROSTER = 12
+
 # Names to look up per utterance. Anything beyond this is a mis-parse that
 # swallowed the message, and `intent.MAX_RECIPIENTS` already caps the
 # recipients themselves.
@@ -165,7 +169,46 @@ class VoiceRoutingService:
                     user_id, spoken, already={c.target_id for c in candidates}
                 )
             )
+            # Still nothing. Rather than answering "nobody matches that name"
+            # and leaving the person with a dialog that asks them to choose
+            # from an empty list, offer the colleagues they could plausibly
+            # have meant. A name the recogniser mangled past recognition is
+            # still a name aimed at somebody, and picking from a short list
+            # beats recording the whole thing again.
+            if not candidates:
+                candidates.extend(await self._roster(user_id))
         return candidates
+
+    async def _roster(self, user_id: str) -> list[Candidate]:
+        """Who to offer when the name matched nobody at all.
+
+        Ordered by who was here most recently, which is the best guess
+        available once the name itself has told us nothing. Bounded, because
+        this is a list to pick from rather than an org chart.
+
+        Every one of these is flagged as coming from the directory, so none
+        of them can be sent to without a person choosing them first — the
+        same rule that governs any other directory match. A roster that could
+        auto-send would be a lottery.
+        """
+        rows = await self.db.execute(
+            select(Profile)
+            .join(User, User.id == Profile.user_id)
+            .where(User.id != user_id, User.is_active.is_(True))
+            .order_by(User.last_seen_at.desc().nullslast(), Profile.display_name)
+            .limit(MAX_ROSTER)
+        )
+        return [
+            Candidate(
+                target_id=profile.user_id,
+                target_type="user",
+                display_name=profile.display_name,
+                name_variants=tuple(v for v in (profile.name_variants or []) if v),
+                prior=0.0,
+                from_directory=True,
+            )
+            for profile in rows.scalars()
+        ]
 
     async def _directory_candidates(
         self, user_id: str, spoken: Sequence[str], *, already: set[str]
