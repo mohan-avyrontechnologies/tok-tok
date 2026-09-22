@@ -32,3 +32,8 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+.neon
+
+# Claude Code local overrides. The skills under .claude/skills are shared;
+# this file is one person's permission grants.
+.claude/settings.local.json
