@@ -151,3 +151,66 @@ class TestDeploymentPrerequisites:
             "prestart.py and postgres-init.sql disagree about which extensions "
             "the schema needs, so a deploy will differ from a local stack"
         )
+
+
+class TestPastedConnectionStrings:
+    """The URL a hosting provider gives you should just work.
+
+    Neon, Supabase, Heroku and Render all hand out libpq-flavoured URLs, and
+    none of them is directly usable here: the bare scheme resolves to
+    psycopg2, which is not installed, and asyncpg rejects `sslmode` and
+    `channel_binding` because it spells that setting `ssl`. Requiring three
+    silent hand-edits before pasting is how a deploy fails on a missing
+    psycopg2 and nobody can see why.
+    """
+
+    def test_a_neon_url_survives_being_pasted_verbatim(self) -> None:
+        settings = Settings(
+            database_url=(
+                "postgresql://toktok:pw@ep-cool-sun.ap-southeast-1.aws.neon.tech/toktok"
+                "?sslmode=require&channel_binding=require"
+            )
+        )
+
+        assert settings.database_url.startswith("postgresql+asyncpg://")
+        assert "sslmode" not in settings.database_url
+        assert "channel_binding" not in settings.database_url
+        # The database asked for TLS, so it still gets it — in asyncpg's spelling.
+        assert "ssl=require" in settings.database_url
+
+    def test_the_heroku_scheme_is_accepted_too(self) -> None:
+        """`postgres://` is what several providers emit and SQLAlchemy refuses."""
+        settings = Settings(database_url="postgres://u:p@host:5432/db")
+
+        assert settings.database_url == "postgresql+asyncpg://u:p@host:5432/db"
+
+    def test_a_local_url_is_left_exactly_alone(self) -> None:
+        """No SSL was asked for, so none is invented."""
+        url = "postgresql+asyncpg://toktok:toktok@localhost:5432/toktok"
+
+        assert Settings(database_url=url).database_url == url
+
+    def test_an_explicit_driver_is_respected(self) -> None:
+        """`+psycopg` would be somebody's deliberate choice, not a mistake."""
+        url = "postgresql+psycopg://u:p@host/db"
+
+        assert Settings(database_url=url).database_url == url
+
+    def test_sslmode_disable_does_not_become_ssl_require(self) -> None:
+        """Rewriting that would be the opposite of what was asked for."""
+        settings = Settings(database_url="postgresql://u:p@host/db?sslmode=disable")
+
+        assert "ssl=" not in settings.database_url
+
+    def test_unrelated_parameters_are_kept(self) -> None:
+        settings = Settings(
+            database_url="postgresql://u:p@host/db?sslmode=require&application_name=toktok"
+        )
+
+        assert "application_name=toktok" in settings.database_url
+
+    def test_alembic_still_gets_a_synchronous_url(self) -> None:
+        """`sync_database_url` strips the driver it just added."""
+        settings = Settings(database_url="postgresql://u:p@host/db?sslmode=require")
+
+        assert "+asyncpg" not in settings.sync_database_url

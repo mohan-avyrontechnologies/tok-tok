@@ -9,7 +9,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -110,6 +110,63 @@ class Settings(BaseSettings):
     # --- observability ---
     log_level: str = "INFO"
     log_json: bool = False
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _accept_a_pasted_connection_string(cls, value: object) -> object:
+        """Take the URL a hosting provider gives you, as given.
+
+        Every managed Postgres hands out a `postgresql://` URL with libpq's
+        query parameters attached — Neon's looks like
+
+            postgresql://user:pw@host/db?sslmode=require&channel_binding=require
+
+        and none of those three parts survives contact with this stack.
+        SQLAlchemy reads the bare `postgresql://` scheme as psycopg2, which is
+        not installed; asyncpg then rejects `sslmode` and `channel_binding`
+        outright, because it spells the same setting `ssl`.
+
+        So the value is normalised here rather than in a deploy note asking
+        somebody to hand-edit a connection string. A pasted URL that needed
+        three silent corrections would be discovered as a container that will
+        not boot, and the error names a missing psycopg2 rather than the
+        thing that is actually wrong.
+
+        `ssl=require` is added when a parameter asked for SSL, so a hosted
+        database keeps the encryption it insisted on. A plain local URL is
+        left exactly as it is.
+        """
+        if not isinstance(value, str) or not value.strip():
+            return value
+
+        url = value.strip()
+        # Only the bare scheme is rewritten: `+asyncpg` is already right, and
+        # `+psycopg` would be a deliberate choice worth respecting.
+        if url.startswith("postgresql://"):
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        elif url.startswith("postgres://"):
+            # The scheme Heroku popularised, which SQLAlchemy refuses.
+            url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+
+        if "+asyncpg" not in url or "?" not in url:
+            return url
+
+        base, _, query = url.partition("?")
+        kept: list[str] = []
+        wants_ssl = False
+        for parameter in query.split("&"):
+            name, _, setting = parameter.partition("=")
+            if name == "sslmode":
+                # `disable` is the only value that does not mean "use TLS".
+                wants_ssl = setting not in ("disable", "allow")
+            elif name == "channel_binding":
+                continue  # libpq-only; asyncpg has no equivalent
+            elif parameter:
+                kept.append(parameter)
+
+        if wants_ssl and not any(p.startswith("ssl=") for p in kept):
+            kept.append("ssl=require")
+        return f"{base}?{'&'.join(kept)}" if kept else base
 
     @model_validator(mode="after")
     def _guard_shared_environments(self) -> Settings:

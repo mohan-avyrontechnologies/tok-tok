@@ -6,16 +6,17 @@
 # — those are the ones that must never be written down here.
 #
 # Deploy with: Render dashboard -> New -> Blueprint -> point at this repo.
-
-databases:
-  - name: toktok-postgres
-    databaseName: toktok
-    user: toktok
-    plan: free
-    postgresMajorVersion: "16"
-    # `vector`, `pg_trgm` and `unaccent` are created by scripts/prestart.py on
-    # the API's first boot. They cannot be declared here, and a managed
-    # database never runs infra/postgres-init.sql.
+#
+# Postgres is deliberately *not* declared here. Render allows one free
+# database per account and that slot was already taken, so a blueprint that
+# claims it fails the whole sync — and the only ways to satisfy it are to
+# delete somebody else's database or to pay. The database lives on Neon
+# instead, whose free tier carries the three extensions this schema needs
+# (`vector`, `pg_trgm`, `unaccent`), and `TOKTOK_DATABASE_URL` is pasted in.
+#
+# Those extensions are created by scripts/prestart.py on first boot, wherever
+# the database is hosted: a managed database never runs
+# infra/postgres-init.sql.
 
 services:
   # --- Redis: presence, the Socket.IO manager, and the arq queue -----------
@@ -37,10 +38,12 @@ services:
     envVars:
       - key: TOKTOK_ENV
         value: production
+      # Neon's connection string. Paste it as-is — `config.py` normalises the
+      # driver prefix and strips the `sslmode`/`channel_binding` parameters
+      # that asyncpg rejects, so the value copied out of the Neon dashboard
+      # works without being hand-edited first.
       - key: TOKTOK_DATABASE_URL
-        fromDatabase:
-          name: toktok-postgres
-          property: connectionString
+        sync: false
       - key: TOKTOK_REDIS_URL
         fromService:
           type: keyvalue
@@ -92,10 +95,13 @@ services:
     envVars:
       - key: TOKTOK_ENV
         value: production
+      # Copied from the API rather than asked for twice: one database, one
+      # place to change it, and no chance of the two drifting apart.
       - key: TOKTOK_DATABASE_URL
-        fromDatabase:
-          name: toktok-postgres
-          property: connectionString
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_DATABASE_URL
       - key: TOKTOK_REDIS_URL
         fromService:
           type: keyvalue
