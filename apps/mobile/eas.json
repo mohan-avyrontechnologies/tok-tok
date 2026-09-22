@@ -10,13 +10,16 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "http://192.168.1.108:8000"
+        "EXPO_PUBLIC_API_URL": "https://toktok-api.onrender.com"
       }
     },
     "production": {
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://toktok-api.onrender.com"
       }
     }
   },
