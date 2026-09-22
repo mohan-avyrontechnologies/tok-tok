@@ -1,0 +1,43 @@
+# Everything that would either bloat the image or, worse, leak into it.
+#
+# `.env` is the one that matters: it holds the local database password and
+# would otherwise be copied in by `COPY services services`-style rules and
+# baked into a published layer.
+.env
+.env.*
+!.env.example
+
+.git
+.github
+.venv
+venv
+node_modules
+**/node_modules
+
+# Build output — rebuilt inside the image, and stale copies are worse than
+# absent ones.
+dist
+**/dist
+.next
+**/.next
+.turbo
+**/.turbo
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+htmlcov
+.coverage
+
+# The mobile app is built by EAS, not by either image — but `npm ci` reads
+# every workspace manifest to resolve the tree, and refuses to run against a
+# lockfile describing a workspace it cannot see. So the source stays out and
+# the one file npm needs comes in.
+apps/mobile
+!apps/mobile/package.json
+
+# Docs and local-only infra.
+*.md
+!README.md
+infra/docker-compose.yml

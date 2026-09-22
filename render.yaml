@@ -1,0 +1,138 @@
+# Tok-Tok on Render.
+#
+# Four services and two datastores, wired so that everything derivable is
+# derived and only genuine secrets are typed by hand. Anything marked
+# `sync: false` is a value Render will ask for on first deploy and then keep
+# — those are the ones that must never be written down here.
+#
+# Deploy with: Render dashboard -> New -> Blueprint -> point at this repo.
+
+databases:
+  - name: toktok-postgres
+    databaseName: toktok
+    user: toktok
+    plan: free
+    postgresMajorVersion: "16"
+    # `vector`, `pg_trgm` and `unaccent` are created by scripts/prestart.py on
+    # the API's first boot. They cannot be declared here, and a managed
+    # database never runs infra/postgres-init.sql.
+
+services:
+  # --- Redis: presence, the Socket.IO manager, and the arq queue -----------
+  - type: keyvalue
+    name: toktok-redis
+    plan: free
+    ipAllowList: []          # reachable only from inside the Render network
+    maxmemoryPolicy: noeviction   # a queue that drops jobs is not a queue
+
+  # --- API ------------------------------------------------------------------
+  - type: web
+    name: toktok-api
+    runtime: docker
+    plan: free
+    region: singapore        # nearest to India, where the users are
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: TOKTOK_ENV
+        value: production
+      - key: TOKTOK_DATABASE_URL
+        fromDatabase:
+          name: toktok-postgres
+          property: connectionString
+      - key: TOKTOK_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: toktok-redis
+          property: connectionString
+      # Generated once by Render and never seen by anyone. `config.py`
+      # refuses to boot in production with the development placeholder, so
+      # this cannot be skipped by accident.
+      - key: TOKTOK_JWT_SECRET
+        generateValue: true
+      # The web origin, so CORS admits it and reset links point at it.
+      # Set after the first deploy, once the web service has a URL.
+      - key: TOKTOK_CORS_ORIGINS
+        sync: false
+      - key: TOKTOK_LOG_JSON
+        value: "true"
+      # --- object storage: Cloudflare R2 or S3 ---
+      - key: TOKTOK_S3_ENDPOINT_URL
+        sync: false
+      - key: TOKTOK_S3_PUBLIC_URL
+        sync: false
+      - key: TOKTOK_S3_BUCKET
+        value: toktok-media
+      - key: TOKTOK_S3_ACCESS_KEY
+        sync: false
+      - key: TOKTOK_S3_SECRET_KEY
+        sync: false
+      # --- speech ---
+      # Leave the driver on `stub` and this key unset, and the stack runs
+      # keyless: transcription returns placeholder text rather than failing.
+      # Set both together — the adapter refuses to construct without a key,
+      # which is a startup error rather than a broken recording later.
+      - key: TOKTOK_ASR_DRIVER
+        value: stub
+      - key: TOKTOK_SARVAM_API_KEY
+        sync: false
+
+  # --- Worker: reminder sweeps and anything else queued --------------------
+  - type: worker
+    name: toktok-worker
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Same image as the API, different command. Migrations are the API's job;
+    # a worker that raced it to the schema would be two writers, not one.
+    dockerCommand: arq toktok_worker.main.WorkerSettings
+    envVars:
+      - key: TOKTOK_ENV
+        value: production
+      - key: TOKTOK_DATABASE_URL
+        fromDatabase:
+          name: toktok-postgres
+          property: connectionString
+      - key: TOKTOK_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: toktok-redis
+          property: connectionString
+      # Must match the API's byte for byte: the worker validates the same
+      # tokens. `fromService` copies it rather than generating a second one.
+      - key: TOKTOK_JWT_SECRET
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_JWT_SECRET
+      - key: TOKTOK_LOG_JSON
+        value: "true"
+
+  # --- Web ------------------------------------------------------------------
+  - type: web
+    name: toktok-web
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./apps/web/Dockerfile
+    # The root, not apps/web: the app imports three workspace packages by
+    # symlink and a narrower context cannot see them.
+    dockerContext: .
+    envVars:
+      # Build arguments, not runtime settings. Next inlines NEXT_PUBLIC_* into
+      # the bundle at compile time, so changing the API URL means rebuilding
+      # this image — not restarting it.
+      #
+      # Typed rather than wired with `fromService`, because that yields a bare
+      # hostname: `toktok-api.onrender.com`, with no scheme. The client would
+      # then resolve it against its own origin and request
+      # `https://toktok-web.onrender.com/toktok-api.onrender.com/v1/...`,
+      # which 404s in a way that looks like a routing bug. Paste the full
+      # `https://` URL once the API has deployed and has one.
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_WS_URL
+        sync: false

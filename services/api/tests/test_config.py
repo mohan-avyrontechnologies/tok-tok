@@ -113,3 +113,41 @@ class TestDerivedValues:
     def test_alembic_url_drops_the_async_driver(self) -> None:
         settings = build(database_url="postgresql+asyncpg://u:p@h:5432/db")
         assert settings.sync_database_url == "postgresql://u:p@h:5432/db"
+
+
+class TestDeploymentPrerequisites:
+    """What a hosted database needs before a migration can run.
+
+    Locally the extensions arrive via `infra/postgres-init.sql`, which
+    Postgres runs once on first container boot. A managed database never runs
+    that file, so `scripts/prestart.py` creates them instead. Two lists of the
+    same three names, in two places, is exactly the pair that drifts — one
+    gets a fourth extension and the other finds out in production.
+    """
+
+    def test_prestart_creates_every_extension_the_local_stack_does(self) -> None:
+        import importlib.util
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[3]
+        init_sql = (root / "infra" / "postgres-init.sql").read_text(encoding="utf-8")
+
+        # Loaded by path rather than imported: `scripts/` is a directory of
+        # entry points, not a package, and putting it on `sys.path` for one
+        # constant would make it importable from everywhere else too.
+        spec = importlib.util.spec_from_file_location("prestart", root / "scripts" / "prestart.py")
+        assert spec and spec.loader
+        prestart = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prestart)
+
+        declared = {
+            line.split("EXISTS")[1].strip().rstrip(";")
+            for line in init_sql.splitlines()
+            if "CREATE EXTENSION" in line
+        }
+
+        assert declared, "postgres-init.sql stopped declaring extensions"
+        assert set(prestart.EXTENSIONS) == declared, (
+            "prestart.py and postgres-init.sql disagree about which extensions "
+            "the schema needs, so a deploy will differ from a local stack"
+        )
