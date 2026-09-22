@@ -135,11 +135,30 @@ class Settings(BaseSettings):
         `ssl=require` is added when a parameter asked for SSL, so a hosted
         database keeps the encryption it insisted on. A plain local URL is
         left exactly as it is.
+
+        The wrapper-stripping is not defensiveness for its own sake. Neon's
+        dashboard offers the same credentials under several tabs, and the
+        `psql` one hands you a whole shell command:
+
+            psql 'postgresql://user:pw@host/db?sslmode=require'
+
+        Pasted into a settings field that wants a URL, that produced
+        "Could not parse SQLAlchemy URL from given URL string" — twenty
+        lines of traceback naming SQLAlchemy's parser and not the thing
+        actually wrong, which is that the value has `psql '` on the front.
         """
         if not isinstance(value, str) or not value.strip():
             return value
 
         url = value.strip()
+
+        # `psql <url>`, from the dashboard tab of the same name.
+        if url.startswith("psql "):
+            url = url[len("psql ") :].strip()
+        # Quotes that came along with a shell command, or were added by
+        # somebody being careful.
+        if len(url) >= 2 and url[0] == url[-1] and url[0] in "\"'":
+            url = url[1:-1].strip()
         # Only the bare scheme is rewritten: `+asyncpg` is already right, and
         # `+psycopg` would be a deliberate choice worth respecting.
         if url.startswith("postgresql://"):

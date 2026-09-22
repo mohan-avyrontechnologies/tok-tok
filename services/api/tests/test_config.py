@@ -214,3 +214,47 @@ class TestPastedConnectionStrings:
         settings = Settings(database_url="postgresql://u:p@host/db?sslmode=require")
 
         assert "+asyncpg" not in settings.sync_database_url
+
+    def test_a_string_copied_from_neons_psql_tab_works(self) -> None:
+        """The dashboard offers the same credentials under several tabs, and
+        one of them hands you a whole shell command.
+
+        Pasted into a field that wants a URL, that produced "Could not parse
+        SQLAlchemy URL from given URL string" — a traceback naming
+        SQLAlchemy's parser rather than the `psql '` on the front.
+        """
+        settings = Settings(
+            database_url=(
+                "psql 'postgresql://toktok:pw@ep-cool-sun.aws.neon.tech/toktok"
+                "?sslmode=require&channel_binding=require'"
+            )
+        )
+
+        assert settings.database_url.startswith("postgresql+asyncpg://")
+        assert "psql" not in settings.database_url
+        assert "'" not in settings.database_url
+        assert "ssl=require" in settings.database_url
+
+    @pytest.mark.parametrize("quote", ["'", '"'])
+    def test_quotes_that_came_along_for_the_ride_are_dropped(self, quote: str) -> None:
+        url = "postgresql://u:p@host/db"
+        settings = Settings(database_url=f"{quote}{url}{quote}")
+
+        assert settings.database_url == "postgresql+asyncpg://u:p@host/db"
+
+    def test_every_accepted_shape_parses_as_a_url(self) -> None:
+        """The property that actually matters: whatever was pasted, what
+        comes out is something SQLAlchemy can build an engine from."""
+        from sqlalchemy.engine.url import make_url
+
+        pasted = [
+            "postgresql://u:p@host/db?sslmode=require&channel_binding=require",
+            "psql 'postgresql://u:p@host/db?sslmode=require'",
+            "'postgresql://u:p@host/db'",
+            '"postgresql://u:p@host/db"',
+            "postgres://u:p@host/db",
+            "postgresql+asyncpg://u:p@host/db",
+        ]
+        for raw in pasted:
+            url = make_url(Settings(database_url=raw).database_url)
+            assert url.drivername == "postgresql+asyncpg", raw

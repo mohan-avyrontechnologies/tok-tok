@@ -26,15 +26,21 @@ instance, move this to a release command.
 from __future__ import annotations
 
 import asyncio
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# The API and the worker both put `services/api` on the path; this script runs
+# before either, so it does the same for itself.
+sys.path.insert(0, str(ROOT / "services" / "api"))
+
+from toktok.config import get_settings  # noqa: E402
 
 # Named here rather than read from postgres-init.sql so this file stands
 # alone; the two lists are checked against each other by a test.
@@ -62,12 +68,33 @@ async def _create_extensions(url: str) -> None:
 
 
 def main() -> int:
-    url = os.environ.get("TOKTOK_DATABASE_URL")
-    if not url:
-        print("prestart: TOKTOK_DATABASE_URL is not set", file=sys.stderr)  # noqa: T201
-        return 1
+    # Read through `Settings` rather than from the environment directly.
+    #
+    # That is the whole point: `Settings` is where a pasted connection string
+    # gets its driver prefix and loses the libpq parameters asyncpg cannot
+    # read. Reaching past it for the raw value — which this script used to do
+    # — meant the application understood a URL that this script did not, and
+    # the deploy died here with SQLAlchemy's parser error rather than
+    # anywhere useful. One normalisation, one code path.
+    settings = get_settings()
 
-    asyncio.run(_create_extensions(url))
+    try:
+        asyncio.run(_create_extensions(settings.database_url))
+    except ArgumentError:
+        # Never print the URL: it carries the password. The shape is enough
+        # to tell somebody what to look at.
+        raw = settings.database_url
+        for line in (
+            "prestart: TOKTOK_DATABASE_URL is not a database URL.",
+            # Never the whole value: it carries the password. The first few
+            # characters are enough to show what went wrong.
+            f"  It starts with: {raw[:12]!r}",
+            "  Expected a bare URL beginning 'postgresql://'.",
+            "  Neon's psql tab hands you a whole shell command — copy the",
+            "  connection string itself, without the 'psql' or the quotes.",
+        ):
+            print(line, file=sys.stderr)  # noqa: T201
+        return 1
 
     print("prestart: running migrations")  # noqa: T201
     result = subprocess.run(
