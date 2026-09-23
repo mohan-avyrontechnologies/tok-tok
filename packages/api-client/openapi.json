@@ -1071,6 +1071,37 @@
         "title": "CreateReminderRequest",
         "type": "object"
       },
+      "DeviceOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "platform",
+          "last_seen_at"
+        ],
+        "title": "DeviceOut",
+        "type": "object"
+      },
       "DownloadUrl": {
         "properties": {
           "expires_in": {
@@ -2047,6 +2078,32 @@
           }
         },
         "title": "RefreshRequest",
+        "type": "object"
+      },
+      "RegisterDeviceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "platform": {
+            "default": "android",
+            "enum": [
+              "web",
+              "android",
+              "ios"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "push_token": {
+            "maxLength": 512,
+            "minLength": 8,
+            "title": "Push Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "push_token"
+        ],
+        "title": "RegisterDeviceRequest",
         "type": "object"
       },
       "RegisterRequest": {
@@ -6238,6 +6295,96 @@
         "summary": "Read a message in your own language",
         "tags": [
           "speech"
+        ]
+      }
+    },
+    "/v1/notifications/devices": {
+      "delete": {
+        "description": "Give up a token on sign-out.\n\nA query parameter rather than a body because ``DELETE`` bodies are\noptional in HTTP and dropped by enough proxies and client libraries to be\na poor place for the only field that matters.\n\nDeleting a token that is not there is a success, not a 404. The client\ncalls this while signing out and must not be left holding an error over a\nrow that is already in the state it asked for — and a 404 would also\nconfirm to a caller whether an arbitrary token exists.",
+        "operationId": "unregister_device_v1_notifications_devices_delete",
+        "parameters": [
+          {
+            "description": "The token to forget.",
+            "in": "query",
+            "name": "push_token",
+            "required": true,
+            "schema": {
+              "description": "The token to forget.",
+              "maxLength": 512,
+              "minLength": 8,
+              "title": "Push Token",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stop sending push to this device",
+        "tags": [
+          "notifications"
+        ]
+      },
+      "put": {
+        "description": "Claim a push token for the signed-in user.\n\n``PUT`` rather than ``POST`` because it is idempotent and the client calls\nit on every launch: a token is not a new resource each time an app starts,\nand FCM hands back the same one until something invalidates it. The app has\nno way to know whether the server already has it, and should not have to\n— so sending it unconditionally has to be free.\n\nThe upsert is on ``push_token``, not on ``(user_id, push_token)``. That is\nwhat moves a phone from one account to another when somebody else signs in\non it, instead of leaving two rows and sending the departed user's\nreminders to a device they are no longer holding.",
+        "operationId": "register_device_v1_notifications_devices_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Register this device for push, or refresh what is already registered",
+        "tags": [
+          "notifications"
         ]
       }
     },

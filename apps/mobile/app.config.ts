@@ -18,6 +18,9 @@
  * on a phone.
  */
 
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 
 /**
@@ -69,6 +72,53 @@ function backendUrl(shipping: boolean): string {
   return configured;
 }
 
+/**
+ * Firebase's own config file, which the Android build needs before this app
+ * can ask FCM for a registration token.
+ *
+ * Absent is a legitimate state, not an error. Reminders ring from the phone's
+ * own alarm manager with no server and no network involved, so a build with no
+ * Firebase is a working build — it is only messages arriving while the app is
+ * closed, and reminders created on another device, that go quiet. Refusing to
+ * build over it would be refusing to ship the app because an optional feature
+ * is unconfigured.
+ *
+ * Which is the opposite of the `EXPO_PUBLIC_API_URL` rule above, and the
+ * difference is worth being explicit about: a wrong backend address produces
+ * an app that does not work at all and gives no clue why. No Firebase produces
+ * an app that works, minus one thing, and says so in the build log.
+ *
+ * The file is a per-project secret-ish artefact (it identifies the Firebase
+ * project, not the service account) and is gitignored, so this checks for it
+ * rather than assuming.
+ */
+const GOOGLE_SERVICES = 'google-services.json';
+
+function googleServicesFile(): string | undefined {
+  // On EAS, a file secret arrives as a path to somewhere in the build
+  // machine's filesystem rather than as a file in the repository:
+  //
+  //   eas secret:create --scope project --name GOOGLE_SERVICES_JSON \
+  //     --type file --value ./google-services.json
+  //
+  // Checked first, because a stale copy sitting in a developer's working tree
+  // must not beat the one the build was configured with.
+  const fromSecret = process.env.GOOGLE_SERVICES_JSON?.trim();
+  if (fromSecret && existsSync(fromSecret)) return fromSecret;
+
+  const path = resolve(__dirname, GOOGLE_SERVICES);
+  if (existsSync(path)) return `./${GOOGLE_SERVICES}`;
+  // eslint-disable-next-line no-console
+  console.warn(
+    `Tok-Tok: no ${GOOGLE_SERVICES} in apps/mobile and no GOOGLE_SERVICES_JSON ` +
+      'secret, so this build cannot receive push. Reminders still ring from the ' +
+      'local alarm; messages arriving while the app is closed will not. Download ' +
+      'it from the Firebase console (Project settings -> Your apps -> Android) to ' +
+      'enable push.',
+  );
+  return undefined;
+}
+
 export default ({ config }: ConfigContext): ExpoConfig => {
   // EAS sets both of these. Absent means somebody is running `expo start` or
   // `expo export` locally, where the emulator fallback is the helpful answer.
@@ -83,11 +133,19 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   // when the URL actually needs it. Point this at `https://` and the APK
   // carries no cleartext permission at all.
   const needsCleartext = apiUrl.startsWith('http://') || wsUrl.startsWith('http://');
+  const googleServices = googleServicesFile();
 
   return {
     ...config,
     name: config.name ?? 'Tok-Tok',
     slug: config.slug ?? 'toktok',
+    android: {
+      ...config.android,
+      // Only set when the file is there. Pointing at one that does not exist
+      // fails the build with an error about a missing asset, which says
+      // nothing about push being the thing that needed it.
+      ...(googleServices ? { googleServicesFile: googleServices } : {}),
+    },
     plugins: [
       ...(config.plugins ?? []),
       ['expo-build-properties', { android: { usesCleartextTraffic: needsCleartext } }],

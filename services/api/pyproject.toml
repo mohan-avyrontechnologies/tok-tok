@@ -22,7 +22,9 @@ dependencies = [
     # --- jobs ---
     "arq>=0.26",
     # --- auth ---
-    "pyjwt>=2.9",
+    # [crypto]: RS256, which the Firebase service account assertion is signed
+    # with. Nothing else in the stack needs an asymmetric algorithm.
+    "pyjwt[crypto]>=2.9",
     "argon2-cffi>=23.1",
     # --- name resolution (P5) ---
     # jellyfish: metaphone, for matching names that sound alike.

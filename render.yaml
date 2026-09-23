@@ -128,6 +128,24 @@ services:
           envVarKey: TOKTOK_JWT_SECRET
       - key: TOKTOK_LOG_JSON
         value: "true"
+      # --- push ---
+      # Declared on the worker and nowhere else: the API queues a
+      # notification, the worker is what sends it, and a credential should
+      # live only in the process that uses it.
+      #
+      # Leave the driver on `stub` and nothing is sent — reminders still ring
+      # from the phone's own alarm, messages arriving while the app is closed
+      # do not. Set both together: the adapter refuses to construct without a
+      # key, so a half-configured deploy fails at startup naming the setting
+      # rather than going quiet.
+      #
+      # The value is the service account key from the Firebase console. Paste
+      # it base64-encoded — Render's environment editor is a textarea, and a
+      # `private_key` whose newlines it reflows will not parse.
+      - key: TOKTOK_PUSH_DRIVER
+        value: stub
+      - key: TOKTOK_FIREBASE_CREDENTIALS
+        sync: false
 
   # --- Web ------------------------------------------------------------------
   - type: web

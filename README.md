@@ -177,6 +177,45 @@ where the ASR, LLM and translation adapters live. An `EXPO_PUBLIC_` variable
 is inlined into the JavaScript bundle in readable form, so nothing secret may
 ever use that prefix.
 
+### Notifications that arrive with the app closed
+
+Two mechanisms, and they are not alternatives.
+
+**Local alarms** are scheduled on the phone by `lib/alarms.ts` for every future
+reminder, held by Android's alarm manager. They fire with the app killed, the
+network down and the server unreachable, because nothing outside the device is
+involved.
+
+**Firebase push** is what the device could not have scheduled: a message
+arriving while the app is closed, and a reminder created on another device
+while this phone was asleep. It needs configuration on both sides, and without
+it the app still works — reminders still ring, messages simply wait until the
+app is next opened.
+
+On the **device**, put Firebase's `google-services.json` (Firebase console ->
+Project settings -> Your apps -> Android, package `com.toktok.app`) in
+`apps/mobile/`. It is gitignored; for EAS builds upload it once with
+
+    eas secret:create --scope project --name GOOGLE_SERVICES_JSON       --type file --value ./google-services.json
+
+and reference it from the build profile. `app.config.ts` wires it in when it is
+present and prints a warning naming what will not work when it is not.
+
+On the **server**, the worker sends. Set `TOKTOK_PUSH_DRIVER=firebase` and
+`TOKTOK_FIREBASE_CREDENTIALS` to the service account key from the *same*
+Firebase project (Project settings -> Service accounts -> Generate new private
+key) — that is a different file from `google-services.json`, and supplying the
+wrong one is the usual first mistake. The value is accepted as raw JSON, as a
+path, or base64-encoded; use base64 wherever a dashboard textarea would reflow
+the newlines inside `private_key`, because a PEM with its line breaks gone will
+not parse and the error says nothing about why.
+
+Push goes only to people who are **not** currently connected — someone with the
+app open already got the socket event, and a system notification on top of the
+in-app banner is noise. Muted conversations are skipped. A reminder that both
+rings locally and arrives over the network uses the reminder's id as the
+notification tag on both paths, so Android replaces rather than stacks it.
+
 ### Icons
 
 There were no raster assets; the mark existed only as inline SVG on the web
@@ -468,8 +507,10 @@ declines otherwise. It reads both word orders — "send this to X" puts the
 message first, "tell X that …" puts it last — and treats the danda (`।`) as a
 full stop, because that is how a sentence ends in Devanagari and Telugu.
 
-Five of the fourteen module packages — `admin`, `audit`, `documents`,
-`notifications` and `realtime` — still contain only a router and a docstring
-naming the phase that fills them in.
+Four of the fourteen module packages — `admin`, `audit`, `documents` and
+`realtime` — still contain only a router and a docstring naming the phase that
+fills them in. `notifications` now carries the device registry that push is
+addressed through; the in-app notification centre and quiet hours are still to
+come.
 
 See the delivery plan for the full phase breakdown.

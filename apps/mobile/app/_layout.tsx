@@ -18,6 +18,7 @@ import * as Notifications from 'expo-notifications';
 import * as alarms from '@/lib/alarms';
 import { AlertsProvider } from '@/lib/alerts';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import * as push from '@/lib/push';
 import { SocketProvider } from '@/lib/socket';
 import { useTheme } from '@/lib/theme';
 
@@ -37,16 +38,35 @@ function RootNavigator() {
   const router = useRouter();
   const theme = useTheme();
 
-  // Opening a reminder notification should land on the reminders tab rather
-  // than wherever the app happened to be. Registered once, and deliberately
+  // Where a tapped notification lands. Registered once, and deliberately
   // outside the auth effect: a notification can arrive at any moment, and a
   // tap that goes nowhere reads as the alarm being broken.
+  //
+  // The destination comes from the payload rather than from the channel,
+  // because the same two kinds arrive by three routes — a local alarm this
+  // phone scheduled, a Firebase push from the reminder sweep, and a Firebase
+  // push about a message — and only the payload distinguishes them. Anything
+  // unrecognised falls back to reminders, which is where every notification
+  // went before messages could arrive this way.
   useEffect(() => {
-    const subscription = Notifications.addNotificationResponseReceivedListener(() => {
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as Record<string, unknown> | null;
+      const conversationId = data?.conversation_id;
+      if (data?.type === 'message' && typeof conversationId === 'string') {
+        // `as never`: typed routes cannot narrow a template string.
+        router.push(`/thread/${conversationId}` as never);
+        return;
+      }
       router.push('/(app)/reminders');
     });
     return () => subscription.remove();
   }, [router]);
+
+  // FCM rotates a registration token on its own schedule — a restore from
+  // backup, a clear-data, or no reason the app is told. Without this the
+  // phone silently stops receiving anything, and there is nothing to notice:
+  // everything looks fine and nothing arrives.
+  useEffect(() => push.watchForRotation(), []);
 
   useEffect(() => {
     if (status === 'loading') return;

@@ -23,6 +23,7 @@ from toktok.core.errors import TokTokError
 from toktok.core.ids import is_valid_id
 from toktok.core.security import decode_token
 from toktok.db.session import session_scope
+from toktok.jobs import PUSH_MESSAGE, enqueue
 from toktok.logging import get_logger
 from toktok.modules.conversations.service import ConversationService
 from toktok.modules.media.service import MediaService
@@ -201,6 +202,10 @@ def create_sio(settings: Settings) -> socketio.AsyncServer:
             # skip_sid: the sender already rendered this optimistically, and
             # echoing it back would make it appear twice for a moment.
             await broadcast_message_new(sio, message, skip_sid=sid)
+            # The other half of delivery, for members who are not connected.
+            # Queued, not awaited: the ack the sender is waiting on must not
+            # hang on a push provider.
+            await enqueue(PUSH_MESSAGE, message.id)
 
         # "data" rather than "message": an ack also carries a human-readable
         # "message" when it fails, and one key cannot mean both a created

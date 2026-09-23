@@ -214,4 +214,13 @@ class PushProvider(Protocol):
         title: str,
         body: str,
         data: dict[str, str] | None = None,
+        # Which Android channel draws it. Not a vendor detail leaking through:
+        # since Android 8 the channel — not the payload — decides whether a
+        # notification makes a sound or appears over what is on screen, so a
+        # caller that cannot name one cannot ask to be heard.
+        channel: str | None = None,
+        # An identity for the notification. Two sharing a tag replace each
+        # other rather than stacking, which is what keeps a reminder to one
+        # entry when the device also scheduled it locally.
+        tag: str | None = None,
     ) -> PushResult: ...

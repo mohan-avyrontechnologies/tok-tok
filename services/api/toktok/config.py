@@ -103,6 +103,25 @@ class Settings(BaseSettings):
     # latency. Shorter than this and a legitimate recording times out.
     sarvam_timeout_seconds: float = 60.0
 
+    # --- Firebase (push) ---
+    # The service account key from Project settings -> Service accounts, as
+    # JSON, as a path to the downloaded file, or base64 of either. All three
+    # are accepted because the newlines inside `private_key` do not survive
+    # most hosting dashboards, and base64 is how people work around that —
+    # see providers/firebase.py.
+    #
+    # Absent by default, so the stack still boots keyless with the stub push
+    # driver: nothing is sent, and nothing fails.
+    firebase_credentials: str | None = None
+    # Only needed when the service account has access to several projects.
+    # Normally the key names its own.
+    firebase_project_id: str | None = None
+    # Short on purpose, unlike Sarvam's. Push is best-effort and runs inside a
+    # cron sweep that has other reminders waiting; a device that cannot be
+    # reached in ten seconds is better abandoned until the next notification
+    # than allowed to hold the batch.
+    firebase_timeout_seconds: float = 10.0
+
     # --- languages (the registry P6 expands) ---
     default_language: str = "en-IN"
     supported_languages: CsvList = Field(default_factory=lambda: ["en-IN", "hi-IN", "te-IN"])

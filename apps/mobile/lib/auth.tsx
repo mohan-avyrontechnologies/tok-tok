@@ -27,6 +27,7 @@ import { AppState } from 'react-native';
 import * as alarms from './alarms';
 import { api, errorMessage, UNREACHABLE } from './api';
 import { CLIENT_PLATFORM } from './config';
+import * as push from './push';
 import { clearStoredSession, getRefreshToken, setAccessToken, setRefreshToken } from './session';
 
 export interface CurrentUser {
@@ -92,6 +93,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (session.refresh_token) await setRefreshToken(session.refresh_token);
       setUser(session.user);
       setStatus('authenticated');
+
+      // Claim this device's Firebase token for whoever just signed in. Not
+      // awaited: it talks to Google and then to our own API, and the chat
+      // list must not wait on either. Every failure inside is swallowed —
+      // the app works without push, it just works more quietly.
+      void push.register();
 
       clearTimer();
       const delay = Math.max(session.expires_in - REFRESH_MARGIN_SECONDS, 30) * 1000;
@@ -206,6 +213,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Clear locally whatever the server says. The user asked to be signed
     // out; a failed request must not leave them looking signed in.
     try {
+      // Before the session is cleared, not after: handing the push token back
+      // is an authenticated request, and the access token it needs is one of
+      // the things `clearSession` throws away. Getting this order wrong leaves
+      // the server still sending this person's notifications to a phone they
+      // have signed out of, and nothing about it looks broken from here.
+      await push.unregister();
+
       const stored = await getRefreshToken();
       await api.POST('/v1/auth/logout', {
         body: { refresh_token: stored, all_sessions: false },

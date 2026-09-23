@@ -908,6 +908,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/notifications/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Register this device for push, or refresh what is already registered
+         * @description Claim a push token for the signed-in user.
+         *
+         *     ``PUT`` rather than ``POST`` because it is idempotent and the client calls
+         *     it on every launch: a token is not a new resource each time an app starts,
+         *     and FCM hands back the same one until something invalidates it. The app has
+         *     no way to know whether the server already has it, and should not have to
+         *     — so sending it unconditionally has to be free.
+         *
+         *     The upsert is on ``push_token``, not on ``(user_id, push_token)``. That is
+         *     what moves a phone from one account to another when somebody else signs in
+         *     on it, instead of leaving two rows and sending the departed user's
+         *     reminders to a device they are no longer holding.
+         */
+        put: operations["register_device_v1_notifications_devices_put"];
+        post?: never;
+        /**
+         * Stop sending push to this device
+         * @description Give up a token on sign-out.
+         *
+         *     A query parameter rather than a body because ``DELETE`` bodies are
+         *     optional in HTTP and dropped by enough proxies and client libraries to be
+         *     a poor place for the only field that matters.
+         *
+         *     Deleting a token that is not there is a success, not a 404. The client
+         *     calls this while signing out and must not be left holding an error over a
+         *     row that is already in the state it asked for — and a 404 would also
+         *     confirm to a caller whether an arbitrary token exists.
+         */
+        delete: operations["unregister_device_v1_notifications_devices_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reminders": {
         parameters: {
             query?: never;
@@ -1511,6 +1555,15 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** DeviceOut */
+        DeviceOut: {
+            /** Id */
+            id: string;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /** Platform */
+            platform: string;
+        };
         /** DownloadUrl */
         DownloadUrl: {
             /** Expires In */
@@ -1869,6 +1922,17 @@ export interface components {
             platform: "web" | "android" | "ios";
             /** Refresh Token */
             refresh_token?: string | null;
+        };
+        /** RegisterDeviceRequest */
+        RegisterDeviceRequest: {
+            /**
+             * Platform
+             * @default android
+             * @enum {string}
+             */
+            platform: "web" | "android" | "ios";
+            /** Push Token */
+            push_token: string;
         };
         /** RegisterRequest */
         RegisterRequest: {
@@ -4123,6 +4187,69 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TranslatedMessage"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_device_v1_notifications_devices_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterDeviceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unregister_device_v1_notifications_devices_delete: {
+        parameters: {
+            query: {
+                /** @description The token to forget. */
+                push_token: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

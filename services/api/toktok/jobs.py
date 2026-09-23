@@ -22,6 +22,10 @@ from toktok.logging import get_logger
 log = get_logger(__name__)
 
 GENERATE_THUMBNAIL = "generate_thumbnail"
+# Notifying the members of a conversation who are not connected. Queued rather
+# than awaited in the handler: the sender should not wait on Google to find out
+# their message was accepted, and a push that fails must not fail the send.
+PUSH_MESSAGE = "push_message"
 
 
 async def enqueue(task: str, *args: Any) -> str | None:

@@ -15,6 +15,13 @@
  * list each time it changes — see `sync`. Reconciling by diffing would be
  * faster and would drift; at these volumes the difference is imperceptible
  * and correctness is not.
+ *
+ * Firebase push (`push.ts`) covers what this cannot: a reminder created on
+ * another device while this phone was asleep, which was never in a list this
+ * app had a chance to sync. The two overlap for any reminder the phone did
+ * know about, and the overlap is resolved by both using the reminder's id as
+ * the notification's tag — Android replaces rather than stacks, so one entry
+ * appears however many paths delivered it.
  */
 
 import * as Notifications from 'expo-notifications';
@@ -45,20 +52,31 @@ const REMINDER_ID = 'reminderId';
  * on screen. Created once at startup; changing these values later has no
  * effect on a channel that already exists, which is why importance is set as
  * high as it goes now rather than being tuned later.
+ *
+ * Both names are also written into the server's push payloads — see
+ * `REMINDER_CHANNEL` in the reminder sweep and `MESSAGE_CHANNEL` in the push
+ * task. A name the device does not know falls back to a silent default, so
+ * these two strings have to agree across the two codebases.
  */
-const CHANNEL = 'reminders';
+export const CHANNELS = {
+  reminder: 'reminders',
+  message: 'messages',
+} as const;
 
 let ready: Promise<boolean> | null = null;
 
 /**
- * Ask for permission and prepare the channel. Idempotent, and cached: the
+ * Ask for permission and prepare the channels. Idempotent, and cached: the
  * result is the same for the life of the process and the dialog must not be
  * raised twice.
+ *
+ * Also called by `push.register`, which needs the channels to exist before a
+ * server payload can name one.
  */
 export function prepare(): Promise<boolean> {
   ready ??= (async () => {
     if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync(CHANNEL, {
+      await Notifications.setNotificationChannelAsync(CHANNELS.reminder, {
         name: 'Reminders',
         // MAX rather than HIGH: this is the difference between a heads-up
         // banner with a sound and a silent line in the shade.
@@ -66,6 +84,21 @@ export function prepare(): Promise<boolean> {
         sound: 'default',
         vibrationPattern: [0, 400, 200, 400],
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        bypassDnd: false,
+      });
+      // Messages get their own, one step quieter and with a shorter buzz. A
+      // reminder is something the person asked to be interrupted by at a
+      // named moment; a message is somebody else's timing, and giving both
+      // the same weight is how a chat app becomes one you mute.
+      await Notifications.setNotificationChannelAsync(CHANNELS.message, {
+        name: 'Messages',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'default',
+        vibrationPattern: [0, 250],
+        // PRIVATE: the sender's name shows on a locked screen, the message
+        // body does not. A phone on a desk should not read out a private
+        // conversation to whoever walks past it.
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
         bypassDnd: false,
       });
     }
@@ -164,6 +197,11 @@ export async function sync(reminders: Reminder[]): Promise<number> {
       // alarm was set for.
       if (handle) await Notifications.cancelScheduledNotificationAsync(handle);
       await Notifications.scheduleNotificationAsync({
+        // The reminder's own id, not a generated one. Android uses this as
+        // the notification's tag, and the server sends its push under the
+        // same tag — so a reminder that both rings locally and arrives over
+        // the network replaces itself rather than appearing twice.
+        identifier: reminder.id,
         content: {
           title: reminder.title || 'Reminder',
           // `due_label` is the server's own phrasing of the time — "Today at
@@ -176,7 +214,7 @@ export async function sync(reminders: Reminder[]): Promise<number> {
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
           date: new Date(reminder.due_at),
-          channelId: CHANNEL,
+          channelId: CHANNELS.reminder,
         },
       });
     }),

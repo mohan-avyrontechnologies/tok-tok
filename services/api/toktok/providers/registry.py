@@ -15,6 +15,7 @@ from functools import lru_cache
 
 from toktok.config import Settings, get_settings
 from toktok.core import languages
+from toktok.providers.firebase import FirebasePushProvider
 from toktok.providers.interfaces import (
     AsrProvider,
     LlmProvider,
@@ -98,8 +99,9 @@ def get_push_provider() -> PushProvider:
     match settings.push_driver:
         case "stub":
             return StubPushProvider()
+        case "firebase":
+            return FirebasePushProvider(settings)
         case driver:
-            # The firebase adapter lands in P8.
             raise UnknownDriverError("push", driver)
 
 

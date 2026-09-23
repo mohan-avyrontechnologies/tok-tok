@@ -8,10 +8,14 @@ Delivery has two halves and neither knows about the other:
 
 - **In app** — a socket event into the owner's own room, so a browser or a
   phone that is open shows it immediately.
-- **Push** — through the existing ``PushProvider`` from the registry. That is
-  the stub today, which reports success without sending anything. When a real
-  driver is configured nothing in this file changes, which is the whole point
-  of putting it behind the protocol rather than calling a vendor here.
+- **Push** — through the ``PushProvider`` from the registry, for the owner who
+  is *not* connected. Which vendor that is never appears here; configure the
+  stub and nothing is sent, configure Firebase and a closed app rings.
+
+There is a third half, and it does not live on the server at all: the phone
+schedules its own alarm for every future reminder, so one fires with no
+network and no running app. Push covers what a device could not have known to
+schedule — a reminder created on the web while the phone was asleep.
 
 Both are best-effort. A reminder that fired is recorded as fired even if the
 push call failed, because the alternative — leaving it un-fired so the sweep
@@ -25,6 +29,7 @@ import datetime as dt
 from typing import Any
 
 import socketio
+from redis.asyncio import Redis
 from sqlalchemy import select
 
 from toktok.config import get_settings
@@ -35,7 +40,9 @@ from toktok.logging import get_logger
 from toktok.modules.reminders.service import ReminderService, due_reminders_query
 from toktok.providers.interfaces import PushProvider
 from toktok.providers.registry import get_push_provider
+from toktok.realtime import presence
 from toktok.realtime.broadcast import broadcast_reminder_due
+from toktok_worker.tasks.push import prune
 
 log = get_logger(__name__)
 
@@ -47,6 +54,11 @@ BATCH_SIZE = 200
 # Every reminder in the batch is a separate notification, so the body is the
 # title and nothing else. A reminder's title *is* its content.
 PUSH_TITLE = "Reminder"
+
+# The Android channel the app creates for reminders, at MAX importance so it
+# is a heads-up banner with a sound rather than a silent line in the shade.
+# Must match `CHANNELS.reminder` in apps/mobile/lib/alarms.ts.
+REMINDER_CHANNEL = "reminders"
 
 
 def _emitter() -> socketio.AsyncRedisManager:
@@ -134,6 +146,7 @@ async def sweep_due_reminders(ctx: dict[str, Any]) -> dict[str, Any]:
     if dispatched:
         emitter = _emitter()
         push = get_push_provider()
+        redis: Redis = ctx["redis"]
 
         for user_id, reminder_id, title, due_at, due_label, recurring in dispatched:
             try:
@@ -154,7 +167,14 @@ async def sweep_due_reminders(ctx: dict[str, Any]) -> dict[str, Any]:
                 )
 
             try:
-                await _push(push, user_id=user_id, reminder_id=reminder_id, title=title)
+                await _push(
+                    push,
+                    redis,
+                    user_id=user_id,
+                    reminder_id=reminder_id,
+                    title=title,
+                    due_label=due_label,
+                )
                 fired += 1
             except Exception as exc:
                 failed += 1
@@ -167,14 +187,38 @@ async def sweep_due_reminders(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"fired": fired, "failed": failed, "batch": len(dispatched)}
 
 
-async def _push(provider: PushProvider, *, user_id: str, reminder_id: str, title: str) -> None:
+async def _push(
+    provider: PushProvider,
+    redis: Redis,
+    *,
+    user_id: str,
+    reminder_id: str,
+    title: str,
+    due_label: str,
+) -> None:
     """Send to this user's registered devices, and prune the dead ones.
 
-    Tokens the provider reports as permanently invalid are deleted rather
-    than retried — a device that was uninstalled will never accept another
-    notification, and keeping its token means every future reminder pays for
-    a call that cannot succeed.
+    Only when they are not connected. Someone with the app open has already
+    been told twice — the socket event above put a banner on screen, and the
+    phone's own alarm is ringing — and a system notification arriving as the
+    third would be the point at which a reminder becomes an irritation.
+
+    ``tag`` is the reminder's own id, deliberately matching the identifier the
+    phone schedules its local alarm under. Android replaces a notification
+    that shares a tag rather than stacking it, so a reminder that both fires
+    locally and arrives over the network leaves one entry in the shade instead
+    of two. The two can still make a sound each in the moment they overlap;
+    that is the accepted cost of the alarm being the thing that works with no
+    network at all.
+
+    Tokens the provider reports as permanently invalid are deleted rather than
+    retried — a device that was uninstalled will never accept another
+    notification, and keeping its token means every future reminder pays for a
+    call that cannot succeed.
     """
+    if await presence.is_online(redis, user_id):
+        return
+
     async with session_scope() as db:
         tokens = list(
             (await db.scalars(select(Device.push_token).where(Device.user_id == user_id))).all()
@@ -190,20 +234,12 @@ async def _push(provider: PushProvider, *, user_id: str, reminder_id: str, title
         title=PUSH_TITLE,
         body=title,
         # Enough for the client to open straight to the reminder rather than
-        # to a list the user then has to search.
-        data={"type": "reminder", "reminder_id": reminder_id},
+        # to a list the user then has to search. `due_label` is the server's
+        # own phrasing of the time, so a client that shows it does not have to
+        # re-derive "Today at 5:30 PM" in the user's zone.
+        data={"type": "reminder", "reminder_id": reminder_id, "due_label": due_label},
+        channel=REMINDER_CHANNEL,
+        tag=reminder_id,
     )
 
-    if result.invalid_tokens:
-        async with session_scope() as db:
-            stale = (
-                await db.scalars(
-                    select(Device).where(
-                        Device.user_id == user_id,
-                        Device.push_token.in_(result.invalid_tokens),
-                    )
-                )
-            ).all()
-            for device in stale:
-                await db.delete(device)
-        log.info("reminders.pruned_devices", user_id=user_id, count=len(result.invalid_tokens))
+    await prune(result.invalid_tokens)

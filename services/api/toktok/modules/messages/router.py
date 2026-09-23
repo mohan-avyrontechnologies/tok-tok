@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
+from toktok.jobs import PUSH_MESSAGE, enqueue
 from toktok.modules.media.service import MediaService
 from toktok.modules.messages.schemas import (
     EditMessageRequest,
@@ -91,8 +92,10 @@ async def send_message(
     )
     if created:
         # Only on first creation. Re-broadcasting an idempotent retry would
-        # show the message twice on every other device.
+        # show the message twice on every other device — and re-notifying one
+        # would buzz a phone for a message it already has.
         await broadcast_message_new(sio, message)
+        await enqueue(PUSH_MESSAGE, message.id)
     return message
 
 

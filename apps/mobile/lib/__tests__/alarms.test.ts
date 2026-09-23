@@ -15,7 +15,6 @@ const NOW = Date.parse('2026-09-22T12:00:00Z');
 
 function reminder(overrides: Partial<Reminder> & { id: string }): Reminder {
   return {
-    id: overrides.id,
     title: 'A meeting with Rahul',
     due_at: new Date(NOW + 60 * 60 * 1000).toISOString(),
     due_label: 'Today at 5:30 PM',

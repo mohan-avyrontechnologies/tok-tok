@@ -11,3 +11,9 @@ dist/
 # source of truth.
 /android
 /ios
+
+# Firebase's Android config. It names the Firebase project this build talks to
+# and carries a per-project API key, so it belongs in the build environment
+# (`eas secret:create --type file`) rather than in the repository. Its absence
+# is handled: app.config.ts warns and the build ships without push.
+google-services.json
