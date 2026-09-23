@@ -20,6 +20,7 @@ from arq.connections import RedisSettings
 from toktok.config import get_settings
 from toktok.db.session import dispose_engine, init_engine
 from toktok.logging import configure_logging, get_logger
+from toktok.providers.registry import get_push_provider
 from toktok_worker.tasks.health import ping
 from toktok_worker.tasks.media import generate_thumbnail
 from toktok_worker.tasks.push import push_message
@@ -33,7 +34,24 @@ async def startup(ctx: dict[str, Any]) -> None:
     configure_logging(settings)
     init_engine(settings)
     ctx["settings"] = settings
-    log.info("worker.startup", env=settings.env)
+
+    # Build the push provider now, so a bad configuration is a worker that
+    # refuses to start and names the setting.
+    #
+    # Not fussiness. The sweep resolves the provider *after* it has marked a
+    # batch of reminders as fired — that ordering is deliberate, so a slow
+    # vendor cannot hold row locks — which means a driver that raises on
+    # construction would consume reminders and then die before either the
+    # socket event or the push went out. Once a minute, silently, with the
+    # rows already recorded as delivered. Failing here instead turns that into
+    # a deploy that does not come up, with `TOKTOK_FIREBASE_CREDENTIALS` in
+    # the first line of the log.
+    #
+    # `get_push_provider` is memoised, so this is also the only construction
+    # that ever happens.
+    push = get_push_provider()
+
+    log.info("worker.startup", env=settings.env, push_driver=push.name)
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:

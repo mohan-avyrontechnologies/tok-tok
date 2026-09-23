@@ -133,17 +133,28 @@ services:
       # notification, the worker is what sends it, and a credential should
       # live only in the process that uses it.
       #
-      # Leave the driver on `stub` and nothing is sent — reminders still ring
-      # from the phone's own alarm, messages arriving while the app is closed
-      # do not. Set both together: the adapter refuses to construct without a
-      # key, so a half-configured deploy fails at startup naming the setting
-      # rather than going quiet.
+      # These two are a pair, and the pairing is enforced: the adapter refuses
+      # to construct without a key, and the worker builds it during startup —
+      # so a deploy with the driver set and the credential missing does not
+      # come up, and says `TOKTOK_FIREBASE_CREDENTIALS` in its first log line.
+      # That is the intended behaviour. The alternative the ordering of the
+      # reminder sweep would otherwise produce is far worse: reminders marked
+      # as fired and then delivered by nothing, once a minute, quietly.
       #
-      # The value is the service account key from the Firebase console. Paste
-      # it base64-encoded — Render's environment editor is a textarea, and a
+      # So: on the first deploy after this, Render asks for the credential
+      # below. Supplying it is not optional any more.
+      #
+      # The value is the service account key from the Firebase console
+      # (Project settings -> Service accounts -> Generate new private key) —
+      # *not* the google-services.json the app is built with. Paste it
+      # base64-encoded: Render's environment editor is a textarea, and a
       # `private_key` whose newlines it reflows will not parse.
+      #
+      # To turn push off again, set the driver back to `stub`. Nothing is sent
+      # and reminders still ring from the phone's own alarm; only messages
+      # arriving while the app is closed go quiet.
       - key: TOKTOK_PUSH_DRIVER
-        value: stub
+        value: firebase
       - key: TOKTOK_FIREBASE_CREDENTIALS
         sync: false
 

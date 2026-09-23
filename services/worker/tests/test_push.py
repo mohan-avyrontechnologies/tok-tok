@@ -13,7 +13,10 @@ from typing import Any
 
 import pytest
 
-from toktok_worker.main import WorkerSettings
+from toktok.config import Settings
+from toktok.core.errors import ProviderError
+from toktok.providers.registry import reset_provider_cache
+from toktok_worker.main import WorkerSettings, startup
 from toktok_worker.tasks.push import MAX_BODY_CHARS, _body, _title
 
 
@@ -94,3 +97,49 @@ def test_the_task_is_registered_with_the_worker() -> None:
     """Queued by name from the API, so a missing registration is a job that
     is enqueued, never run, and never reported as failed."""
     assert "push_message" in {fn.__name__ for fn in WorkerSettings.functions}
+
+
+class TestStartupResolvesThePushProvider:
+    """A misconfigured driver must stop the worker, not the reminders.
+
+    The sweep resolves the provider *after* marking a batch as fired — that
+    ordering is deliberate, so a slow vendor cannot hold row locks. It means a
+    driver that raises on construction would consume reminders and then die
+    before either the socket event or the push went out: once a minute,
+    silently, with the rows already recorded as delivered.
+
+    Building it during startup converts that into a worker that does not come
+    up. These two tests are the only thing holding that ordering in place.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _hermetic(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Keep startup away from the database and the log configuration."""
+        monkeypatch.setattr("toktok_worker.main.init_engine", lambda settings: None)
+        monkeypatch.setattr("toktok_worker.main.configure_logging", lambda settings: None)
+        reset_provider_cache()
+
+    def _with(self, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> None:
+        settings = Settings(**overrides)
+        monkeypatch.setattr("toktok_worker.main.get_settings", lambda: settings)
+        monkeypatch.setattr("toktok.providers.registry.get_settings", lambda: settings)
+
+    async def test_refuses_to_start_with_a_driver_and_no_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._with(monkeypatch, push_driver="firebase")
+
+        with pytest.raises(ProviderError, match="TOKTOK_FIREBASE_CREDENTIALS"):
+            await startup({})
+
+        reset_provider_cache()
+
+    async def test_starts_with_the_stub(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The keyless default still has to boot."""
+        self._with(monkeypatch, push_driver="stub")
+
+        ctx: dict[str, Any] = {}
+        await startup(ctx)
+
+        assert ctx["settings"].push_driver == "stub"
+        reset_provider_cache()
