@@ -76,7 +76,17 @@ export async function register(): Promise<boolean> {
   // and this is the natural moment to ask — the person has just signed in and
   // the reason for the dialog is obvious. `prepare` is idempotent and also
   // creates the channels the server names in its payloads.
-  await alarms.prepare();
+  //
+  // Guarded like everything else that crosses into the native module: this is
+  // called from `applySession` without being awaited, so a rejection here
+  // surfaces as an unhandled promise rejection during sign-in rather than as
+  // anything to do with push.
+  try {
+    await alarms.prepare();
+  } catch (error) {
+    console.warn('[push] notification permission unavailable:', error);
+    return false;
+  }
 
   const token = await deviceToken();
   if (!token) return false;
@@ -140,9 +150,27 @@ export async function unregister(): Promise<void> {
  * Returns an unsubscribe, for the effect that set it up.
  */
 export function watchForRotation(): () => void {
-  const subscription = Notifications.addPushTokenListener((token) => {
-    if (typeof token.data !== 'string' || token.data === current) return;
-    void register();
-  });
-  return () => subscription.remove();
+  // Guarded, and the guard is the point.
+  //
+  // A build made without `google-services.json` has no initialised Firebase
+  // app, and merely *subscribing* to token changes reaches far enough into
+  // the native module to throw. This runs in an effect at the root of the
+  // tree, so an exception here does not degrade push — it unmounts the app
+  // and leaves a blank screen behind a splash that has already hidden, with
+  // nothing on it to say why.
+  //
+  // Which is the whole reason this module exists in the shape it does: push
+  // is the optional half of delivery, and no part of it is allowed to be
+  // load-bearing for the app starting.
+  try {
+    const subscription = Notifications.addPushTokenListener((token) => {
+      if (typeof token.data !== 'string' || token.data === current) return;
+      void register();
+    });
+    return () => subscription.remove();
+  } catch (error) {
+    console.warn('[push] cannot watch for token rotation:', error);
+    // A no-op unsubscribe, so the caller's cleanup stays uniform.
+    return () => {};
+  }
 }
