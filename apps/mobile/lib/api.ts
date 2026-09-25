@@ -45,6 +45,15 @@ export function errorMessage(error: unknown, fallback = 'Something went wrong.')
   return fallback;
 }
 
-/** Shown when fetch rejects outright, so the message names a cause worth checking. */
+/**
+ * Shown when fetch rejects outright — no status, no body, nothing to read.
+ *
+ * Deliberately vague about the cause, having been specific and wrong. It used
+ * to say "check that the API address is right for this device", which is a
+ * sound guess during development and a bad one afterwards: a shipped build's
+ * address does not change, so the sentence sends somebody hunting for a
+ * configuration bug that cannot exist. The far likelier cause is a server that
+ * is still waking, and the honest instruction for that is to try again.
+ */
 export const UNREACHABLE =
-  'Cannot reach Tok-Tok. Check your connection, and that the API address is right for this device.';
+  'Could not reach Tok-Tok. It may still be waking up — try again in a moment.';

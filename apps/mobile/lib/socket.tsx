@@ -78,17 +78,32 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
     const socket: TypedSocket = io(WS_URL, {
       path: SOCKET_PATH,
-      // WebSocket only. The polling fallback exists for browsers behind
-      // proxies that block upgrades; on a phone it mostly serves to mask a
-      // misconfigured host behind a slow, chatty transport.
-      transports: ['websocket'],
+      // WebSocket first, polling behind it. This used to be websocket-only,
+      // on the reasoning that a polling fallback mostly hides a misconfigured
+      // host behind a slow, chatty transport. That reasoning was wrong, and
+      // the way it was wrong is the point: when an upgrade cannot complete —
+      // a carrier that interferes with them, a captive portal, a corporate
+      // Wi-Fi — a client with nothing to fall back to does not degrade. It
+      // sits at "Offline" forever, on a network where every ordinary request
+      // is succeeding, and there is no way to tell that from a server that
+      // is down.
+      //
+      // Polling is worse in every respect except the one that matters: it
+      // works. Socket.IO upgrades to WebSocket by itself the moment it can,
+      // so the cost is paid only where the good transport is unavailable.
+      transports: ['websocket', 'polling'],
       // Read the token fresh on every attempt. A reconnect after the access
       // token rotated must not present the expired one it was created with.
       auth: (cb) => cb({ token: getAccessToken() }),
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 5_000,
-      timeout: 10_000,
+      // Was 10s, which is shorter than a free-tier container takes to wake.
+      // The connect handler queries the database before it accepts anyone, so
+      // the first attempt after an idle period is paying for a cold server
+      // and a cold database at once. Retries would eventually get there, but
+      // every failed attempt shows the person an offline banner first.
+      timeout: 30_000,
     });
 
     socket.on('connect', () => {
