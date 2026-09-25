@@ -69,4 +69,17 @@ COPY --from=build --chown=nextjs:nextjs /repo/apps/web/public ./apps/web/public
 USER nextjs
 EXPOSE 3000
 
+# Bind every interface, explicitly.
+#
+# Next's standalone server listens on `process.env.HOSTNAME` and falls back to
+# 0.0.0.0 only when it is unset — and every Kubernetes-derived platform sets
+# HOSTNAME to the *pod name*. So the server came up bound to one interface
+# named after a pod, the platform's port probe took five minutes to find it on
+# the first deploy, and after the container hibernated and woke it never found
+# it at all. The symptom is a service the dashboard calls live, whose logs say
+# "Ready", answering every request with 502.
+#
+# PORT is left to the platform, which supplies it; this only fixes the address.
+ENV HOSTNAME=0.0.0.0
+
 CMD ["node", "apps/web/server.js"]
