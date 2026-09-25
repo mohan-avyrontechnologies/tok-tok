@@ -82,6 +82,24 @@ services:
         sync: false
       - key: TOKTOK_S3_SECRET_KEY
         sync: false
+      # --- background work ---
+      # The worker runs inside this process. Render has no free tier for
+      # background workers, so the separate `toktok-worker` service the block
+      # below describes cannot be created on a free account — and without a
+      # worker there is no push and no reminder sweep at all.
+      #
+      # Set this to false and deploy the worker separately as soon as there is
+      # a plan for it; nothing else changes. See toktok/embedded_worker.py for
+      # what the arrangement costs.
+      - key: TOKTOK_RUN_WORKER_IN_API
+        value: "true"
+      # --- push ---
+      # Lives here rather than on the worker for as long as the worker lives
+      # here. The credential belongs in the process that sends.
+      - key: TOKTOK_PUSH_DRIVER
+        value: firebase
+      - key: TOKTOK_FIREBASE_CREDENTIALS
+        sync: false
       # --- speech ---
       # Leave the driver on `stub` and this key unset, and the stack runs
       # keyless: transcription returns placeholder text rather than failing.
@@ -93,6 +111,16 @@ services:
         sync: false
 
   # --- Worker: reminder sweeps and anything else queued --------------------
+  #
+  # NOT CURRENTLY DEPLOYED. Render has no free instance type for background
+  # workers, so a blueprint sync on a free account skips this block and the
+  # only symptom is silence: no push, no reminders firing, and an API that
+  # looks perfectly healthy. The work runs inside the API instead — see
+  # TOKTOK_RUN_WORKER_IN_API above.
+  #
+  # Kept here, intact, because this is the right shape the moment there is a
+  # paid plan for it. Enabling it is two changes: set TOKTOK_RUN_WORKER_IN_API
+  # to false on the API, and give this a plan Render will accept.
   - type: worker
     name: toktok-worker
     runtime: docker

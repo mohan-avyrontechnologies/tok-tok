@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
+from toktok import embedded_worker
 from toktok.api.errors import register_exception_handlers
 from toktok.api.v1 import api_v1
 from toktok.config import Settings, get_settings
@@ -49,10 +50,24 @@ def create_app(
         init_engine(settings)
         app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
         app.state.sio = sio if sio is not None else create_sio(settings)
-        log.info("api.startup", env=settings.env, version=VERSION)
+
+        # Optionally host the queue here too. Started after the engine and
+        # Redis exist, because its jobs use both.
+        worker = None
+        if settings.run_worker_in_api:
+            worker = embedded_worker.start(settings)
+
+        log.info(
+            "api.startup",
+            env=settings.env,
+            version=VERSION,
+            embedded_worker=settings.run_worker_in_api,
+        )
         try:
             yield
         finally:
+            if worker is not None:
+                await embedded_worker.stop(*worker)
             await app.state.redis.aclose()
             await close_presence_redis()
             await dispose_engine()

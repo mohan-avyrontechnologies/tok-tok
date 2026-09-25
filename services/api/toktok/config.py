@@ -126,6 +126,18 @@ class Settings(BaseSettings):
     default_language: str = "en-IN"
     supported_languages: CsvList = Field(default_factory=lambda: ["en-IN", "hi-IN", "te-IN"])
 
+    # --- background work ---
+    # Host the ARQ worker inside the API process instead of running it as its
+    # own service. Off by default, because a separate worker is the right
+    # shape: the API enqueues by name, never imports a task, and a slow job
+    # cannot touch request latency.
+    #
+    # Turned on where there is nowhere to put a second service — Render has no
+    # free tier for background workers, so the real choice there is not "one
+    # process or two" but "one process or no worker at all", and no worker
+    # means no push and no reminders. See toktok/embedded_worker.py.
+    run_worker_in_api: bool = False
+
     # --- observability ---
     log_level: str = "INFO"
     log_json: bool = False
