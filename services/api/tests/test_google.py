@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from google.genai import errors as genai_errors
+from google.genai import types
 
 from toktok.config import Settings
 from toktok.core.errors import ProviderError
@@ -187,7 +188,17 @@ class TestExtract:
 
     @pytest.mark.parametrize(
         ("status", "expected"),
-        [(401, "credentials"), (403, "credentials"), (429, "busy"), (400, "Could not read")],
+        [
+            (401, "credentials"),
+            (403, "credentials"),
+            (429, "busy"),
+            (400, "Could not read"),
+            # A model this key cannot reach gets its own sentence. It is the
+            # failure that actually happened in production — a 2.5 model on a
+            # key issued after Google restricted them — and the generic
+            # sentence sent us hunting through request shapes for hours.
+            (404, "no model by that name"),
+        ],
     )
     async def test_failures_say_something_actionable(
         self, provider_with: Any, status: int, expected: str
@@ -196,6 +207,38 @@ class TestExtract:
 
         with pytest.raises(ProviderError, match=expected):
             await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+
+class TestThinkingBudget:
+    """Gemini 3 thinks whether or not you want it to, and bills it to you.
+
+    Both of these guard the same silent failure: a response that comes back
+    empty because reasoning spent the caller's entire token budget before a
+    single word of answer was written. Nothing raises — `extract` just reports
+    that Gemini returned nothing to read, for every request, forever.
+    """
+
+    async def test_reasoning_does_not_eat_the_callers_budget(self, provider_with: Any) -> None:
+        provider, models = provider_with(FakeModels())
+
+        await provider.extract(system="s", prompt="p", schema=SCHEMA, max_tokens=400)
+
+        assert models.generate_kwargs is not None
+        # The caller asked for 400 tokens of answer and must still be able to
+        # get 400 tokens of answer.
+        assert models.generate_kwargs["config"].max_output_tokens > 400
+
+    async def test_thinking_is_kept_short(self, provider_with: Any) -> None:
+        """Every call here is a one-sentence extraction. Deep reasoning buys
+        nothing and costs the only thing somebody watching a spinner sees."""
+        provider, models = provider_with(FakeModels())
+
+        await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+        assert models.generate_kwargs is not None
+        thinking = models.generate_kwargs["config"].thinking_config
+        assert thinking is not None
+        assert thinking.thinking_level == types.ThinkingLevel.LOW
 
 
 class TestEmbed:

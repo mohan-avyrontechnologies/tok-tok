@@ -51,6 +51,15 @@ log = get_logger(__name__)
 # passage answering it are embedded differently on purpose.
 _TASK_TYPES = {"document": "RETRIEVAL_DOCUMENT", "query": "RETRIEVAL_QUERY"}
 
+# Gemini 3 thinks before it answers and cannot be told not to; the most it
+# accepts is "think less". Thinking is billed against `max_output_tokens`,
+# which the API treats as a hard cutoff over thinking *and* output together —
+# so a caller asking for a 400-token summary gets its whole budget eaten by
+# reasoning and an empty response back. Callers say how much answer they need,
+# as `LlmProvider` promises; this is the room the reasoning takes on top, and
+# absorbing it here is why no caller has to know Gemini does this.
+_THINKING_HEADROOM = 2048
+
 
 def _unit(values: list[float]) -> list[float]:
     """Scale a vector to length 1.
@@ -147,7 +156,14 @@ class GoogleLlmProvider:
                     system_instruction=system,
                     response_mime_type="application/json",
                     response_schema=_closed(schema),
-                    max_output_tokens=max_tokens,
+                    max_output_tokens=max_tokens + _THINKING_HEADROOM,
+                    # Every call here is a short structured extraction — one
+                    # sentence to an intent, six passages to an answer. Deep
+                    # reasoning buys nothing on those and costs the one thing
+                    # a person waiting on a spinner notices. LOW rather than
+                    # MINIMAL because the flash models document LOW; MINIMAL
+                    # is not offered by all of them.
+                    thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
                 ),
             )
         except genai_errors.ClientError as exc:
@@ -251,4 +267,9 @@ class GoogleLlmProvider:
             return "Gemini rejected our credentials."
         if status == 429:
             return "Gemini is busy. Try again in a moment."
+        if status == 404:
+            # A model the key cannot reach. Named, because the generic
+            # sentence sent us looking at request shapes and schemas for
+            # hours when the answer was one setting.
+            return "Gemini has no model by that name for this key."
         return "Could not read that just now. Try again."

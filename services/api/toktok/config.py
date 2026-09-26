@@ -124,7 +124,16 @@ class Settings(BaseSettings):
     # The only configured provider that serves embeddings, so document search
     # depends on this driver specifically — see providers/google.py.
     google_api_key: str | None = None
-    google_model: str = "gemini-2.5-flash"
+    # Not a 2.5 model. Google restricted the 2.5 generation to projects that
+    # had already been calling them, so a key issued today gets a 4xx on every
+    # generateContent while embeddings keep working — which reads as "the AI
+    # is broken" rather than as a model that is not there. That is exactly how
+    # it presented: voice, reminders and document answers all failed at once
+    # while uploads indexed fine.
+    google_model: str = "gemini-3.8-flash"
+    # Embeddings are a separate lineage and this one is still current. It also
+    # cannot be changed casually: `document_chunks.embedding` is Vector(1536),
+    # and a model with a different width means re-embedding every document.
     google_embedding_model: str = "gemini-embedding-001"
     # Shorter than Sarvam's, for the same reason as Firebase's: somebody is
     # watching a spinner, and a prompt refusal they can retry is worth more
