@@ -536,8 +536,18 @@ def _match_recurrence(text: str) -> tuple[Recurrence, re.Match[str]] | None:
 # ---------------------------------------------------------------------------
 # One-off times
 # ---------------------------------------------------------------------------
+# "in 30 minutes", "after 10 minutes", "after an hour".
+#
+# Both prepositions, because both are ordinary English and Indian English
+# leans on "after" — "remind me after 10 minutes" is at least as common as
+# "in 10 minutes", and it read as no time at all. The word was then left in
+# the title, so the card was called "After 10 minutes that I have a call with
+# a client" and the app asked when to fire it.
+#
+# "after" cannot swallow "day after tomorrow": what follows it here must be a
+# number or "a"/"an"/"half an", and "tomorrow" is none of those.
 _IN_DURATION = re.compile(
-    r"\bin\s+(?:(?P<count>\d+)|(?P<word>a|an|half\s+an))\s*"
+    r"\b(?:in|after)\s+(?:(?P<count>\d+)|(?P<word>a|an|half\s+an))\s*"
     rf"(?P<unit>minute|min|hour|hr|day|week)s?\b{_AT_CLOCK}",
     _FLAGS,
 )
@@ -792,6 +802,20 @@ _TITLE_LEAD = re.compile(
     r"^(?:that\s+i\s+(?:have\s+to|need\s+to|should)|to|about|of|for|that|i\s+(?:have\s+to|need\s+to|should))\b",
     _FLAGS,
 )
+# A day word left stranded at the front, when the time was expressed some
+# other way in the same sentence. "Remind me today after 10 minutes that I
+# have a call with a client" is answered by the duration, so "after 10
+# minutes" is what gets cut — and "today" survives into the title, which then
+# reads "Today that I have a call with a client".
+#
+# Only stripped when what follows is plainly the rest of the instruction, so
+# a title the speaker actually began with a day word keeps it. "About today's
+# standup" must not become "'s standup", and a reminder genuinely called
+# "Tomorrow's release" must stay named that.
+_STRANDED_DAY = re.compile(
+    r"^(?:today|tonight|tomorrow|tmrw)\b(?=\s+(?:that|to|about|i)\b|\s*$)",
+    _FLAGS,
+)
 # Noise people open a sentence with before getting to the point. Speech
 # translation reproduces it faithfully — "Ah, remind me...", "So remind
 # me...", "Umm okay remind me..." — and a fixed list of openers is never
@@ -844,6 +868,9 @@ def clean_title(raw: str) -> str:
     cleaned = re.sub(r"\s+", " ", raw or "").strip(_EDGE)
     # Two passes: "remind me to about the bill" leaves "to about the bill"
     # once the time is cut, and one strip only removes "to".
+    # The day word goes first, because stripping it exposes the connective
+    # behind it — "today that I have a call" has to lose both, in that order.
+    cleaned = _STRANDED_DAY.sub("", cleaned, count=1).strip(_EDGE)
     for _ in range(2):
         cleaned = _TITLE_LEAD.sub("", cleaned, count=1).strip(_EDGE)
     cleaned = _TRAILING_FILLER.sub("", cleaned).strip(_EDGE)

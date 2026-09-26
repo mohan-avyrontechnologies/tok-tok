@@ -609,3 +609,65 @@ class TestTheClockSaidAwayFromItsDate:
 
         assert result.due_at is None
         assert result.needs_clarification is True
+
+
+class TestDurationsSaidWithAfter:
+    """ "Remind me today after 10 minutes that I have a call with a client."
+
+    Only "in" was understood. "After" is ordinary English and the commoner
+    phrasing in Indian English, and it read as no time at all — so the words
+    stayed in the title, the card was called "After 10 minutes that I have a
+    call with a client", and the app asked when to fire it.
+    """
+
+    @pytest.mark.parametrize(
+        ("said", "minutes"),
+        [
+            ("Remind me after 10 minutes that I have a call with a client", 10),
+            ("Remind me in 10 minutes that I have a call with a client", 10),
+            ("Remind me after an hour to call the client", 60),
+            ("Remind me after half an hour to check the build", 30),
+        ],
+    )
+    def test_both_prepositions_read_the_same(self, said: str, minutes: int) -> None:
+        result = parse(said)
+
+        assert result.needs_clarification is False
+        assert result.due_at == NOW + dt.timedelta(minutes=minutes)
+
+    def test_the_day_word_does_not_survive_into_the_title(self) -> None:
+        """ "today" is not part of the span the duration matched.
+
+        The time came from "after 10 minutes", so that is what gets cut, and
+        "today" was left stranded at the front of the title.
+        """
+        result = parse("Remind me today after 10 minutes that I have a call with a client.")
+
+        assert result.due_at == NOW + dt.timedelta(minutes=10)
+        assert result.title == "I have a call with a client"
+
+    @pytest.mark.parametrize(
+        ("said", "expected"),
+        [
+            ("Remind me in 10 minutes about todays standup", "Todays standup"),
+            ("Remind me in 10 minutes about tomorrows release notes", "Tomorrows release notes"),
+        ],
+    )
+    def test_a_title_that_genuinely_begins_with_a_day_word_keeps_it(
+        self, said: str, expected: str
+    ) -> None:
+        """The line the stranding fix must not cross."""
+        assert parse(said).title == expected
+
+    def test_after_cannot_swallow_the_day_after_tomorrow(self) -> None:
+        """ "day after tomorrow" contains "after" and is not a duration.
+
+        What follows "after" has to be a number or "a"/"an"/"half an", and
+        "tomorrow" is none of those — but it is worth a test, because the day
+        this pattern is loosened is the day that stops being true.
+        """
+        due = local(parse("Remind me the day after tomorrow at 9 AM to call the bank").due_at)
+
+        assert (due.hour, due.minute) == (9, 0)
+        # NOW is Sunday 20 September; the day after tomorrow is the 22nd.
+        assert due.date() == dt.date(2026, 9, 22)

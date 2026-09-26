@@ -7,7 +7,8 @@
  * a tab would lose the back gesture that Android users expect to close it.
  */
 import { Tabs } from 'expo-router';
-import { Platform, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Waveform } from '@/components/brand';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -64,8 +65,12 @@ function TabIcon({
   );
 }
 
+// The tabs themselves, before anything the system reserves underneath them.
+const TAB_CONTENT_HEIGHT = 56;
+
 export default function AppLayout() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
 
   return (
     <Tabs
@@ -76,10 +81,20 @@ export default function AppLayout() {
         tabBarStyle: {
           backgroundColor: theme.color.surface,
           borderTopColor: theme.color.ruleSoft,
-          // Tall enough to clear the gesture bar without the icons sitting on
-          // it. Android's own inset handling covers the rest.
-          height: Platform.OS === 'android' ? 64 : 84,
+          // Measured, not assumed. This was a fixed 64 on Android with a
+          // comment saying the platform handled the rest — it does not.
+          // Android 15 draws every app edge to edge, so the navigation bar
+          // sits *over* the app rather than beside it, and the three system
+          // buttons landed directly on top of the tab labels.
+          //
+          // The inset is whatever that device reserves: tall for three
+          // buttons, short for a gesture pill, zero where the bar is hidden.
+          // Adding it to both the height and the bottom padding lifts the
+          // icons clear while the bar's own background still reaches the
+          // bottom of the screen, so nothing shows through beneath it.
+          height: TAB_CONTENT_HEIGHT + insets.bottom,
           paddingTop: 8,
+          paddingBottom: insets.bottom,
         },
       }}
     >
