@@ -19,6 +19,29 @@ export interface ApiError {
   message: string;
 }
 
+/**
+ * Endpoints that establish a session rather than requiring one.
+ *
+ * None of these read an Authorization header: sign-in and registration have
+ * no token yet, and refresh authenticates with the refresh token in its body.
+ * Attaching one would be merely pointless on web — but on native it was a
+ * deadlock. `getAccessToken` there waits for the launch refresh to finish
+ * before it answers, and the launch refresh is one of these requests: it
+ * waited for the token, the token waited for it, and the app hung on the
+ * splash screen for ever.
+ *
+ * Keyed on the schema path rather than the URL, so it cannot drift from the
+ * generated routes: a renamed endpoint stops matching here and fails a
+ * typecheck rather than silently losing its exemption.
+ */
+const SESSION_ESTABLISHING: ReadonlySet<string> = new Set<keyof paths>([
+  '/v1/auth/login',
+  '/v1/auth/register',
+  '/v1/auth/refresh',
+  '/v1/auth/password/reset',
+  '/health',
+]);
+
 export interface CreateApiOptions {
   baseUrl: string;
   /**
@@ -48,7 +71,12 @@ export function createApi({
   const client = createClient<paths>({ baseUrl, credentials });
 
   const auth: Middleware = {
-    async onRequest({ request }) {
+    async onRequest({ request, schemaPath }) {
+      // Asked for *after* the exemption, never before: on native this call
+      // blocks until the session is known, and the requests that establish
+      // the session must not wait on their own result.
+      if (SESSION_ESTABLISHING.has(schemaPath)) return request;
+
       const token = await getAccessToken?.();
       if (token) request.headers.set('Authorization', `Bearer ${token}`);
       return request;

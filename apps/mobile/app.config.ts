@@ -6,6 +6,30 @@
  * This layer adds the one thing that cannot be static: which backend the
  * build talks to.
  *
+ * ## Why runtimeVersion uses the fingerprint policy
+ *
+ * `app.json` cannot hold a comment, so the reasoning lives here.
+ *
+ * An over-the-air update replaces the JavaScript in an installed app without
+ * a new APK, which is the whole point — a one-line fix should not cost a
+ * twenty-minute rebuild and a reinstall. `runtimeVersion` is what decides
+ * which installed builds an update is allowed to reach, and getting it wrong
+ * ships a crash rather than a fix.
+ *
+ * `eas update:configure` defaults to the `appVersion` policy, which keys on
+ * the `version` field — "0.1.0" here. That field does not change when
+ * `versionCode` does, so every build this project has ever made shares one
+ * runtime version, and an update built against a new native module would be
+ * offered to builds that do not contain it. The JavaScript would load, call
+ * into a module that is not there, and crash on a phone that was working
+ * five minutes earlier.
+ *
+ * `fingerprint` hashes the native project instead. Change only JavaScript
+ * and the hash holds, so the update ships everywhere instantly. Add a native
+ * module or a permission and the hash moves on its own, the update stops
+ * being offered to older builds, and a new APK becomes required — which is
+ * the correct answer, arrived at without anyone having to remember a rule.
+ *
  * The rule it enforces is narrow and worth stating plainly. A debug build
  * run from Expo Go may fall back to the emulator's loopback alias, because
  * that is where a developer's API actually is. A build that produces an

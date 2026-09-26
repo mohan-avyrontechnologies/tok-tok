@@ -9,7 +9,7 @@
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.toktok.app",
-      "versionCode": 12,
+      "versionCode": 13,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",
@@ -21,7 +21,10 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.USE_EXACT_ALARM"
-      ]
+      ],
+      "runtimeVersion": {
+        "policy": "fingerprint"
+      }
     },
     "ios": {
       "supportsTablet": true,
@@ -60,6 +63,9 @@
         "projectId": "92972282-a313-4902-b875-7a606017632f"
       }
     },
-    "owner": "abhilash55"
+    "owner": "abhilash55",
+    "updates": {
+      "url": "https://u.expo.dev/92972282-a313-4902-b875-7a606017632f"
+    }
   }
 }
