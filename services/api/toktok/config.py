@@ -130,7 +130,13 @@ class Settings(BaseSettings):
     # is broken" rather than as a model that is not there. That is exactly how
     # it presented: voice, reminders and document answers all failed at once
     # while uploads indexed fine.
-    google_model: str = "gemini-3.8-flash"
+    # Lite, and not as a compromise. Every call this app makes is a short
+    # structured extraction — one sentence to an intent, six passages to an
+    # answer — and the heavier flash model is built for long-horizon agent
+    # work none of that resembles. It was also visibly contended: a third of
+    # requests came back 429 or 503 while the lite tier sat idle. Cheaper,
+    # faster, higher quota, and no worse at the job.
+    google_model: str = "gemini-3.5-flash-lite"
     # Embeddings are a separate lineage and this one is still current. It also
     # cannot be changed casually: `document_chunks.embedding` is Vector(1536),
     # and a model with a different width means re-embedding every document.
