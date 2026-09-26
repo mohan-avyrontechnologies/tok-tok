@@ -122,6 +122,79 @@ class TestSchemaTranslation:
         assert "$schema" not in _closed(nested)["properties"]["when"]
 
 
+class TestNullableTranslation:
+    """`["string", "null"]` is how JSON Schema says "or null". Gemini has no
+    such thing, and the SDK rejects it *before sending anything* — so an
+    untranslated union is not a 400 from Google, it is an exception inside the
+    client library, which escaped as a bare 500.
+
+    That is what broke every reminder: `REMINDER_SCHEMA` marks four fields
+    nullable, voice routing and documents mark none, and only reminders
+    failed. These tests are the reason the whole class stays fixed rather
+    than the four fields that happened to be reported.
+    """
+
+    def test_a_nullable_type_becomes_a_flag(self) -> None:
+        assert _closed({"type": ["string", "null"]}) == {"type": "string", "nullable": True}
+
+    def test_nullability_is_translated_inside_properties(self) -> None:
+        translated = _closed(
+            {"type": "object", "properties": {"due_at": {"type": ["string", "null"]}}}
+        )
+        assert translated["properties"]["due_at"] == {"type": "string", "nullable": True}
+
+    def test_a_nullable_object_keeps_its_own_properties(self) -> None:
+        """The recurrence field: nullable *and* a nested object."""
+        translated = _closed(
+            {
+                "type": ["object", "null"],
+                "properties": {"freq": {"type": "string"}},
+                "required": ["freq"],
+            }
+        )
+        assert translated["type"] == "object"
+        assert translated["nullable"] is True
+        assert translated["properties"] == {"freq": {"type": "string"}}
+        assert translated["required"] == ["freq"]
+
+    def test_a_plain_type_is_left_alone(self) -> None:
+        assert _closed({"type": "string"}) == {"type": "string"}
+
+    def test_a_union_gemini_cannot_express_is_refused_out_loud(self) -> None:
+        """Gemini has `any_of`, but nothing here uses a real union. Guessing
+        at an encoding no test exercises is how the next silent break gets
+        written."""
+        with pytest.raises(ProviderError, match="union type"):
+            _closed({"type": ["string", "integer"]})
+
+    @pytest.mark.parametrize(
+        "name",
+        ["REMINDER_SCHEMA", "INTENT_SCHEMA", "ANSWER_SCHEMA", "SUMMARY_SCHEMA"],
+    )
+    def test_every_shipped_schema_survives_the_sdk(self, name: str) -> None:
+        """The test that would have caught this, and the one that keeps
+        catching it: hand each real schema to the SDK's own converter and
+        require that it builds a request.
+
+        Asserting on `_closed`'s output alone would only prove it matches
+        what we currently believe Gemini wants.
+        """
+        from google.genai import _transformers
+
+        from toktok.core.intent import INTENT_SCHEMA
+        from toktok.core.reminders import REMINDER_SCHEMA
+        from toktok.modules.documents.service import ANSWER_SCHEMA, SUMMARY_SCHEMA
+
+        schemas = {
+            "REMINDER_SCHEMA": REMINDER_SCHEMA,
+            "INTENT_SCHEMA": INTENT_SCHEMA,
+            "ANSWER_SCHEMA": ANSWER_SCHEMA,
+            "SUMMARY_SCHEMA": SUMMARY_SCHEMA,
+        }
+        converted = _transformers.t_schema(None, _closed(dict(schemas[name])))
+        assert converted is not None
+
+
 class TestNormalisation:
     def test_a_vector_is_scaled_to_unit_length(self) -> None:
         assert math.isclose(sum(v * v for v in _unit([3.0, 4.0])), 1.0, rel_tol=1e-9)
@@ -184,6 +257,25 @@ class TestExtract:
         provider, _ = provider_with(FakeModels(text="not json"))
 
         with pytest.raises(ProviderError, match="unreadable"):
+            await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+    async def test_a_schema_the_sdk_refuses_is_not_a_crash(self, provider_with: Any) -> None:
+        """The SDK raises pydantic's own error, which is neither a ClientError
+        nor a ServerError. It used to escape the handler and FastAPI answered
+        with plain-text "Internal Server Error"."""
+        import pydantic
+
+        class Shape(pydantic.BaseModel):
+            count: int
+
+        try:
+            Shape(count="not a number")
+        except pydantic.ValidationError as raised:
+            rejection = raised
+
+        provider, _ = provider_with(FakeModels(raises=rejection))
+
+        with pytest.raises(ProviderError, match="could not be prepared"):
             await provider.extract(system="s", prompt="p", schema=SCHEMA)
 
     @pytest.mark.parametrize(

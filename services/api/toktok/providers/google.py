@@ -34,6 +34,7 @@ import json
 import math
 from typing import Any, Literal
 
+import pydantic
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -87,13 +88,38 @@ def _detail(exc: genai_errors.APIError) -> str:
     return str(getattr(exc, "message", "") or exc)[:400]
 
 
+def _nullable(declared: list[Any]) -> dict[str, Any]:
+    """`["string", "null"]` in Gemini's dialect.
+
+    JSON Schema says "or null" by listing null as a second type. Gemini's
+    schema has a single ``type`` and a separate ``nullable`` flag, and the SDK
+    validates that before any request goes out — so an untranslated union does
+    not come back as a 400 from Google, it raises inside the client library.
+    Which is how this arrived: every reminder returned a bare 500, because
+    `REMINDER_SCHEMA` marks four fields nullable and nothing translated them.
+    """
+    concrete = [item for item in declared if item != "null"]
+    if len(concrete) > 1:
+        # Gemini has `any_of` for this, but nothing here uses a genuine union
+        # and guessing at an encoding nobody exercises is how the next silent
+        # break gets written. Refused out loud instead.
+        raise ProviderError(f"Gemini cannot express the union type {declared!r}.")
+    if not concrete:
+        return {"type": "null"}
+    return {"type": concrete[0], "nullable": True}
+
+
 def _closed(schema: dict[str, Any]) -> dict[str, Any]:
-    """The caller's schema, minus the keywords Gemini rejects.
+    """The caller's schema, in the dialect Gemini actually accepts.
 
     Gemini's structured-output schema is a subset of JSON Schema: it has no
     ``additionalProperties``, no ``$schema``, no ``$ref``. Sending them is a
     400 rather than something ignored, so they are stripped here instead of
     every caller having to keep two dialects in mind.
+
+    Nullable fields are rewritten rather than stripped — see ``_nullable``.
+    The callers' schemas are written in plain JSON Schema on purpose, because
+    they are shared with the Anthropic adapter, which takes them as-is.
 
     Returns a copy — the schemas in ``core/`` are module-level constants
     shared by every request, and a function that looks like it only reads
@@ -103,6 +129,9 @@ def _closed(schema: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in schema.items():
         if key in unsupported:
+            continue
+        if key == "type" and isinstance(value, list):
+            result.update(_nullable(value))
             continue
         if isinstance(value, dict):
             result[key] = _closed(value)
@@ -180,6 +209,18 @@ class GoogleLlmProvider:
             raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
         except genai_errors.APIError as exc:
             raise ProviderError("Could not reach Gemini. Try again.") from exc
+        except pydantic.ValidationError as exc:
+            # The SDK validates the schema into its own types before sending
+            # anything, so a schema it will not accept raises here rather than
+            # coming back as a status code. That is our bug, not Google's, and
+            # it used to escape the handler entirely: every reminder returned a
+            # bare 500 with "Internal Server Error" in plain text.
+            #
+            # Logged at error because it means a schema in `core/` is written
+            # in a dialect `_closed` does not yet translate, and nothing else
+            # will ever say so.
+            log.error("gemini.schema_rejected", error=str(exc)[:400])
+            raise ProviderError("That request could not be prepared for Gemini.") from exc
 
         text = (response.text or "").strip()
         if not text:
