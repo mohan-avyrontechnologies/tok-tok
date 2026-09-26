@@ -69,6 +69,15 @@ def _unit(values: list[float]) -> list[float]:
     return [value / magnitude for value in values]
 
 
+def _detail(exc: genai_errors.APIError) -> str:
+    """Gemini's own description of what it refused.
+
+    Truncated: a rejected schema can come back with the whole schema echoed
+    inside the message, and a log line is not the place for that.
+    """
+    return str(getattr(exc, "message", "") or exc)[:400]
+
+
 def _closed(schema: dict[str, Any]) -> dict[str, Any]:
     """The caller's schema, minus the keywords Gemini rejects.
 
@@ -143,8 +152,12 @@ class GoogleLlmProvider:
             )
         except genai_errors.ClientError as exc:
             # 4xx: our key, our quota, or our request. Logged without the
-            # prompt — it is somebody's message.
-            log.warning("gemini.rejected", status=exc.code)
+            # prompt — it is somebody's message. Gemini's own sentence is
+            # logged too: on a 400 it names the field it would not accept,
+            # and without it every malformed request looks identical from
+            # the outside. It describes our request shape, not the text we
+            # sent, which is why it is safe to keep here.
+            log.warning("gemini.rejected", status=exc.code, detail=_detail(exc))
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.ServerError as exc:
             log.warning("gemini.unavailable", status=exc.code)
@@ -212,7 +225,7 @@ class GoogleLlmProvider:
                 ),
             )
         except genai_errors.ClientError as exc:
-            log.warning("gemini.embed_rejected", status=exc.code)
+            log.warning("gemini.embed_rejected", status=exc.code, detail=_detail(exc))
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.APIError as exc:
             raise ProviderError("Could not reach the embedding service.") from exc

@@ -267,6 +267,12 @@ class DocumentService:
                 )
             )
 
+        # Flushed here, not left to the commit at the end of the request. The
+        # session runs with `autoflush=False`, so anything counting these rows
+        # before then sees none of them — which is how an upload that had just
+        # indexed a document reported "0 passages indexed" back to the phone.
+        await self.db.flush()
+
         document.summary = await self._summarise(pieces)
         document.status = "ready"
         log.info("documents.ingested", document_id=document.id, chunks=len(pieces), pages=pages)
