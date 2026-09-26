@@ -95,18 +95,38 @@ class TestCorsOrigins:
 class TestRealtimeOrigins:
     """Socket.IO keeps its own allowlist, separate from the REST middleware.
 
-    Missing that is a nasty failure to debug: REST keeps working while
-    realtime goes quietly offline, and the only evidence is one line in the
-    server log. These assert the two policies agree.
+    It used to mirror the REST policy — any origin locally, the strict list in
+    production — and that is exactly what locked the phone out of realtime.
+    React Native sets ``Origin`` to the origin of the URL it connects to, the
+    API's own, which is the one value a list of *web* origins never contains.
+    The handshake was refused with a 403 before authentication ran, so REST
+    kept working, the chat list loaded, and the socket said "Offline" forever
+    with nothing but a log line to show for it.
+
+    The failure this class now guards against is the fix being undone by
+    somebody tidying the two policies back into agreement.
     """
 
-    def test_local_realtime_accepts_any_origin_like_rest_does(self) -> None:
-        assert realtime_allowed_origins(build(env="local")) == "*"
-
-    @pytest.mark.parametrize("env", ["staging", "production"])
-    def test_production_realtime_uses_the_strict_list(self, env: str) -> None:
+    @pytest.mark.parametrize("env", ["local", "staging", "production"])
+    def test_every_environment_accepts_any_origin(self, env: str) -> None:
         settings = build(env=env, jwt_secret=GOOD_SECRET, cors_origins="https://toktok.example")
-        assert realtime_allowed_origins(settings) == ["https://toktok.example"]
+        assert realtime_allowed_origins(settings) == "*"
+
+    def test_the_strict_rest_list_does_not_leak_into_realtime(self) -> None:
+        """The two policies are deliberately different, not accidentally so.
+
+        REST is protected by an origin because a browser attaches its cookies
+        by itself. The socket carries a JWT the client sets by hand, which a
+        page on another origin can neither read nor cause to be sent — so the
+        origin protects nothing here, and enforcing it only excludes clients
+        that have no origin to give.
+        """
+        settings = build(
+            env="production", jwt_secret=GOOD_SECRET, cors_origins="https://toktok.example"
+        )
+
+        assert settings.cors_origins == ["https://toktok.example"]
+        assert realtime_allowed_origins(settings) != settings.cors_origins
 
 
 class TestDerivedValues:

@@ -66,14 +66,31 @@ def realtime_allowed_origins(settings: Settings) -> str | list[str]:
     realtime goes quietly offline, and the only evidence is one line in the
     server log.
 
-    Locally any origin is accepted, matching the REST policy and for the same
-    reason — Next.js moves ports when 3000 is busy. The origin is also a
-    weaker boundary here than for REST: a socket authenticates with a JWT in
-    its auth payload, not with an ambient cookie the browser attaches by
-    itself. Production keeps the strict list.
+    Any origin is accepted, and that is a deliberate reversal of what this
+    function used to do. The strict production allowlist locked the phone out
+    of realtime entirely, in precisely the way the paragraph above warns
+    about: REST kept working, the chat list loaded, and the socket sat at
+    "Offline" forever while the server logged
+
+        "WebSocket /ws/socket.io/?EIO=4&transport=websocket" 403
+
+    every few seconds. React Native's WebSocket sets ``Origin`` to the origin
+    of the URL it is connecting to — the API's own — which is the one value
+    nobody thinks to put in a list of *web* origins. It was rejected at the
+    handshake, before the authentication handler ever ran, so nothing in the
+    application could see or report it.
+
+    Dropping the check costs nothing real, because an origin allowlist buys
+    one thing: protection against a hostile page opening a socket using
+    credentials the browser attaches by itself. This socket has none. It
+    authenticates with a JWT the client puts in its auth payload by hand, and
+    a page on another origin can neither read that token nor cause it to be
+    sent. The token is the boundary; the origin never was.
+
+    Native clients also make the check incoherent in principle — they have no
+    page, no origin, and no same-origin policy for one to mean anything
+    against.
     """
-    if settings.is_production:
-        return list(settings.cors_origins)
     return "*"
 
 

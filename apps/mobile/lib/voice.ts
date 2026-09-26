@@ -14,7 +14,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AudioModule,
   RecordingPresets,
-  setAudioModeAsync,
   useAudioRecorder,
   type AudioRecorder,
 } from 'expo-audio';
@@ -23,6 +22,7 @@ import { File } from 'expo-file-system';
 import type { components } from '@toktok/api-client';
 
 import { api, errorMessage } from './api';
+import { holdMicrophone, releaseMicrophone } from './audio';
 
 export type Transcript = components['schemas']['TranscriptOut'];
 export type Routing = components['schemas']['RoutingOut'];
@@ -145,10 +145,14 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     try {
       // Without this Android records through the media route, which on many
       // devices yields a near-silent file that transcribes to nothing.
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await holdMicrophone();
       await recorder.prepareToRecordAsync();
       recorder.record();
     } catch {
+      // Released on the way out: the mode may already have been set before
+      // whatever failed, and a session held after a failed start is a
+      // microphone reserved from every other app until the process dies.
+      await releaseMicrophone();
       setError('Could not start recording. Try again.');
       return;
     }
@@ -173,6 +177,11 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     stopTicker();
     setLevel(0);
     if (recorder.isRecording) void recorder.stop();
+    // Stopping the recorder does not hand the microphone back; only this
+    // does. Without it Android keeps showing its recording indicator, and
+    // the person who just tapped Cancel has every reason to believe it
+    // did nothing.
+    void releaseMicrophone();
     setStage('idle');
   }, [recorder, stopTicker]);
 
@@ -190,6 +199,12 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
       setStage('idle');
       setError('That recording could not be saved.');
       return;
+    } finally {
+      // `finally`, so the microphone comes back whether the stop succeeded
+      // or threw. This is the one that matters: it is the path Done takes,
+      // and leaving the session open here is what made a stopped recording
+      // look like one that would not stop.
+      await releaseMicrophone();
     }
 
     if (!uri) {
