@@ -22,6 +22,32 @@
  * know about, and the overlap is resolved by both using the reminder's id as
  * the notification's tag — Android replaces rather than stacks, so one entry
  * appears however many paths delivered it.
+ *
+ * ## Why the manifest asks for USE_EXACT_ALARM
+ *
+ * None of the above happens on time without it, and the failure is silent.
+ * `expo-notifications` schedules through Android's alarm manager like this
+ * (ExpoSchedulingDelegate.setupAlarm):
+ *
+ *     if (SDK_INT < S || alarmManager.canScheduleExactAlarms())
+ *         setExactAndAllowWhileIdle(...)   // rings at the minute
+ *     else
+ *         setAndAllowWhileIdle(...)        // rings whenever Android likes
+ *
+ * `SCHEDULE_EXACT_ALARM` alone used to be enough. On Android 14 and 15 it is
+ * denied by default and has to be granted by hand in system settings, so
+ * `canScheduleExactAlarms()` returns false, the second branch is taken, and
+ * every alarm becomes inexact — which in Doze means batched, deferred, and
+ * in practice delivered when the phone is next unlocked. Nothing throws and
+ * nothing is logged: `scheduleNotificationAsync` resolves, the alarm is
+ * listed as scheduled, and it simply does not ring at eleven.
+ *
+ * `USE_EXACT_ALARM` is granted at install with no settings trip, which is
+ * what a reminder app needs — the whole promise is a named moment. The
+ * trade is that Google restricts it to alarm and calendar apps on the Play
+ * Store, so if Tok-Tok is ever published there this has to become the
+ * grant-in-settings flow instead. Worth knowing before that day rather than
+ * during review.
  */
 
 import * as Notifications from "expo-notifications";
