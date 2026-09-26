@@ -355,3 +355,44 @@ class TestPolish:
     def test_empty_stays_empty(self) -> None:
         assert polish("") == ""
         assert polish("   ") == ""
+
+
+class TestSpeechHasNoPunctuation:
+    """ "Hi hello send to Sharath" — the shape voice routing exists for.
+
+    Typed, people write "Hi hello, send to Sharath" and the comma marks where
+    the message stops and the instruction begins. Spoken, there is no comma:
+    the translation model returns one run of words, and it has no reason to
+    invent punctuation the speaker did not pause for.
+
+    Requiring that comma meant the instruction-last form matched every way of
+    saying it except the one that actually arrives from a microphone, and the
+    panel answered a plainly addressed message with "No recipient was named".
+    """
+
+    def test_a_message_before_the_instruction_needs_no_comma(self) -> None:
+        result = extract("Hi hello send to Sharath")
+
+        assert result.intent == "send_message"
+        assert result.recipients == ("Sharath",)
+        assert result.message_body == "Hi hello."
+
+    def test_the_punctuated_form_still_reads_the_same(self) -> None:
+        spoken = extract("Hi hello send to Sharath")
+        typed = extract("Hi hello, send to Sharath")
+
+        assert spoken.recipients == typed.recipients
+        assert spoken.message_body == typed.message_body
+
+    def test_a_longer_message_still_splits_at_the_instruction(self) -> None:
+        result = extract("The standup moved to ten send this to Abhilash and Uday")
+
+        assert result.recipients == ("Abhilash", "Uday")
+        assert result.message_body == "The standup moved to ten."
+
+    def test_a_sentence_with_no_instruction_is_still_unknown(self) -> None:
+        """Widening the boundary must not make everything look like routing."""
+        result = extract("I have no idea what this is about")
+
+        assert result.intent == "unknown"
+        assert result.recipients == ()

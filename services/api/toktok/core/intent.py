@@ -60,6 +60,19 @@ _DANDA = "।॥"
 _STOP = rf"[.!?{_DANDA}]"
 # Ends a sentence, or merely separates clauses within one.
 _STOP_OR_COMMA = rf"[.!?,{_DANDA}]"
+# The same boundary, plus a plain run of whitespace — because speech has no
+# punctuation. "Hi hello, send to Sharath" typed becomes "Hi hello send to
+# Sharath" spoken, and the translation model has no reason to insert the
+# comma. Requiring one meant the instruction-last shape matched everything
+# except the case voice routing exists for, and the panel answered a clearly
+# addressed message with "No recipient was named".
+#
+# Widening this is safe in a way it would not be in a module that acted on
+# its own reading: nothing is sent on the strength of this match. The names
+# it captures go to the resolver, and the resolver puts them in front of the
+# speaker to confirm. A loose match that grabs the wrong words produces a
+# question, not a misdelivered message.
+_STOP_COMMA_OR_SPACE = rf"(?:{_STOP_OR_COMMA}|\s)"
 # For str.strip() rather than a regex: the same marks, plus whitespace.
 _EDGE = f" .!?,\n{_DANDA}"
 
@@ -157,7 +170,8 @@ _ROUTING_PATTERNS: tuple[_RoutingClause, ...] = (
     # English, message first: "... send this to Abhilash and Uday"
     _RoutingClause(
         re.compile(
-            rf"(?:^|{_STOP_OR_COMMA}\s*)(?:please\s+)?(?:send|forward|share)\s+(?:this|it|that)?\s*"
+            rf"(?:^|{_STOP_COMMA_OR_SPACE}\s*)(?:please\s+)?"
+            rf"(?:send|forward|share)\s+(?:this|it|that)?\s*"
             rf"(?:message\s+)?to\s+(?P<names>.+?)\s*{_STOP}*\s*$",
             _FLAGS,
         ),
