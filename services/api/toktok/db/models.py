@@ -377,12 +377,45 @@ class ConversationInvite(Base, TimestampMixin):
 # Documents (P7)
 # ---------------------------------------------------------------------------
 class Document(Base, TimestampMixin):
+    """A file somebody asked questions about.
+
+    Two ways one arrives, and the difference is `attachment_id`.
+
+    A document that came from a *message* has an attachment: the file is in
+    object storage, the thread shows it, and ownership follows the
+    conversation it was sent to.
+
+    A document uploaded *directly* has none. Its text, chunks and vectors are
+    stored; the original bytes are not kept. That is deliberate rather than a
+    shortcut — answering questions needs the text and the embeddings, and
+    holding a copy of every PDF anybody ever asked about is a storage bill
+    and a disclosure risk in exchange for a re-download nobody asked for. It
+    does mean the file cannot be re-chunked later without being uploaded
+    again, which is the honest cost.
+
+    `owner_id` exists because of that second shape: with no attachment there
+    is no message and no conversation to inherit ownership from, and a
+    document nobody owns is a document everybody can read.
+    """
+
     __tablename__ = "documents"
 
     id: Mapped[str] = id_column()
-    attachment_id: Mapped[str] = mapped_column(
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # NULL for a direct upload. Set when the document came from a message,
+    # in which case the file itself is in object storage.
+    attachment_id: Mapped[str | None] = mapped_column(
         String(ID_LENGTH), ForeignKey("attachments.id", ondelete="CASCADE"), unique=True
     )
+    # What the person called it. Without an attachment there is no other
+    # record of the name, and "document 01JQ..." is not something anybody can
+    # pick out of a list.
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Written once, when the text is first read. Shown on the card so the
+    # list says what each document is rather than only what it is called.
+    summary: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None] = mapped_column(Integer)
     extracted_text: Mapped[str | None] = mapped_column(Text)
     ocr_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

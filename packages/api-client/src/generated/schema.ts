@@ -639,6 +639,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Documents you have uploaded */
+        get: operations["list_documents_v1_documents_get"];
+        put?: never;
+        /**
+         * Upload a document and index it for questions
+         * @description Read the file, summarise it, and make it answerable.
+         *
+         *     Synchronous on purpose. Somebody who has just uploaded a contract is
+         *     waiting to ask about it, and handing them back a list with a spinner on
+         *     it is a worse answer than the seconds the work actually takes.
+         *
+         *     A file with no readable text — a scan, most often — comes back with
+         *     status `failed` and a sentence saying so, rather than a 4xx. It uploaded
+         *     fine; what it cannot do is answer, and the person should be able to see
+         *     the thing they sent sitting there with the reason attached.
+         */
+        post: operations["upload_document_v1_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/documents/{document_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One document */
+        get: operations["get_document_v1_documents__document_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete a document and everything read from it */
+        delete: operations["delete_document_v1_documents__document_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/documents/{document_id}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask this document a question
+         * @description Answer from the document, or say that it does not say.
+         *
+         *     `found: false` is an ordinary outcome and not an error — most documents
+         *     do not answer most questions, and a system that invents something rather
+         *     than admit that is worse than useless for the one job this has.
+         *
+         *     The passages that were searched come back either way, so the person can
+         *     see what was looked at instead of taking the answer on trust.
+         */
+        post: operations["ask_document_v1_documents__document_id__ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/groups": {
         parameters: {
             query?: never;
@@ -1325,10 +1400,26 @@ export interface components {
             /** Users */
             users: components["schemas"]["AdminUser"][];
         };
+        /** AnswerOut */
+        AnswerOut: {
+            /** Answer */
+            answer: string;
+            /** Found */
+            found: boolean;
+            /** Passages */
+            passages: components["schemas"]["Passage"][];
+            /** Quotes */
+            quotes: string[];
+        };
         /** ArchiveRequest */
         ArchiveRequest: {
             /** Archived */
             archived: boolean;
+        };
+        /** AskRequest */
+        AskRequest: {
+            /** Question */
+            question: string;
         };
         /** AttachmentOut */
         AttachmentOut: {
@@ -1417,6 +1508,14 @@ export interface components {
             audio: string;
             /** Language */
             language?: string | null;
+        };
+        /** Body_upload_document_v1_documents_post */
+        Body_upload_document_v1_documents_post: {
+            /**
+             * File
+             * @description A PDF, text or Markdown file.
+             */
+            file: string;
         };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
@@ -1563,6 +1662,33 @@ export interface components {
             last_seen_at: string | null;
             /** Platform */
             platform: string;
+        };
+        /** DocumentListResponse */
+        DocumentListResponse: {
+            /** Documents */
+            documents: components["schemas"]["DocumentOut"][];
+        };
+        /** DocumentOut */
+        DocumentOut: {
+            /** Chunk Count */
+            chunk_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            /** Filename */
+            filename: string;
+            /** Id */
+            id: string;
+            /** Page Count */
+            page_count: number | null;
+            /** Status */
+            status: string;
+            /** Summary */
+            summary: string | null;
         };
         /** DownloadUrl */
         DownloadUrl: {
@@ -1796,6 +1922,23 @@ export interface components {
             text: string;
             /** Timezone */
             timezone?: string | null;
+        };
+        /**
+         * Passage
+         * @description A piece of the document the search returned.
+         *
+         *     Sent back whether or not the answer used it, so a person can see what was
+         *     looked at. Retrieval is as capable of being wrong as the model is, and an
+         *     answer of "it does not say" is much easier to trust — or to doubt — when
+         *     you can see which paragraphs were considered.
+         */
+        Passage: {
+            /** Content */
+            content: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Page */
+            page: number | null;
         };
         /**
          * PasswordResetRequest
@@ -3599,6 +3742,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversationSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_documents_v1_documents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentListResponse"];
+                };
+            };
+        };
+    };
+    upload_document_v1_documents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_document_v1_documents_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_document_v1_documents__document_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_document_v1_documents__document_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ask_document_v1_documents__document_id__ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerOut"];
                 };
             };
             /** @description Validation Error */

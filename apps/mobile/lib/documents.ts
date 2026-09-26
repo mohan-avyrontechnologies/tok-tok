@@ -1,0 +1,192 @@
+/**
+ * Documents, on a phone.
+ *
+ * Upload a file, get back what it is, then ask it things. The server does the
+ * reading; this holds the list, the upload and the questions, and keeps the
+ * answers beside the question that produced them so a thread of them reads
+ * like a conversation rather than a single result that keeps being replaced.
+ *
+ * Nothing is cached across launches. A document list is small, the person has
+ * usually just uploaded the thing they want to ask about, and a stale list
+ * showing a document that was deleted on the web is worse than a spinner.
+ */
+
+import { useCallback, useState } from 'react';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+
+import { api, errorMessage, UNREACHABLE } from './api';
+import { newId } from './ulid';
+
+export interface DocumentSummary {
+  id: string;
+  filename: string;
+  summary: string | null;
+  page_count: number | null;
+  chunk_count: number;
+  status: string;
+  error: string | null;
+  created_at: string;
+}
+
+export interface Passage {
+  ordinal: number;
+  page: number | null;
+  content: string;
+}
+
+export interface Answer {
+  found: boolean;
+  answer: string;
+  quotes: string[];
+  passages: Passage[];
+}
+
+/** A question and what came back, kept together. */
+export interface Exchange {
+  id: string;
+  question: string;
+  answer: Answer | null;
+  error: string | null;
+}
+
+/** What the server will read. Anything else is refused before it uploads. */
+const ACCEPTED = ['application/pdf', 'text/plain', 'text/markdown'];
+
+export function useDocuments() {
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const { data } = await api.GET('/v1/documents');
+      if (data) setDocuments(data.documents as DocumentSummary[]);
+    } catch {
+      // Leave whatever is on screen. A list that empties itself because one
+      // refresh failed is worse than a slightly stale list.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  /**
+   * Pick a file and send it.
+   *
+   * The upload is one multipart request and the server reads the document
+   * inside it, so this can take a few seconds on a long PDF — `busy` is what
+   * the screen shows meanwhile. Queuing it would return the person to a list
+   * with a spinner on it, which is a worse answer than waiting.
+   */
+  const upload = useCallback(async (): Promise<DocumentSummary | null> => {
+    setError(null);
+
+    const picked = await DocumentPicker.getDocumentAsync({
+      type: ACCEPTED,
+      copyToCacheDirectory: true,
+    });
+    if (picked.canceled || !picked.assets?.length) return null;
+
+    const asset = picked.assets[0];
+    setBusy(true);
+    try {
+      const form = new FormData();
+      // The same shape voice uses: Expo's fetch builds the multipart body
+      // itself and its converter accepts only a string, a Blob, or an object
+      // exposing `bytes()` — React Native's classic `{ uri, name, type }`
+      // descriptor is none of those and throws.
+      const file = new File(asset.uri);
+      form.append('file', {
+        name: asset.name || 'document.pdf',
+        type: asset.mimeType || 'application/pdf',
+        bytes: () => file.bytes(),
+      } as unknown as Blob);
+
+      const result = await api.POST('/v1/documents', {
+        body: {} as never,
+        bodySerializer: () => form,
+      });
+      if (result.error || !result.data) {
+        setError(errorMessage(result.error, 'That file could not be read.'));
+        return null;
+      }
+
+      const document = result.data as DocumentSummary;
+      setDocuments((current) => [document, ...current]);
+      return document;
+    } catch {
+      setError(UNREACHABLE);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const remove = useCallback(async (id: string) => {
+    // Removed from the list first: the person asked, and waiting on a round
+    // trip to reflect their own action reads as the tap not registering.
+    setDocuments((current) => current.filter((document) => document.id !== id));
+    try {
+      await api.DELETE('/v1/documents/{document_id}', {
+        params: { path: { document_id: id } },
+      });
+    } catch {
+      // It stays gone locally; the next refresh is the correction.
+    }
+  }, []);
+
+  return { documents, loading, busy, error, refresh, upload, remove, setError };
+}
+
+/**
+ * The questions asked of one document, and their answers.
+ *
+ * Kept per-document rather than globally, so opening a second document does
+ * not show the first one's conversation.
+ */
+export function useAsking(documentId: string | null) {
+  const [exchanges, setExchanges] = useState<Exchange[]>([]);
+  const [asking, setAsking] = useState(false);
+
+  const ask = useCallback(
+    async (question: string) => {
+      const trimmed = question.trim();
+      if (!trimmed || !documentId) return;
+
+      // Rendered immediately with no answer, so the question appears the
+      // moment it is asked rather than when the reply arrives. A real id
+      // rather than a timestamp: two questions a millisecond apart would
+      // share a key, and `settle` would then patch both with one answer.
+      const id = newId();
+      setExchanges((current) => [...current, { id, question: trimmed, answer: null, error: null }]);
+      setAsking(true);
+
+      const settle = (patch: Partial<Exchange>) =>
+        setExchanges((current) =>
+          current.map((exchange) => (exchange.id === id ? { ...exchange, ...patch } : exchange)),
+        );
+
+      try {
+        const result = await api.POST('/v1/documents/{document_id}/ask', {
+          params: { path: { document_id: documentId } },
+          body: { question: trimmed },
+        });
+        if (result.error || !result.data) {
+          settle({ error: errorMessage(result.error, 'That question could not be answered.') });
+          return;
+        }
+        settle({ answer: result.data as Answer });
+      } catch {
+        settle({ error: UNREACHABLE });
+      } finally {
+        setAsking(false);
+      }
+    },
+    [documentId],
+  );
+
+  const reset = useCallback(() => setExchanges([]), []);
+
+  return { exchanges, asking, ask, reset };
+}
