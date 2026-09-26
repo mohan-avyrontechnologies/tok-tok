@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 
 import pytest
+from argon2 import PasswordHasher
 
 from toktok.core.errors import AuthenticationError
 from toktok.core.ids import ID_LENGTH, is_valid_id, new_id
@@ -28,6 +29,7 @@ from toktok.core.security import (
     create_token,
     decode_token,
     hash_password,
+    needs_rehash,
     new_refresh_token_value,
     verify_password,
 )
@@ -65,6 +67,39 @@ class TestPasswords:
 
     def test_verify_rejects_garbage_hash(self) -> None:
         assert not verify_password("anything", "not-a-hash")
+
+    def test_parameters_stay_at_or_above_the_owasp_floor(self) -> None:
+        """The cost is deliberate in both directions.
+
+        Below this, stored passwords get cheaper to crack. Above it — the
+        library default is m=64MiB, t=3, p=4 — login took 1.6 seconds on the
+        instance this runs on, most of it spent on four threads contending
+        for a tenth of a CPU. Both mistakes are silent, so the numbers are
+        pinned rather than left to whatever the library ships next.
+        """
+        digest = hash_password("correct horse battery staple")
+        # $argon2id$v=19$m=19456,t=2,p=1$...
+        assert digest.startswith("$argon2id$")
+        parameters = dict(pair.split("=", 1) for pair in digest.split("$")[3].split(","))
+        assert int(parameters["m"]) >= 19_456
+        assert int(parameters["t"]) >= 2
+        # One thread, on purpose: parallelism a starved CPU cannot deliver is
+        # paid for in coordination and returned as nothing.
+        assert int(parameters["p"]) == 1
+
+    def test_a_hash_made_with_other_parameters_is_upgraded(self) -> None:
+        """Nobody is logged out by a parameter change.
+
+        `auth.service` rehashes on the next successful sign-in, but only if
+        this reports the old hash as stale — so this is the half that makes
+        the migration real.
+        """
+        old_parameters = PasswordHasher(time_cost=4, memory_cost=65_536, parallelism=4)
+        stale = old_parameters.hash("correct horse battery staple")
+
+        assert verify_password("correct horse battery staple", stale)
+        assert needs_rehash(stale)
+        assert not needs_rehash(hash_password("correct horse battery staple"))
 
     def test_refresh_values_are_unique(self) -> None:
         values = {new_refresh_token_value() for _ in range(100)}

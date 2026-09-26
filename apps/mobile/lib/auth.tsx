@@ -28,7 +28,15 @@ import * as alarms from './alarms';
 import { api, errorMessage, UNREACHABLE } from './api';
 import { CLIENT_PLATFORM } from './config';
 import * as push from './push';
-import { clearStoredSession, getRefreshToken, setAccessToken, setRefreshToken } from './session';
+import {
+  clearStoredSession,
+  getRefreshToken,
+  getStoredUser,
+  openSessionGate,
+  setAccessToken,
+  setRefreshToken,
+  setStoredUser,
+} from './session';
 
 export interface CurrentUser {
   id: string;
@@ -93,6 +101,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (session.refresh_token) await setRefreshToken(session.refresh_token);
       setUser(session.user);
       setStatus('authenticated');
+      // Kept so the next launch can paint a real chat list — with the right
+      // name on it and own-messages on the right side — before the server
+      // has said a word. Not awaited: nothing downstream needs it to have
+      // landed, and the chat list should not wait on a keychain write.
+      void setStoredUser(session.user);
 
       // Claim this device's Firebase token for whoever just signed in. Not
       // awaited: it talks to Google and then to our own API, and the chat
@@ -145,6 +158,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return false;
       } finally {
         inFlight.current = null;
+        // Whatever the answer was, requests are no longer waiting on one.
+        // In the `finally` rather than on the success path: a refresh that
+        // failed must release them to fail honestly, not hang forever.
+        openSessionGate();
       }
     })();
 
@@ -154,9 +171,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   refreshRef.current = refresh;
 
-  // Restore on launch: the keychain may hold a token from a previous run.
+  // Restore on launch, without making anybody watch it happen.
+  //
+  // This used to be `void refresh()` alone, and the navigator held the splash
+  // screen until `status` stopped being 'loading' — so the app opened as
+  // slowly as the server woke, which on a sleeping free instance was up to a
+  // minute of logo.
+  //
+  // Nothing about that wait was necessary. The keychain already knows whether
+  // this person was signed in, and it answers in milliseconds. So: read it,
+  // decide, paint. The refresh still happens, in the background, and requests
+  // wait on the gate rather than the whole app waiting on them.
+  //
+  // The one cost is a session whose refresh token has expired — thirty days
+  // untouched — which now shows the app for a moment before returning to
+  // sign-in. That is the rare case, and it is the right one to make slower.
   useEffect(() => {
-    void refresh();
+    void (async () => {
+      const [stored, snapshot] = await Promise.all([
+        getRefreshToken(),
+        getStoredUser<CurrentUser>(),
+      ]);
+
+      if (!stored) {
+        // Nothing to restore, and nothing to ask the server. Straight to
+        // sign-in with no network call at all.
+        setUser(null);
+        setStatus('anonymous');
+        openSessionGate();
+        return;
+      }
+
+      if (snapshot) {
+        // Believed, provisionally. The refresh below is what confirms it,
+        // and `clearSession` is what undoes it if the token is dead.
+        setUser(snapshot);
+        setStatus('authenticated');
+      }
+
+      await refresh();
+    })();
     return clearTimer;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

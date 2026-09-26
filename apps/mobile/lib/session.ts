@@ -11,14 +11,49 @@
  * The access token stays in a module variable, exactly as on web. It lives
  * fifteen minutes and is replaced silently; writing it to disk would widen the
  * blast radius of a compromised device for no benefit.
+ *
+ * Alongside them sits the gate. Launch used to hold the splash screen until
+ * the server said who you were, which meant the app opened as slowly as the
+ * server woke — up to a minute on a free instance that had gone to sleep.
+ * Now the app opens immediately and the *requests* wait here instead. A
+ * person looking at their chat list while it fills in is in a far better
+ * place than a person looking at a logo, even when both wait the same
+ * number of milliseconds.
  */
 import * as SecureStore from 'expo-secure-store';
 
 const REFRESH_KEY = 'toktok.refresh_token';
+// The signed-in person, as the server last described them. Not a secret, but
+// stored beside the token so the two are written, read and cleared together —
+// a profile that outlived its session would be worse than no profile at all.
+const USER_KEY = 'toktok.user';
 
 let accessToken: string | null = null;
 
-export function getAccessToken(): string | null {
+// Closed until the first refresh of this launch settles, either way. Requests
+// that start before then wait on it rather than going out unauthenticated and
+// coming back 401.
+let openGate: () => void = () => {};
+let gateOpen = false;
+const gate = new Promise<void>((resolve) => {
+  openGate = resolve;
+});
+
+/** Let waiting requests through. Safe to call more than once. */
+export function openSessionGate(): void {
+  gateOpen = true;
+  openGate();
+}
+
+export async function getAccessToken(): Promise<string | null> {
+  // The check keeps the common case synchronous in spirit: after launch this
+  // never awaits anything.
+  if (!gateOpen) await gate;
+  return accessToken;
+}
+
+/** The token as it stands, without waiting. For callers that cannot await. */
+export function peekAccessToken(): string | null {
   return accessToken;
 }
 
@@ -55,7 +90,35 @@ export async function setRefreshToken(token: string | null): Promise<void> {
   }
 }
 
+/** The last known profile, for painting the app before the server answers. */
+export async function getStoredUser<T>(): Promise<T | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(USER_KEY);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    // Unreadable or not valid JSON from an older build. Treated as absent:
+    // the refresh that follows will replace it within a second anyway.
+    return null;
+  }
+}
+
+export async function setStoredUser(user: unknown | null): Promise<void> {
+  try {
+    if (user === null) {
+      await SecureStore.deleteItemAsync(USER_KEY);
+      return;
+    }
+    await SecureStore.setItemAsync(USER_KEY, JSON.stringify(user), {
+      keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+    });
+  } catch {
+    // Same trade as the token: a snapshot that failed to save costs one
+    // slower launch, and is not worth failing a sign-in over.
+  }
+}
+
 export async function clearStoredSession(): Promise<void> {
   accessToken = null;
   await setRefreshToken(null);
+  await setStoredUser(null);
 }

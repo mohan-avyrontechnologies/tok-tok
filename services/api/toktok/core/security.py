@@ -20,8 +20,22 @@ from toktok.core.errors import AuthenticationError
 
 TokenType = Literal["access", "refresh"]
 
-# Argon2id with library defaults, which track the OWASP guidance.
-_hasher = PasswordHasher()
+# Argon2id at OWASP's documented minimum, not the library's default.
+#
+# The default is m=64MiB, t=3, p=4, and the parallelism is the part that
+# hurts: this runs on an instance with a tenth of a CPU, so asking for four
+# threads buys contention and no throughput. Measured on production, a single
+# verify took ~1450ms and login as a whole took 1600ms — the database half of
+# that request was 110ms.
+#
+# m=19MiB, t=2, p=1 is one of the configurations OWASP names for Argon2id, so
+# this is a sanctioned setting rather than a corner cut. It measured ~590ms on
+# the same instance. Anything below that floor would not be worth the speed.
+#
+# Existing hashes keep working and upgrade themselves: `needs_rehash` already
+# reports a stored hash made with different parameters, and the login path
+# rehashes on the next successful sign-in. Nobody is logged out.
+_hasher = PasswordHasher(time_cost=2, memory_cost=19_456, parallelism=1)
 
 
 def hash_password(password: str) -> str:

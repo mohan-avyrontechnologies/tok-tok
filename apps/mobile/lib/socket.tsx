@@ -94,7 +94,13 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       transports: ['websocket', 'polling'],
       // Read the token fresh on every attempt. A reconnect after the access
       // token rotated must not present the expired one it was created with.
-      auth: (cb) => cb({ token: getAccessToken() }),
+      // Async, because on a cold launch the token is still being fetched.
+      // Socket.IO waits for this callback rather than connecting without
+      // one, which is what stops the first connection after launch
+      // presenting nothing and showing an offline banner for its trouble.
+      auth: (cb) => {
+        void getAccessToken().then((token) => cb({ token }));
+      },
       reconnection: true,
       reconnectionDelay: 500,
       reconnectionDelayMax: 5_000,
