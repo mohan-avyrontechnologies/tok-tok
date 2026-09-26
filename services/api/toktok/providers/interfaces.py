@@ -8,7 +8,7 @@ refactor. Nothing outside ``providers/`` imports a vendor SDK.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +97,21 @@ class LlmProvider(Protocol):
         """
         ...
 
-    async def embed(self, texts: list[str]) -> list[list[float]]: ...
+    async def embed(
+        self,
+        texts: list[str],
+        *,
+        # What these vectors are *for*. Not a vendor detail leaking through:
+        # retrieval embeddings are asymmetric, and a question and the passage
+        # that answers it are deliberately embedded into different regions of
+        # the space. Embedding a query as though it were a document is a
+        # quiet, unmeasurable loss of recall — every search still returns
+        # results, they are just slightly the wrong ones.
+        #
+        # Defaults to "document" because indexing is the bulk of the calls.
+        # A provider with one symmetric model ignores it.
+        task: Literal["document", "query"] = "document",
+    ) -> list[list[float]]: ...
 
 
 # ---------------------------------------------------------------------------

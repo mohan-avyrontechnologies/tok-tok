@@ -29,7 +29,7 @@ provider; this refuses in a sentence that says so.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 import anthropic
 
@@ -170,7 +170,12 @@ class AnthropicLlmProvider:
             output_tokens=response.usage.output_tokens,
         )
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self,
+        texts: list[str],
+        *,
+        task: Literal["document", "query"] = "document",
+    ) -> list[list[float]]:
         """Refuse, and say what to configure instead.
 
         Anthropic serves no embeddings endpoint. Returning zeros would let

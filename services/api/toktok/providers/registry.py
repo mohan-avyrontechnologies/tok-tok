@@ -17,6 +17,7 @@ from toktok.config import Settings, get_settings
 from toktok.core import languages
 from toktok.providers.anthropic import AnthropicLlmProvider
 from toktok.providers.firebase import FirebasePushProvider
+from toktok.providers.google import GoogleLlmProvider
 from toktok.providers.interfaces import (
     AsrProvider,
     LlmProvider,
@@ -70,6 +71,8 @@ def get_llm_provider() -> LlmProvider:
             return StubLlmProvider()
         case "anthropic":
             return AnthropicLlmProvider(settings)
+        case "google":
+            return GoogleLlmProvider(settings)
         case driver:
             raise UnknownDriverError("LLM", driver)
 

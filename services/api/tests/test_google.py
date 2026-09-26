@@ -1,0 +1,253 @@
+"""The Gemini adapter, without Gemini.
+
+The SDK client is replaced wholesale rather than the transport, because
+`google-genai` builds its own HTTP stack and there is no seam worth prising
+open for this — what matters is the request we hand it and what we do with
+what comes back.
+
+Two of these tests are the reason the file exists, and both guard failures
+that never raise:
+
+- **The dimension.** `document_chunks.embedding` is `Vector(1536)` and the
+  model's native output is 3072. Getting this wrong is a database error on
+  first insert — loud, but only once you have a document to insert.
+- **Normalisation.** A shortened vector is not unit length, and the index is
+  cosine distance. Un-normalised vectors rank slightly wrongly, forever, and
+  nothing anywhere says so.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any
+
+import pytest
+from google.genai import errors as genai_errors
+
+from toktok.config import Settings
+from toktok.core.errors import ProviderError
+from toktok.db.models import EMBEDDING_DIM
+from toktok.providers.google import GoogleLlmProvider, _closed, _unit
+from toktok.providers.registry import get_llm_provider, reset_provider_cache
+
+SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "intent": {"type": "string"},
+        "recipients": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["intent", "recipients"],
+}
+
+
+def settings_with(**overrides: Any) -> Settings:
+    base: dict[str, Any] = {"llm_driver": "google", "google_api_key": "not-a-real-key"}
+    base.update(overrides)
+    return Settings(**base)
+
+
+class FakeModels:
+    """Records the call and replays a canned answer."""
+
+    def __init__(
+        self,
+        *,
+        text: str = '{"intent": "send_message", "recipients": ["Sharath"]}',
+        vectors: list[list[float]] | None = None,
+        raises: Exception | None = None,
+    ) -> None:
+        self.text = text
+        self.vectors = vectors
+        self.raises = raises
+        self.generate_kwargs: dict[str, Any] | None = None
+        self.embed_kwargs: dict[str, Any] | None = None
+
+    async def generate_content(self, **kwargs: Any) -> Any:
+        if self.raises:
+            raise self.raises
+        self.generate_kwargs = kwargs
+        usage = type("Usage", (), {"prompt_token_count": 90, "candidates_token_count": 12})()
+        return type("Response", (), {"text": self.text, "usage_metadata": usage})()
+
+    async def embed_content(self, **kwargs: Any) -> Any:
+        if self.raises:
+            raise self.raises
+        self.embed_kwargs = kwargs
+        embeddings = [type("E", (), {"values": v})() for v in (self.vectors or [])]
+        return type("Response", (), {"embeddings": embeddings})()
+
+
+@pytest.fixture
+def provider_with(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Build a provider whose SDK client is a recording fake."""
+
+    def build(models: FakeModels, **overrides: Any) -> tuple[GoogleLlmProvider, FakeModels]:
+        provider = GoogleLlmProvider(settings_with(**overrides))
+        client = type("Client", (), {"aio": type("Aio", (), {"models": models})()})()
+        monkeypatch.setattr(provider, "_client", client)
+        return provider, models
+
+    return build
+
+
+def client_error(code: int) -> genai_errors.ClientError:
+    return genai_errors.ClientError(code, {"error": {"code": code, "message": "no"}})
+
+
+class TestSchemaTranslation:
+    """Gemini's schema dialect is a subset — unsupported keywords are a 400."""
+
+    def test_unsupported_keywords_are_dropped(self) -> None:
+        translated = _closed(SCHEMA)
+        assert "additionalProperties" not in translated
+        assert "$schema" not in translated
+
+    def test_the_meaningful_parts_survive(self) -> None:
+        translated = _closed(SCHEMA)
+        assert translated["required"] == ["intent", "recipients"]
+        assert translated["properties"]["recipients"]["items"]["type"] == "string"
+
+    def test_the_callers_schema_is_not_mutated(self) -> None:
+        """It is a module-level constant in `core/`, shared by every request."""
+        before = json.dumps(SCHEMA, sort_keys=True)
+        _closed(SCHEMA)
+        assert json.dumps(SCHEMA, sort_keys=True) == before
+
+    def test_nested_objects_are_translated_too(self) -> None:
+        nested = {"type": "object", "properties": {"when": dict(SCHEMA)}}
+        assert "$schema" not in _closed(nested)["properties"]["when"]
+
+
+class TestNormalisation:
+    def test_a_vector_is_scaled_to_unit_length(self) -> None:
+        assert math.isclose(sum(v * v for v in _unit([3.0, 4.0])), 1.0, rel_tol=1e-9)
+
+    def test_direction_is_preserved(self) -> None:
+        """Normalising must not reorder anything — only rescale it."""
+        result = _unit([3.0, 4.0])
+        assert math.isclose(result[1] / result[0], 4.0 / 3.0, rel_tol=1e-9)
+
+    def test_a_zero_vector_is_refused(self) -> None:
+        """Every comparison against it would be meaningless; inventing a
+        direction would hide that."""
+        with pytest.raises(ProviderError, match="empty vector"):
+            _unit([0.0, 0.0, 0.0])
+
+
+class TestConstruction:
+    def test_refuses_to_build_without_a_key(self) -> None:
+        with pytest.raises(ProviderError, match="TOKTOK_GOOGLE_API_KEY"):
+            GoogleLlmProvider(Settings(llm_driver="google"))
+
+    def test_the_registry_resolves_the_driver_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        settings = settings_with()
+        monkeypatch.setattr("toktok.providers.registry.get_settings", lambda: settings)
+        reset_provider_cache()
+        try:
+            assert isinstance(get_llm_provider(), GoogleLlmProvider)
+        finally:
+            reset_provider_cache()
+
+
+class TestExtract:
+    async def test_returns_the_structured_answer(self, provider_with: Any) -> None:
+        provider, _ = provider_with(FakeModels())
+
+        result = await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+        assert result.data == {"intent": "send_message", "recipients": ["Sharath"]}
+        assert (result.input_tokens, result.output_tokens) == (90, 12)
+
+    async def test_constrains_the_answer_to_the_schema(self, provider_with: Any) -> None:
+        """The whole contract: a shape, not prose somebody has to parse."""
+        provider, models = provider_with(FakeModels())
+
+        await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+        config = models.generate_kwargs["config"]
+        assert config.response_mime_type == "application/json"
+        assert config.response_schema["required"] == ["intent", "recipients"]
+
+    async def test_an_empty_answer_is_an_error(self, provider_with: Any) -> None:
+        """A safety block returns no text. An empty structure would read like
+        a confident "nothing found"."""
+        provider, _ = provider_with(FakeModels(text=""))
+
+        with pytest.raises(ProviderError, match="nothing to read"):
+            await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+    async def test_unreadable_json_is_an_error_not_a_crash(self, provider_with: Any) -> None:
+        provider, _ = provider_with(FakeModels(text="not json"))
+
+        with pytest.raises(ProviderError, match="unreadable"):
+            await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [(401, "credentials"), (403, "credentials"), (429, "busy"), (400, "Could not read")],
+    )
+    async def test_failures_say_something_actionable(
+        self, provider_with: Any, status: int, expected: str
+    ) -> None:
+        provider, _ = provider_with(FakeModels(raises=client_error(status)))
+
+        with pytest.raises(ProviderError, match=expected):
+            await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+
+class TestEmbed:
+    async def test_asks_for_the_width_the_column_declares(self, provider_with: Any) -> None:
+        """The model's native output is 3072; the column is Vector(1536).
+
+        Taken from EMBEDDING_DIM rather than written as a number, so the two
+        can never drift apart silently.
+        """
+        provider, models = provider_with(FakeModels(vectors=[[1.0] * EMBEDDING_DIM]))
+
+        await provider.embed(["a chunk of a PDF"])
+
+        assert models.embed_kwargs["config"].output_dimensionality == EMBEDDING_DIM
+
+    async def test_vectors_come_back_normalised(self, provider_with: Any) -> None:
+        """The index is cosine distance, and a shortened vector is not unit
+        length. Un-normalised vectors rank wrongly and never raise."""
+        provider, _ = provider_with(FakeModels(vectors=[[3.0, 4.0], [1.0, 0.0]]))
+
+        vectors = await provider.embed(["one", "two"])
+
+        for vector in vectors:
+            assert math.isclose(sum(v * v for v in vector), 1.0, rel_tol=1e-9)
+
+    async def test_a_query_is_embedded_differently_from_a_document(
+        self, provider_with: Any
+    ) -> None:
+        """Retrieval embeddings are asymmetric. Embedding a question as though
+        it were a passage costs recall in a way nothing measures."""
+        provider, models = provider_with(FakeModels(vectors=[[1.0, 0.0]]))
+
+        await provider.embed(["who signed it?"], task="query")
+        as_query = models.embed_kwargs["config"].task_type
+
+        await provider.embed(["the contract was signed by..."], task="document")
+        as_document = models.embed_kwargs["config"].task_type
+
+        assert as_query == "RETRIEVAL_QUERY"
+        assert as_document == "RETRIEVAL_DOCUMENT"
+        assert as_query != as_document
+
+    async def test_no_texts_makes_no_call(self, provider_with: Any) -> None:
+        provider, models = provider_with(FakeModels(vectors=[]))
+
+        assert await provider.embed([]) == []
+        assert models.embed_kwargs is None
+
+    async def test_a_short_response_is_refused(self, provider_with: Any) -> None:
+        """Fewer vectors than texts would misalign every chunk with its
+        embedding — corruption that only ever shows up as bad answers."""
+        provider, _ = provider_with(FakeModels(vectors=[[1.0, 0.0]]))
+
+        with pytest.raises(ProviderError, match="wrong number of vectors"):
+            await provider.embed(["one", "two"])

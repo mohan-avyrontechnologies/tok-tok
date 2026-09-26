@@ -1,0 +1,241 @@
+"""Gemini: the sentences the rules decline, and the vectors nothing else can make.
+
+Two jobs, and the second is the one that unblocks a feature.
+
+**Extraction.** Reminders and voice routing both come down to what a person
+meant, and both are answered today by rule-based parsers in ``core/``. Those
+are good and deliberately conservative — they decline rather than guess — but
+every sentence shape they handle is one somebody wrote a pattern for. This is
+what gets asked about the rest. The rules still run first.
+
+**Embeddings.** Document search needs them and Anthropic serves none, which
+is why ``providers/anthropic.py`` refuses rather than returning zeros. Gemini
+serves them, so configuring this driver is what makes PDF question-answering
+possible at all.
+
+Two details in here are load-bearing and easy to get wrong.
+
+**The dimension is not the default.** ``gemini-embedding-001`` returns 3072
+numbers; ``document_chunks.embedding`` is ``Vector(1536)``. Asking for 1536
+is not a truncation hack — the model is trained so that a prefix of the
+vector is itself a usable embedding — but it *is* something that has to be
+asked for, and a mismatch is a database error on the first insert rather than
+anything about search.
+
+**A shortened vector has to be re-normalised.** Only the full-length output
+is unit length; a prefix of it is not. The HNSW index is cosine distance, so
+un-normalised vectors do not fail — they rank slightly wrongly, forever, with
+nothing anywhere to say so. That is why ``_unit`` exists.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Literal
+
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
+
+from toktok.config import Settings
+from toktok.core.errors import ProviderError
+from toktok.db.models import EMBEDDING_DIM
+from toktok.logging import get_logger
+from toktok.providers.interfaces import StructuredResult
+
+log = get_logger(__name__)
+
+# Gemini's own names for the two halves of a retrieval pair. Kept beside the
+# mapping rather than inline so the asymmetry is visible: a question and the
+# passage answering it are embedded differently on purpose.
+_TASK_TYPES = {"document": "RETRIEVAL_DOCUMENT", "query": "RETRIEVAL_QUERY"}
+
+
+def _unit(values: list[float]) -> list[float]:
+    """Scale a vector to length 1.
+
+    Required because the embeddings are requested shorter than the model's
+    native output, and only the full-length vector is normalised. Cosine
+    distance over un-normalised vectors is still a number, still ordered, and
+    quietly wrong — the kind of bug that never raises and never looks like a
+    bug.
+    """
+    magnitude = math.sqrt(sum(value * value for value in values))
+    if magnitude == 0:
+        # Degenerate, and not something to paper over with a fabricated
+        # direction: every comparison against it would be meaningless.
+        raise ProviderError("The embedding service returned an empty vector.")
+    return [value / magnitude for value in values]
+
+
+def _closed(schema: dict[str, Any]) -> dict[str, Any]:
+    """The caller's schema, minus the keywords Gemini rejects.
+
+    Gemini's structured-output schema is a subset of JSON Schema: it has no
+    ``additionalProperties``, no ``$schema``, no ``$ref``. Sending them is a
+    400 rather than something ignored, so they are stripped here instead of
+    every caller having to keep two dialects in mind.
+
+    Returns a copy — the schemas in ``core/`` are module-level constants
+    shared by every request, and a function that looks like it only reads
+    should not rewrite them for everybody.
+    """
+    unsupported = {"additionalProperties", "$schema", "$ref", "$defs", "definitions"}
+    result: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in unsupported:
+            continue
+        if isinstance(value, dict):
+            result[key] = _closed(value)
+        elif isinstance(value, list):
+            result[key] = [_closed(item) if isinstance(item, dict) else item for item in value]
+        else:
+            result[key] = value
+    return result
+
+
+class GoogleLlmProvider:
+    """Structured extraction and retrieval embeddings, via Gemini."""
+
+    name = "google"
+
+    def __init__(self, settings: Settings) -> None:
+        if not settings.google_api_key:
+            # At construction, so a deployment that selects this driver with
+            # no key fails while starting and names the setting — rather than
+            # accepting a recording and failing on the first sentence.
+            raise ProviderError(
+                "TOKTOK_GOOGLE_API_KEY is not set, but TOKTOK_LLM_DRIVER is 'google'."
+            )
+        self._model = settings.google_model
+        self._embedding_model = settings.google_embedding_model
+        self._client = genai.Client(
+            api_key=settings.google_api_key,
+            http_options=types.HttpOptions(timeout=int(settings.google_timeout_seconds * 1000)),
+        )
+
+    async def extract(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        max_tokens: int = 1024,
+    ) -> StructuredResult:
+        """Read the sentence and return the fields the caller asked for.
+
+        ``response_schema`` with a JSON mime type is Gemini's constrained
+        decoding: the answer is the shape or the request fails. The
+        ``LlmProvider`` docstring is explicit that parsing prose is not an
+        acceptable fallback, and this is how that promise is kept.
+        """
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system,
+                    response_mime_type="application/json",
+                    response_schema=_closed(schema),
+                    max_output_tokens=max_tokens,
+                ),
+            )
+        except genai_errors.ClientError as exc:
+            # 4xx: our key, our quota, or our request. Logged without the
+            # prompt — it is somebody's message.
+            log.warning("gemini.rejected", status=exc.code)
+            raise ProviderError(self._message_for(exc.code)) from exc
+        except genai_errors.ServerError as exc:
+            log.warning("gemini.unavailable", status=exc.code)
+            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+        except genai_errors.APIError as exc:
+            raise ProviderError("Could not reach Gemini. Try again.") from exc
+
+        text = (response.text or "").strip()
+        if not text:
+            # Blocked by a safety filter, or stopped with nothing produced.
+            # Either way there is no answer, and saying so beats returning an
+            # empty structure that reads like a confident "nothing found".
+            raise ProviderError("Gemini returned nothing to read.")
+
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise ProviderError("Gemini returned something unreadable.") from exc
+
+        if not isinstance(data, dict):
+            raise ProviderError("Gemini returned the wrong shape.")
+
+        usage = response.usage_metadata
+        log.info(
+            "gemini.extracted",
+            model=self._model,
+            input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+        )
+        return StructuredResult(
+            data=data,
+            model=self._model,
+            input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+        )
+
+    async def embed(
+        self,
+        texts: list[str],
+        *,
+        task: Literal["document", "query"] = "document",
+    ) -> list[list[float]]:
+        """Vectors for `document_chunks.embedding`, at the width it declares.
+
+        ``output_dimensionality`` is taken from ``EMBEDDING_DIM`` rather than
+        written as a number, so the column and the request can never disagree
+        silently — changing one is a change to both.
+        """
+        if not texts:
+            return []
+
+        # Widened deliberately: the SDK's `contents` is a union of many
+        # content types, and Python's list is invariant, so a `list[str]` is
+        # not a `list[str | Image | Part | ...]` however obviously it should
+        # be. The values are strings either way.
+        contents: list[Any] = list(texts)
+
+        try:
+            response = await self._client.aio.models.embed_content(
+                model=self._embedding_model,
+                contents=contents,
+                config=types.EmbedContentConfig(
+                    task_type=_TASK_TYPES[task],
+                    output_dimensionality=EMBEDDING_DIM,
+                ),
+            )
+        except genai_errors.ClientError as exc:
+            log.warning("gemini.embed_rejected", status=exc.code)
+            raise ProviderError(self._message_for(exc.code)) from exc
+        except genai_errors.APIError as exc:
+            raise ProviderError("Could not reach the embedding service.") from exc
+
+        embeddings = response.embeddings or []
+        if len(embeddings) != len(texts):
+            # Silently short would misalign every chunk with its vector —
+            # the sort of corruption that only shows up as bad answers.
+            raise ProviderError("The embedding service returned the wrong number of vectors.")
+
+        vectors: list[list[float]] = []
+        for embedding in embeddings:
+            values = embedding.values
+            if not values:
+                raise ProviderError("The embedding service returned an empty vector.")
+            vectors.append(_unit(list(values)))
+        return vectors
+
+    @staticmethod
+    def _message_for(status: int | None) -> str:
+        """A sentence somebody can act on, per failure class."""
+        if status in (401, 403):
+            return "Gemini rejected our credentials."
+        if status == 429:
+            return "Gemini is busy. Try again in a moment."
+        return "Could not read that just now. Try again."

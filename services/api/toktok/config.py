@@ -120,6 +120,17 @@ class Settings(BaseSettings):
     # up on is worth less than a prompt refusal they can retry.
     anthropic_timeout_seconds: float = 30.0
 
+    # --- Google Gemini (intent, and the embeddings nothing else provides) ---
+    # The only configured provider that serves embeddings, so document search
+    # depends on this driver specifically — see providers/google.py.
+    google_api_key: str | None = None
+    google_model: str = "gemini-2.5-flash"
+    google_embedding_model: str = "gemini-embedding-001"
+    # Shorter than Sarvam's, for the same reason as Firebase's: somebody is
+    # watching a spinner, and a prompt refusal they can retry is worth more
+    # than a slow answer they have given up on.
+    google_timeout_seconds: float = 30.0
+
     # --- Firebase (push) ---
     # The service account key from Project settings -> Service accounts, as
     # JSON, as a path to the downloaded file, or base64 of either. All three

@@ -7,7 +7,7 @@ being stubs: nothing here pretends to be a real transcription.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from toktok.providers.interfaces import (
     PresignedUpload,
@@ -56,7 +56,12 @@ class StubLlmProvider:
     ) -> StructuredResult:
         return StructuredResult(data={}, model="stub", input_tokens=0, output_tokens=0)
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self,
+        texts: list[str],
+        *,
+        task: Literal["document", "query"] = "document",
+    ) -> list[list[float]]:
         from toktok.db.models import EMBEDDING_DIM
 
         return [[0.0] * EMBEDDING_DIM for _ in texts]
