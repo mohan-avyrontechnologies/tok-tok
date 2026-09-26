@@ -103,6 +103,23 @@ class Settings(BaseSettings):
     # latency. Shorter than this and a legitimate recording times out.
     sarvam_timeout_seconds: float = 60.0
 
+    # --- Anthropic (intent, and the judgement the rules decline) ---
+    # Absent by default so the stack boots keyless on the rule-based parser,
+    # which handles the explicit phrasings and declines the rest. The adapter
+    # refuses to construct without a key — a startup error naming the setting,
+    # rather than a sentence nobody could read an hour later.
+    anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-opus-5"
+    # Low on purpose. This is extraction from a single spoken sentence, not
+    # analysis, and somebody is waiting on the confirmation card it produces.
+    # Thinking stays on: disabling it is what makes a model write a tool call
+    # into its prose instead of calling the tool.
+    anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    # Shorter than Sarvam's, for the same reason as Firebase's: this sits in
+    # front of somebody watching a spinner, and a slow answer they have given
+    # up on is worth less than a prompt refusal they can retry.
+    anthropic_timeout_seconds: float = 30.0
+
     # --- Firebase (push) ---
     # The service account key from Project settings -> Service accounts, as
     # JSON, as a path to the downloaded file, or base64 of either. All three

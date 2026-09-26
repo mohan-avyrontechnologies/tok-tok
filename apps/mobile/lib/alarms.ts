@@ -24,11 +24,11 @@
  * appears however many paths delivered it.
  */
 
-import * as Notifications from 'expo-notifications';
-import { Platform } from 'react-native';
+import * as Notifications from "expo-notifications";
+import { Platform } from "react-native";
 
-import { api } from './api';
-import type { Reminder } from './reminders';
+import { api } from "./api";
+import type { Reminder } from "./reminders";
 
 /**
  * The phone's own zone. Duplicated from `reminders.ts` rather than imported,
@@ -37,14 +37,14 @@ import type { Reminder } from './reminders';
  */
 function deviceZone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
   } catch {
-    return 'Asia/Kolkata';
+    return "Asia/Kolkata";
   }
 }
 
 /** Ties a scheduled notification back to the reminder that created it. */
-const REMINDER_ID = 'reminderId';
+const REMINDER_ID = "reminderId";
 
 /**
  * Android puts every notification in a channel, and the channel — not the
@@ -59,9 +59,21 @@ const REMINDER_ID = 'reminderId';
  * these two strings have to agree across the two codebases.
  */
 export const CHANNELS = {
-  reminder: 'reminders',
-  message: 'messages',
+  // The suffix is not decoration. Android freezes a channel's settings the
+  // moment it is created and ignores every later change — importance, sound,
+  // vibration, all of it. A phone that installed an early build keeps that
+  // build's channel forever, and no amount of correcting this code reaches
+  // it. The only way to ship new settings is to ship a new id.
+  //
+  // So: bump the suffix whenever the settings below change, and delete the
+  // previous id in `prepare` so the person is not left with two entries in
+  // their notification settings, one of them dead.
+  reminder: "reminders-v2",
+  message: "messages",
 } as const;
+
+/** Channel ids this app used to create, deleted on sight. */
+const RETIRED_CHANNELS = ["reminders"];
 
 let ready: Promise<boolean> | null = null;
 
@@ -75,30 +87,53 @@ let ready: Promise<boolean> | null = null;
  */
 export function prepare(): Promise<boolean> {
   ready ??= (async () => {
-    if (Platform.OS === 'android') {
+    if (Platform.OS === "android") {
       await Notifications.setNotificationChannelAsync(CHANNELS.reminder, {
-        name: 'Reminders',
+        name: "Reminders",
         // MAX rather than HIGH: this is the difference between a heads-up
         // banner with a sound and a silent line in the shade.
         importance: Notifications.AndroidImportance.MAX,
-        sound: 'default',
+        sound: "default",
         vibrationPattern: [0, 400, 200, 400],
-        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        enableVibrate: true,
+        lockscreenVisibility:
+          Notifications.AndroidNotificationVisibility.PUBLIC,
         bypassDnd: false,
+        // Played on the alarm stream, not the notification stream. A
+        // reminder is a thing the person asked to be interrupted by at a
+        // named moment, and the notification stream is the one people turn
+        // down to nothing — so a phone whose notification volume is at zero,
+        // which is most phones in a meeting, rang silently. The alarm stream
+        // is separate and is the one nobody mutes, because it is what wakes
+        // them up.
+        audioAttributes: {
+          usage: Notifications.AndroidAudioUsage.ALARM,
+          contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+        },
       });
+
+      // The previous channel id, if this phone still has it. Left alone it
+      // would sit in the person's notification settings forever, described
+      // as "Reminders", controlling nothing.
+      for (const retired of RETIRED_CHANNELS) {
+        await Notifications.deleteNotificationChannelAsync(retired).catch(
+          () => {},
+        );
+      }
       // Messages get their own, one step quieter and with a shorter buzz. A
       // reminder is something the person asked to be interrupted by at a
       // named moment; a message is somebody else's timing, and giving both
       // the same weight is how a chat app becomes one you mute.
       await Notifications.setNotificationChannelAsync(CHANNELS.message, {
-        name: 'Messages',
+        name: "Messages",
         importance: Notifications.AndroidImportance.HIGH,
-        sound: 'default',
+        sound: "default",
         vibrationPattern: [0, 250],
         // PRIVATE: the sender's name shows on a locked screen, the message
         // body does not. A phone on a desk should not read out a private
         // conversation to whoever walks past it.
-        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+        lockscreenVisibility:
+          Notifications.AndroidNotificationVisibility.PRIVATE,
         bypassDnd: false,
       });
     }
@@ -107,7 +142,8 @@ export function prepare(): Promise<boolean> {
     // Asking again when it has already been refused shows nothing and
     // returns the refusal, so this is cheap rather than annoying.
     const granted =
-      existing.granted || (await Notifications.requestPermissionsAsync()).granted;
+      existing.granted ||
+      (await Notifications.requestPermissionsAsync()).granted;
     return granted;
   })();
   return ready;
@@ -139,7 +175,7 @@ async function scheduled(): Promise<Map<string, string>> {
   const mine = new Map<string, string>();
   for (const item of all) {
     const id = item.content.data?.[REMINDER_ID];
-    if (typeof id === 'string') mine.set(id, item.identifier);
+    if (typeof id === "string") mine.set(id, item.identifier);
   }
   return mine;
 }
@@ -158,9 +194,14 @@ async function scheduled(): Promise<Map<string, string>> {
  *   neither is what anybody asked for. A reminder that came due while the
  *   app was closed is history, not an alarm.
  */
-export function dueForAlarm(reminders: Reminder[], now: number = Date.now()): Reminder[] {
+export function dueForAlarm(
+  reminders: Reminder[],
+  now: number = Date.now(),
+): Reminder[] {
   return reminders.filter(
-    (reminder) => reminder.status === 'pending' && new Date(reminder.due_at).getTime() > now,
+    (reminder) =>
+      reminder.status === "pending" &&
+      new Date(reminder.due_at).getTime() > now,
   );
 }
 
@@ -186,7 +227,9 @@ export async function sync(reminders: Reminder[]): Promise<number> {
   await Promise.all(
     [...existing.entries()]
       .filter(([reminderId]) => !wantedIds.has(reminderId))
-      .map(([, handle]) => Notifications.cancelScheduledNotificationAsync(handle)),
+      .map(([, handle]) =>
+        Notifications.cancelScheduledNotificationAsync(handle),
+      ),
   );
 
   await Promise.all(
@@ -203,12 +246,12 @@ export async function sync(reminders: Reminder[]): Promise<number> {
         // the network replaces itself rather than appearing twice.
         identifier: reminder.id,
         content: {
-          title: reminder.title || 'Reminder',
+          title: reminder.title || "Reminder",
           // `due_label` is the server's own phrasing of the time — "Today at
           // 5:30 PM" — which is worth repeating on the lock screen, where
           // the notification may be read hours after it arrived.
-          body: reminder.due_label || 'Tap to open Tok-Tok.',
-          sound: 'default',
+          body: reminder.due_label || "Tap to open Tok-Tok.",
+          sound: "default",
           data: { [REMINDER_ID]: reminder.id },
         },
         trigger: {
@@ -242,7 +285,7 @@ export async function clear(): Promise<void> {
  */
 export async function resync(): Promise<void> {
   try {
-    const result = await api.GET('/v1/reminders', {
+    const result = await api.GET("/v1/reminders", {
       params: { query: { timezone: deviceZone() } },
     });
     if (result.error || !result.data) return;

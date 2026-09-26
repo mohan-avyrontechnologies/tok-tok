@@ -40,6 +40,11 @@ dependencies = [
     # the first feature that does calendar arithmetic in the user's own zone,
     # which is what makes this a dependency rather than a nicety.
     "tzdata>=2024.2",
+    # --- intent ---
+    # Claude, for the sentences the rule-based parser declines. Structured
+    # outputs are what make the answer a validated shape rather than prose
+    # somebody has to parse.
+    "anthropic>=0.69",
     # --- misc ---
     "python-ulid>=3.0",
     "structlog>=24.4",

@@ -58,7 +58,7 @@ PUSH_TITLE = "Reminder"
 # The Android channel the app creates for reminders, at MAX importance so it
 # is a heads-up banner with a sound rather than a silent line in the shade.
 # Must match `CHANNELS.reminder` in apps/mobile/lib/alarms.ts.
-REMINDER_CHANNEL = "reminders"
+REMINDER_CHANNEL = "reminders-v2"
 
 
 def _emitter() -> socketio.AsyncRedisManager:

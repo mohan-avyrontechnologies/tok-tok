@@ -15,6 +15,7 @@ from functools import lru_cache
 
 from toktok.config import Settings, get_settings
 from toktok.core import languages
+from toktok.providers.anthropic import AnthropicLlmProvider
 from toktok.providers.firebase import FirebasePushProvider
 from toktok.providers.interfaces import (
     AsrProvider,
@@ -67,8 +68,9 @@ def get_llm_provider() -> LlmProvider:
     match settings.llm_driver:
         case "stub":
             return StubLlmProvider()
+        case "anthropic":
+            return AnthropicLlmProvider(settings)
         case driver:
-            # The anthropic adapter lands in P5.
             raise UnknownDriverError("LLM", driver)
 
 
