@@ -169,6 +169,35 @@ _AT_CLOCK = (
 )
 
 
+# A clock reading that has drifted away from the date it belongs to:
+# "remind me that tomorrow I have a meeting with Manoj at 11:00 AM".
+#
+# `_AT_CLOCK` only reaches a time sitting immediately after the date, which is
+# how people usually say it — "tomorrow at 11". But a sentence that puts the
+# subject in between says both halves just as plainly, and reading only the
+# first half produced the worst possible answer: the app asked "what time
+# should I remind you about 'I have a meeting with Manoj at 11:00 AM'?",
+# quoting the hour back while asking for it.
+#
+# The leading preposition is required, and that requirement is the whole
+# safety rail. Without it any bare number in the sentence is a candidate, and
+# "remind me tomorrow, there are 5 people coming" becomes five o'clock. "at",
+# "by", "around" and "@" are the ways people actually introduce a time.
+_DETACHED_CLOCK = re.compile(
+    rf"\b(?:at|by|around|@)\s*"
+    rf"(?P<hour>\d{{1,2}})(?:[:.](?P<minute>\d{{2}}))?"
+    rf"(?:\s*o'?\s*clock)?"
+    rf"\s*(?P<meridiem>a\.?m\.?|p\.?m\.?)?"
+    # `\s*`, not `\s+`, for the same reason `_AT_CLOCK` spells it that way:
+    # the optional meridiem above is preceded by `\s*`, which has already
+    # eaten the space by the time this slot is reached. A required space here
+    # never matches, and "at 11 o'clock in the morning" resolves to eleven
+    # while leaving "in the morning" behind in the title.
+    rf"(?:\s*(?:in\s+the\s+)?(?P<daypart>{_DAYPART_ALT}))?",
+    _FLAGS,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Recurrence:
     """How a repeating reminder repeats.
@@ -552,6 +581,50 @@ class _When:
     due_at: dt.datetime | None
     span: tuple[int, int]
     label: str
+    # A clock found away from the date, when the two were not said together.
+    # Carried separately because the two halves are not contiguous and both
+    # have to be cut out of the title — "tomorrow" and "at 11:00 AM" with a
+    # meeting in between.
+    extra_span: tuple[int, int] | None = None
+
+
+def _without(text: str, *spans: tuple[int, int] | None) -> str:
+    """The text with each span cut out, replaced by a single space.
+
+    Right to left, so an earlier cut cannot shift the indices of a later one.
+    Used for the title: whatever the reader recognised as the time has no
+    business appearing in what the card says.
+    """
+    for start, end in sorted((s for s in spans if s is not None), reverse=True):
+        text = text[:start] + " " + text[end:]
+    return text
+
+
+def _clock_said_elsewhere(
+    text: str, *, skip: tuple[int, int]
+) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """A clock reading somewhere else in the same breath, and where it sits.
+
+    Called only when a date was recognised without one beside it. ``skip`` is
+    the span the date occupies, so the search cannot re-read the date's own
+    digits as the hour.
+
+    Scoped to a single string by design, and the scope is load-bearing. The
+    caller passes only the *request* — what came after "remind me" — never the
+    subject said before it. That is what keeps "I have a client meeting at
+    11:15, will you remind me tomorrow?" asking for an hour instead of
+    assuming the meeting's: there, the clock is in the subject, the speaker
+    engaged with when to be reminded and answered half of it, and inventing
+    the other half would be a guess. Here both halves are in the instruction.
+    """
+    for match in _DETACHED_CLOCK.finditer(text):
+        start, end = match.span()
+        if start < skip[1] and skip[0] < end:
+            continue  # overlaps the date itself
+        clock = _clock_from(match)
+        if clock is not None:
+            return clock, match.span()
+    return None
 
 
 def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | None:
@@ -591,16 +664,27 @@ def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | No
         clock = _clock_from(match)
         if clock is None and word == "tonight":
             clock = _DAYPARTS["tonight"]
+        elsewhere = None
         if clock is None:
+            # Nothing beside the day. Before giving up, look for a clock
+            # further along the same instruction — "tomorrow I have a meeting
+            # with Manoj at 11:00 AM" says both, with the subject in between.
+            elsewhere = _clock_said_elsewhere(text, skip=match.span())
+        if clock is None and elsewhere is None:
             # "Remind me tomorrow to call the bank" — the day is known, the
             # hour is not, and picking one silently is exactly the guess this
             # module refuses to make.
             return _When(None, match.span(), f"relative day ({word}), no clock")
+        extra_span = None
+        if clock is None and elsewhere is not None:
+            clock, extra_span = elsewhere
+        assert clock is not None
         day = local_now.date() + dt.timedelta(days=offset)
         return _When(
             to_utc(dt.datetime.combine(day, dt.time(*clock)), zone),
             match.span(),
             f"relative day ({word})",
+            extra_span,
         )
 
     # "Friday at 6 PM", "next Monday at 9 AM".
@@ -608,8 +692,14 @@ def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | No
     if match:
         target = _WEEKDAYS[match.group("weekday").lower()]
         clock = _clock_from(match)
+        extra_span = None
         if clock is None:
-            return _When(None, match.span(), "named weekday, no clock")
+            # "On Friday I have a review at 4 PM" — same shape as the day
+            # branch above, same reading.
+            elsewhere = _clock_said_elsewhere(text, skip=match.span())
+            if elsewhere is None:
+                return _When(None, match.span(), "named weekday, no clock")
+            clock, extra_span = elsewhere
         ahead = (target - local_now.weekday()) % 7
         candidate_day = local_now.date() + dt.timedelta(days=ahead)
         candidate = to_utc(dt.datetime.combine(candidate_day, dt.time(*clock)), zone)
@@ -625,7 +715,7 @@ def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | No
             candidate = to_utc(
                 dt.datetime.combine(candidate_day + dt.timedelta(days=7), dt.time(*clock)), zone
             )
-        return _When(candidate, match.span(), "named weekday")
+        return _When(candidate, match.span(), "named weekday", extra_span)
 
     # "on September 25 at 6 PM" and "on 25 September at 6 PM".
     for pattern, label in ((_MONTH_DAY, "month and day"), (_DAY_MONTH, "day and month")):
@@ -635,8 +725,14 @@ def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | No
         month = _MONTHS[match.group("month").lower()]
         monthday = int(match.group("day"))
         clock = _clock_from(match)
+        extra_span = None
         if clock is None:
-            return _When(None, match.span(), f"{label}, no clock")
+            # "On 25 September I fly out at 6 PM" — the date and the hour are
+            # both said, with the subject sitting between them.
+            elsewhere = _clock_said_elsewhere(text, skip=match.span())
+            if elsewhere is None:
+                return _When(None, match.span(), f"{label}, no clock")
+            clock, extra_span = elsewhere
         try:
             candidate_day = dt.date(local_now.year, month, monthday)
         except ValueError:
@@ -652,7 +748,7 @@ def _match_one_off(text: str, *, now: dt.datetime, zone: ZoneInfo) -> _When | No
             except ValueError:
                 return _When(None, match.span(), f"{label}, impossible date")
             candidate = to_utc(dt.datetime.combine(candidate_day, dt.time(*clock)), zone)
-        return _When(candidate, match.span(), label)
+        return _When(candidate, match.span(), label, extra_span)
 
     # "at 8 PM" on its own: today if it is still ahead, otherwise tomorrow.
     match = _BARE_CLOCK.search(text)
@@ -980,6 +1076,9 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
     recurrence: Recurrence | None = None
     due_at: dt.datetime | None = None
     span: tuple[int, int] | None = None
+    # A clock said apart from its date — "tomorrow ... at 11:00 AM". Cut from
+    # the title alongside the date, or the card keeps the hour in its name.
+    extra_span: tuple[int, int] | None = None
     label = ""
     # True when a date was recognised but no hour came with it, so the
     # question can ask for the missing half rather than starting over.
@@ -995,11 +1094,13 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
         found_time = _match_one_off(remainder, now=now, zone=zone)
         if found_time is not None:
             due_at, span, label = found_time.due_at, found_time.span, found_time.label
+            extra_span = found_time.extra_span
             partial_date = found_time.due_at is None
 
     # Where in the subject a time was found, when the request itself carried
     # none. Cut out of the title, the same way a time is cut from the tail.
     subject_span: tuple[int, int] | None = None
+    subject_extra: tuple[int, int] | None = None
 
     if due_at is None and not partial_date and recurrence is None and said_first:
         # "I have a meeting with Rahul tomorrow at 11, remind me of that."
@@ -1023,21 +1124,16 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
         if fallback is not None and fallback.due_at is not None:
             due_at = fallback.due_at
             subject_span = fallback.span
+            subject_extra = fallback.extra_span
             label = f"{fallback.label} (from the subject)"
             partial_date = False
 
     if said_first:
         # The subject was stated before the request, so that is the title —
         # less whichever part of it turned out to be the time.
-        title_source = (
-            said_first
-            if subject_span is None
-            else said_first[: subject_span[0]] + " " + said_first[subject_span[1] :]
-        )
+        title_source = _without(said_first, subject_span, subject_extra)
     else:
-        title_source = (
-            remainder if span is None else remainder[: span[0]] + " " + remainder[span[1] :]
-        )
+        title_source = _without(remainder, span, extra_span)
     title = clean_title(title_source)
 
     if due_at is None:

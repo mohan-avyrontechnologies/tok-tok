@@ -531,3 +531,81 @@ class TestTheTimeSaidBeforeTheRequest:
         assert result.due_at is None
         assert result.needs_clarification is True
         assert "11:15" in result.title
+
+
+class TestTheClockSaidAwayFromItsDate:
+    """ "Remind me that tomorrow I have a meeting with Manoj at 11:00 AM."
+
+    Both halves of the time are in the instruction, with the subject sitting
+    between them. The reader used to reach only as far as a time sitting
+    immediately after the date — "tomorrow at 11" — so it saw a bare
+    "tomorrow", concluded there was no clock, and asked:
+
+        What time should I remind you about "I have a meeting with Manoj at
+        11:00 AM"?
+
+    Quoting the hour back while asking for it, which is the same failure as
+    ``TestTheTimeSaidBeforeTheRequest`` wearing different clothes. The reply
+    is also useless: whatever the user types, the title keeps an hour that
+    now contradicts it.
+    """
+
+    @pytest.mark.parametrize(
+        "said",
+        [
+            "Remind me that tomorrow I have a meeting with Manoj at 11:00 AM.",
+            "Remind me that tomorrow I have a meeting with Manoj at 11 AM",
+            "Remind me tomorrow I have a meeting with Manoj at 11 o'clock in the morning",
+        ],
+    )
+    def test_a_clock_further_along_the_sentence_is_still_the_time(self, said: str) -> None:
+        result = parse(said)
+        due = local(result.due_at)
+
+        assert result.action == "create"
+        assert result.needs_clarification is False
+        assert (due.hour, due.minute) == (11, 0)
+        # And the hour is gone from the title. Leaving it there is how a card
+        # ends up named after the answer to the question it just asked.
+        assert result.title == "I have a meeting with Manoj"
+
+    def test_a_named_weekday_reads_the_same_way(self) -> None:
+        result = parse("Remind me on Friday I have a review at 4 PM")
+        due = local(result.due_at)
+
+        assert due.weekday() == 4
+        assert (due.hour, due.minute) == (16, 0)
+        assert result.title == "I have a review"
+
+    def test_a_bare_number_is_not_a_time(self) -> None:
+        """The safety rail on the whole idea.
+
+        Without the required "at"/"by"/"around", any digit in the sentence
+        becomes a candidate hour, and a reminder quietly acquires a time
+        nobody said. Asking is the correct outcome here.
+        """
+        result = parse("Remind me tomorrow, there are 5 people coming")
+
+        assert result.due_at is None
+        assert result.needs_clarification is True
+
+    def test_a_day_with_no_hour_anywhere_is_still_asked_about(self) -> None:
+        result = parse("Remind me tomorrow to call the bank")
+
+        assert result.due_at is None
+        assert result.needs_clarification is True
+        assert result.title == "Call the bank"
+
+    def test_the_search_never_crosses_into_the_subject(self) -> None:
+        """The distinction this must not erode.
+
+        Here the clock belongs to the *meeting*, in text said before the
+        request, and the request named only a day. That speaker engaged with
+        when to be reminded and answered half of it; taking the meeting's
+        hour would be a guess. The scan is scoped to the instruction alone,
+        which is what keeps this asking.
+        """
+        result = parse("I have a client meeting at 11:15, will you remind me tomorrow?")
+
+        assert result.due_at is None
+        assert result.needs_clarification is True
