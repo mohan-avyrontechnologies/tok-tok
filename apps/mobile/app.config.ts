@@ -6,29 +6,41 @@
  * This layer adds the one thing that cannot be static: which backend the
  * build talks to.
  *
- * ## Why runtimeVersion uses the fingerprint policy
+ * ## Why runtimeVersion is a hand-written number
  *
  * `app.json` cannot hold a comment, so the reasoning lives here.
  *
  * An over-the-air update replaces the JavaScript in an installed app without
- * a new APK, which is the whole point — a one-line fix should not cost a
- * twenty-minute rebuild and a reinstall. `runtimeVersion` is what decides
- * which installed builds an update is allowed to reach, and getting it wrong
- * ships a crash rather than a fix.
+ * a new APK. `runtimeVersion` decides which installed builds an update may
+ * reach, and getting it wrong ships a crash rather than a fix: JavaScript
+ * written against a native module reaching a build that does not contain it
+ * loads fine and then dies on the first call.
  *
- * `eas update:configure` defaults to the `appVersion` policy, which keys on
- * the `version` field — "0.1.0" here. That field does not change when
- * `versionCode` does, so every build this project has ever made shares one
- * runtime version, and an update built against a new native module would be
- * offered to builds that do not contain it. The JavaScript would load, call
- * into a module that is not there, and crash on a phone that was working
- * five minutes earlier.
+ * **So bump this number whenever the native side changes** — a new native
+ * dependency, a new permission, an Expo SDK upgrade. Old builds stop being
+ * offered updates, which is the correct answer, and a new APK is required.
+ * Changing only JavaScript leaves it alone, and the update reaches every
+ * installed build in about a minute.
  *
- * `fingerprint` hashes the native project instead. Change only JavaScript
- * and the hash holds, so the update ships everywhere instantly. Add a native
- * module or a permission and the hash moves on its own, the update stops
- * being offered to older builds, and a new APK becomes required — which is
- * the correct answer, arrived at without anyone having to remember a rule.
+ * The two automatic policies were both tried and neither fits:
+ *
+ * `appVersion` keys on `version` — "0.1.0" here. That does not move when
+ * `versionCode` does, so every build ever made would share one runtime
+ * version and a native change would silently reach builds without it. It
+ * trades this explicit number for a field that people change for unrelated
+ * reasons, which is worse, not better.
+ *
+ * `fingerprint` hashes the native project, which is exactly the right idea
+ * and does not survive this repository being a monorepo. EAS computes the
+ * hash again on its own machine and refuses the build when the two disagree
+ * — rightly, since updates published here would not match what was built.
+ * They disagree over 206 files, every one of them under `../../node_modules`,
+ * because dependencies hoisted to the workspace root sit at different paths
+ * in EAS's install than in a local one. Silencing those paths would hollow
+ * out the very thing the fingerprint is for.
+ *
+ * A number a person maintains is worse than one a machine derives. It is
+ * better than one a machine derives wrongly.
  *
  * The rule it enforces is narrow and worth stating plainly. A debug build
  * run from Expo Go may fall back to the emulator's loopback alias, because

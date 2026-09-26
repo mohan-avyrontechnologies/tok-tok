@@ -3,6 +3,7 @@
     "name": "Tok-Tok",
     "slug": "toktok",
     "version": "0.1.0",
+    "runtimeVersion": "1",
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",
@@ -21,10 +22,7 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.USE_EXACT_ALARM"
-      ],
-      "runtimeVersion": {
-        "policy": "fingerprint"
-      }
+      ]
     },
     "ios": {
       "supportsTablet": true,
