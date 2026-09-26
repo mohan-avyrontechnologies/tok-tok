@@ -19,6 +19,27 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 ReminderStatus = Literal["pending", "completed", "cancelled", "paused"]
+
+# What kind of thing a reminder is. Distinct from `status`, which is where it
+# is in its life, and from `source`, which is how it was created.
+#
+# Nothing branches on this yet — every type fires identically, and `freq` is
+# still the only thing the scheduler reads. It exists now so the rows written
+# from today onward carry it, rather than a later migration having to guess
+# retrospectively what each one was.
+#
+# Lowercase to match `status`, `source` and `freq`; the constraint on the
+# column lists the same eight.
+ReminderType = Literal[
+    "personal",
+    "reply_required",
+    "follow_up",
+    "promise",
+    "deadline",
+    "meeting",
+    "task",
+    "recurring",
+]
 Frequency = Literal["daily", "weekly", "monthly"]
 
 Title = Annotated[str, Field(min_length=1, max_length=200)]
@@ -60,6 +81,7 @@ class ReminderOut(BaseModel):
     # zone it was *set* in rather than the one the reader happens to be in.
     timezone: str
     status: ReminderStatus
+    type: ReminderType
     recurrence: RecurrenceOut | None
     # "Tomorrow · 10:00 AM" — what the confirmation card and the list show.
     due_label: str
@@ -79,6 +101,11 @@ class ReminderListResponse(BaseModel):
     # Split out rather than left for the client to compute: "today" depends on
     # the user's zone, and the server is the only place that knows it for
     # certain.
+    #
+    # `overdue` is its own list because a one-off stays pending after it fires
+    # — so it can still be snoozed or completed — and without a lower bound on
+    # "today" those accumulate there for ever.
+    overdue: list[ReminderOut] = []
     today: list[ReminderOut]
     upcoming: list[ReminderOut]
 
@@ -161,6 +188,11 @@ class CreateReminderRequest(BaseModel):
     title: Title
     due_at: dt.datetime
     timezone: Annotated[str, Field(max_length=64)] | None = None
+    # Defaulted rather than required: everything creating reminders today is
+    # a person asking to be reminded of something, and making every caller
+    # name that would be ceremony. The engine that sets the other seven will
+    # pass them explicitly.
+    type: ReminderType = "personal"
     recurrence: RecurrenceIn | None = None
     source: Literal["text", "voice"] = "text"
     source_transcript: Annotated[str, Field(max_length=2000)] | None = None

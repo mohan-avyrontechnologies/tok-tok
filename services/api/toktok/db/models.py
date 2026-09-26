@@ -531,6 +531,20 @@ class Reminder(Base, TimestampMixin):
     # four-value column is write cost for nothing.
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
 
+    # What kind of thing this is, which is *not* the same question as what it
+    # does. Every type fires the same way; the type says where it came from
+    # and what the app should do around it — a `reply_required` closes itself
+    # when a reply arrives, a `promise` belongs to one person and is chased by
+    # another. The engine that acts on those differences does not exist yet;
+    # the column does, so nothing has to be backfilled later from a guess.
+    #
+    # `recurring` overlaps with `freq`, deliberately and uncomfortably: a row
+    # with `freq` set already *is* recurring, so the two can disagree. `freq`
+    # remains the only thing the scheduler reads — nothing anywhere branches
+    # on `type == 'recurring'` — but it is worth knowing the redundancy is
+    # there rather than discovering it when they drift.
+    type: Mapped[str] = mapped_column(String(16), default="personal", nullable=False)
+
     # --- recurrence. NULL freq means this fires once. ---
     freq: Mapped[str | None] = mapped_column(String(16))
     interval: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
@@ -572,6 +586,11 @@ class Reminder(Base, TimestampMixin):
             name="valid_clock",
         ),
         CheckConstraint("source IN ('text', 'voice')", name="valid_source"),
+        CheckConstraint(
+            "type IN ('personal', 'reply_required', 'follow_up', 'promise', "
+            "'deadline', 'meeting', 'task', 'recurring')",
+            name="valid_type",
+        ),
         # The sweep's query, verbatim. Without this the worker seq-scans the
         # whole table once a minute, which is fine at ten rows and not at ten
         # million.

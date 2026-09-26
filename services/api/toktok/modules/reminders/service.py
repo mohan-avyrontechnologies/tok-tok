@@ -271,28 +271,43 @@ class ReminderService:
         rows = await self.db.scalars(query.order_by(Reminder.due_at.asc()).limit(MAX_LIST))
         return list(rows)
 
-    async def split_today_upcoming(
+    async def split_buckets(
         self, *, user_id: str, timezone: str | None = None
-    ) -> tuple[list[Reminder], list[Reminder], list[Reminder]]:
-        """Everything live, and the same rows split into today and after.
+    ) -> tuple[list[Reminder], list[Reminder], list[Reminder], list[Reminder]]:
+        """Everything live, and the same rows split by when they are due.
 
         "Today" is the user's calendar day in their own zone, not a rolling
         24 hours — someone asking at 11 PM means "the rest of today", and a
         24-hour window would hand them tomorrow evening as well.
+
+        **Overdue is its own bucket**, and that is the point of this function
+        having changed. A one-off stays ``pending`` after it fires, on purpose,
+        so it can still be snoozed or completed once it rings. But "today" had
+        no lower bound, so a reminder that fired three weeks ago and was never
+        acknowledged sat in Today for ever — every day, indistinguishable from
+        something genuinely due this afternoon. Given long enough, Today fills
+        with things that already happened and stops meaning anything.
+
+        Nothing is hidden and nothing is auto-completed to make the list tidy.
+        Marking an unacknowledged reminder `completed` would record that the
+        person dealt with it, which is a claim the server cannot make. Saying
+        "this one is from before today" is a fact, and it is enough.
         """
         zone_name = await self.zone_for(user_id, timezone)
         zone = rules.resolve_zone(zone_name)
         now = dt.datetime.now(dt.UTC)
         local_today = now.astimezone(zone).date()
+        start_of_today = rules.to_utc(dt.datetime.combine(local_today, dt.time(0, 0)), zone)
         end_of_today = rules.to_utc(
             dt.datetime.combine(local_today + dt.timedelta(days=1), dt.time(0, 0)), zone
         )
         horizon = now + dt.timedelta(days=UPCOMING_DAYS)
 
         live = await self.list_for(user_id=user_id)
-        today = [r for r in live if r.due_at < end_of_today]
+        overdue = [r for r in live if r.due_at < start_of_today]
+        today = [r for r in live if start_of_today <= r.due_at < end_of_today]
         upcoming = [r for r in live if end_of_today <= r.due_at <= horizon]
-        return live, today, upcoming
+        return live, overdue, today, upcoming
 
     # -- writing ----------------------------------------------------------
     async def create(
@@ -303,6 +318,10 @@ class ReminderService:
         due_at: dt.datetime,
         timezone: str | None,
         recurrence: RecurrenceIn | None,
+        # Not `type`: the column and the wire field are both `type`, matching
+        # `Message.type` and `Conversation.type`, but a parameter by that name
+        # shadows the builtin inside this function.
+        reminder_type: str = "personal",
         source: str = "text",
         source_transcript: str | None = None,
         language: str | None = None,
@@ -341,6 +360,7 @@ class ReminderService:
             due_at=when,
             timezone=zone_name,
             status="pending",
+            type=reminder_type,
             freq=recurrence.freq if recurrence else None,
             interval=recurrence.interval if recurrence else 1,
             by_weekday=list(recurrence.by_weekday) if recurrence else [],
@@ -606,6 +626,7 @@ class ReminderService:
             due_at=reminder.due_at,
             timezone=reminder.timezone,
             status=reminder.status,
+            type=reminder.type,
             recurrence=self._recurrence_out(self.rule_of(reminder)),
             due_label=self.describe_due(reminder.due_at, reminder.timezone),
             snoozed=reminder.snoozed_from is not None,

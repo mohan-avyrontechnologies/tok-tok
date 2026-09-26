@@ -1,4 +1,4 @@
-'use client';
+"use client";
 
 /**
  * Reminders, on the web.
@@ -20,48 +20,49 @@
  * than a receipt for something that already happened.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { components } from '@toktok/api-client';
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { components } from "@toktok/api-client";
 
-import { Button } from '@/components/ui/button';
-import { api, errorMessage } from '@/lib/api';
-import { useEnglishT } from '@/lib/i18n';
-import { RecorderError, VoiceRecorder, formatDuration } from '@/lib/recorder';
+import { Button } from "@/components/ui/button";
+import { api, errorMessage } from "@/lib/api";
+import { useEnglishT } from "@/lib/i18n";
+import { RecorderError, VoiceRecorder, formatDuration } from "@/lib/recorder";
 
-type Reminder = components['schemas']['ReminderOut'];
-type Preview = components['schemas']['ReminderPreview'];
+type Reminder = components["schemas"]["ReminderOut"];
+type Preview = components["schemas"]["ReminderPreview"];
 
 type Stage =
-  | 'idle'
-  | 'recording'
-  | 'transcribing'
-  | 'parsing'
-  | 'confirming'
-  | 'choosing'
-  | 'saving';
+  | "idle"
+  | "recording"
+  | "transcribing"
+  | "parsing"
+  | "confirming"
+  | "choosing"
+  | "saving";
 
 /** The zone the browser is actually in, which the server must not guess. */
 function browserZone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
   } catch {
-    return 'Asia/Kolkata';
+    return "Asia/Kolkata";
   }
 }
 
 export function ReminderPanel({ onClose }: { onClose: () => void }) {
   const t = useEnglishT();
 
-  const [stage, setStage] = useState<Stage>('idle');
-  const [text, setText] = useState('');
+  const [stage, setStage] = useState<Stage>("idle");
+  const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [question, setQuestion] = useState<string | null>(null);
 
   const [preview, setPreview] = useState<Preview | null>(null);
   // The title is editable on the card: a misheard word should be fixable
   // before it becomes a reminder rather than after.
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState("");
 
+  const [overdue, setOverdue] = useState<Reminder[]>([]);
   const [today, setToday] = useState<Reminder[]>([]);
   const [upcoming, setUpcoming] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -75,14 +76,15 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
 
   // --- the list ------------------------------------------------------------
   const refresh = useCallback(async () => {
-    const { data, error: failed } = await api.GET('/v1/reminders', {
+    const { data, error: failed } = await api.GET("/v1/reminders", {
       params: { query: { timezone: zone } },
     });
     if (failed) {
-      setError(t('reminders.errorLoad'));
+      setError(t("reminders.errorLoad"));
       setLoading(false);
       return;
     }
+    setOverdue((data?.overdue ?? []) as Reminder[]);
     setToday((data?.today ?? []) as Reminder[]);
     setUpcoming((data?.upcoming ?? []) as Reminder[]);
     setLoading(false);
@@ -104,10 +106,10 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === "Escape") onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
   // --- speaking ------------------------------------------------------------
@@ -119,10 +121,14 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
     try {
       await instance.start((value) => setLevel(value));
     } catch (failed) {
-      setError(failed instanceof RecorderError ? failed.message : t('reminders.errorParse'));
+      setError(
+        failed instanceof RecorderError
+          ? failed.message
+          : t("reminders.errorParse"),
+      );
       return;
     }
-    setStage('recording');
+    setStage("recording");
     setElapsed(0);
     const startedAt = Date.now();
     ticker.current = setInterval(() => setElapsed(Date.now() - startedAt), 100);
@@ -133,51 +139,53 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
     recorder.current?.cancel();
     recorder.current = null;
     setLevel(0);
-    setStage('idle');
+    setStage("idle");
   }
 
   async function finishRecording() {
     if (ticker.current) clearInterval(ticker.current);
     const instance = recorder.current;
     if (!instance) return;
-    setStage('transcribing');
+    setStage("transcribing");
     setLevel(0);
 
-    let recording: Awaited<ReturnType<VoiceRecorder['stop']>>;
+    let recording: Awaited<ReturnType<VoiceRecorder["stop"]>>;
     try {
       recording = await instance.stop();
     } catch {
-      setStage('idle');
-      setError(t('reminders.errorParse'));
+      setStage("idle");
+      setError(t("reminders.errorParse"));
       return;
     }
     recorder.current = null;
 
     const form = new FormData();
-    form.append('audio', recording.blob, 'utterance.webm');
+    form.append("audio", recording.blob, "utterance.webm");
 
     // The same endpoint voice routing uses, unchanged. What comes back is
     // English whatever was spoken, so there is nothing here to strip.
-    const heard = await api.POST('/v1/ai/transcribe', {
+    const heard = await api.POST("/v1/ai/transcribe", {
       body: {} as never,
       bodySerializer: () => form,
     });
 
     if (heard.error || !heard.data) {
-      setStage('idle');
-      setError(errorMessage(heard.error, t('reminders.errorParse')));
+      setStage("idle");
+      setError(errorMessage(heard.error, t("reminders.errorParse")));
       return;
     }
     if (heard.data.stub) {
-      setStage('idle');
-      setError('Speech recognition is not set up, so this cannot be set by voice.');
+      setStage("idle");
+      setError(
+        "Speech recognition is not set up, so this cannot be set by voice.",
+      );
       return;
     }
 
     const english = heard.data.text.trim();
     if (!english) {
-      setStage('idle');
-      setError(t('voice.errorHeardNothing'));
+      setStage("idle");
+      setError(t("voice.errorHeardNothing"));
       return;
     }
 
@@ -191,22 +199,22 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
       const said = phrase.trim();
       if (!said) return;
 
-      setStage('parsing');
+      setStage("parsing");
       setError(null);
       setQuestion(null);
 
-      const { data, error: failed } = await api.POST('/v1/reminders/parse', {
+      const { data, error: failed } = await api.POST("/v1/reminders/parse", {
         body: {
           text: said,
           timezone: zone,
           language: language ?? null,
-          source: language ? 'voice' : 'text',
+          source: language ? "voice" : "text",
         },
       });
 
       if (failed || !data) {
-        setStage('idle');
-        setError(errorMessage(failed, t('reminders.errorParse')));
+        setStage("idle");
+        setError(errorMessage(failed, t("reminders.errorParse")));
         return;
       }
 
@@ -217,39 +225,39 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
       if (result.needs_clarification) {
         // Not an error — a question. The text stays in the box so the user
         // adds the missing half rather than starting again.
-        setStage('idle');
+        setStage("idle");
         setQuestion(result.question);
         return;
       }
 
-      if (result.action === 'list_today' || result.action === 'list_upcoming') {
-        setStage('idle');
-        setText('');
+      if (result.action === "list_today" || result.action === "list_upcoming") {
+        setStage("idle");
+        setText("");
         await refresh();
         return;
       }
 
-      if (result.action === 'unknown') {
-        setStage('idle');
-        setQuestion(t('reminders.errorParse'));
+      if (result.action === "unknown") {
+        setStage("idle");
+        setQuestion(t("reminders.errorParse"));
         return;
       }
 
-      if (result.action === 'create') {
-        setStage('confirming');
+      if (result.action === "create") {
+        setStage("confirming");
         return;
       }
 
       // Everything else acts on a reminder that already exists.
       if (result.matches.length === 0) {
-        setStage('idle');
-        setQuestion(t('reminders.nothingMatched'));
+        setStage("idle");
+        setQuestion(t("reminders.nothingMatched"));
         return;
       }
       if (result.matches.length > 1) {
         // Refused on purpose. Picking the closest would silently change one
         // of several reminders the phrase could have meant.
-        setStage('choosing');
+        setStage("choosing");
         return;
       }
       await applyTo(result, result.matches[0]!.id);
@@ -260,45 +268,64 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
   // --- acting --------------------------------------------------------------
   const applyTo = useCallback(
     async (result: Preview, reminderId: string) => {
-      setStage('saving');
+      setStage("saving");
       setError(null);
 
       const target = { params: { path: { reminder_id: reminderId } } };
       let failed: unknown = null;
 
-      if (result.action === 'cancel') {
-        ({ error: failed } = await api.DELETE('/v1/reminders/{reminder_id}', target));
-      } else if (result.action === 'complete') {
-        ({ error: failed } = await api.POST('/v1/reminders/{reminder_id}/complete', target));
-      } else if (result.action === 'pause') {
-        ({ error: failed } = await api.POST('/v1/reminders/{reminder_id}/pause', target));
-      } else if (result.action === 'resume') {
-        ({ error: failed } = await api.POST('/v1/reminders/{reminder_id}/resume', target));
-      } else if (result.action === 'snooze') {
-        ({ error: failed } = await api.POST('/v1/reminders/{reminder_id}/snooze', {
-          ...target,
-          // The parser's duration when it heard one; ten minutes is the
-          // conventional default for a bare "snooze this".
-          body: { minutes: result.snooze_minutes ?? 10 },
-        }));
-      } else if (result.action === 'reschedule' && result.due_at) {
-        ({ error: failed } = await api.PATCH('/v1/reminders/{reminder_id}', {
+      if (result.action === "cancel") {
+        ({ error: failed } = await api.DELETE(
+          "/v1/reminders/{reminder_id}",
+          target,
+        ));
+      } else if (result.action === "complete") {
+        ({ error: failed } = await api.POST(
+          "/v1/reminders/{reminder_id}/complete",
+          target,
+        ));
+      } else if (result.action === "pause") {
+        ({ error: failed } = await api.POST(
+          "/v1/reminders/{reminder_id}/pause",
+          target,
+        ));
+      } else if (result.action === "resume") {
+        ({ error: failed } = await api.POST(
+          "/v1/reminders/{reminder_id}/resume",
+          target,
+        ));
+      } else if (result.action === "snooze") {
+        ({ error: failed } = await api.POST(
+          "/v1/reminders/{reminder_id}/snooze",
+          {
+            ...target,
+            // The parser's duration when it heard one; ten minutes is the
+            // conventional default for a bare "snooze this".
+            body: { minutes: result.snooze_minutes ?? 10 },
+          },
+        ));
+      } else if (result.action === "reschedule" && result.due_at) {
+        ({ error: failed } = await api.PATCH("/v1/reminders/{reminder_id}", {
           ...target,
           // Explicitly false: moving a repeating reminder to a new time
           // keeps the repeat. Dropping the rule is a separate request that
           // the user has to actually make.
-          body: { due_at: result.due_at, timezone: zone, clear_recurrence: false },
+          body: {
+            due_at: result.due_at,
+            timezone: zone,
+            clear_recurrence: false,
+          },
         }));
       }
 
       if (failed) {
-        setStage('idle');
-        setError(errorMessage(failed, t('reminders.errorSave')));
+        setStage("idle");
+        setError(errorMessage(failed, t("reminders.errorSave")));
         return;
       }
 
-      setStage('idle');
-      setText('');
+      setStage("idle");
+      setText("");
       setPreview(null);
       await refresh();
     },
@@ -310,14 +337,18 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
     const cleaned = title.trim();
     if (!cleaned) return;
 
-    setStage('saving');
+    setStage("saving");
     setError(null);
 
-    const { error: failed } = await api.POST('/v1/reminders', {
+    const { error: failed } = await api.POST("/v1/reminders", {
       body: {
         title: cleaned,
         due_at: preview.due_at,
         timezone: preview.timezone,
+        // Everything this panel creates is somebody reminding themselves of
+        // something. The other seven types are set by the engine that
+        // derives them from messages, which does not exist yet.
+        type: "personal",
         recurrence: preview.recurrence
           ? {
               freq: preview.recurrence.freq,
@@ -328,45 +359,49 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
               minute: preview.recurrence.minute,
             }
           : null,
-        source: 'text',
+        source: "text",
         source_transcript: text || null,
       },
     });
 
     if (failed) {
-      setStage('confirming');
-      setError(errorMessage(failed, t('reminders.errorSave')));
+      setStage("confirming");
+      setError(errorMessage(failed, t("reminders.errorSave")));
       return;
     }
 
-    setStage('idle');
+    setStage("idle");
     setPreview(null);
-    setText('');
+    setText("");
     await refresh();
   }
 
   async function act(
     reminderId: string,
-    action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume',
+    action: "complete" | "snooze" | "cancel" | "pause" | "resume",
   ) {
     setError(null);
     const target = { params: { path: { reminder_id: reminderId } } };
 
-    if (action === 'cancel') {
-      await api.DELETE('/v1/reminders/{reminder_id}', target);
-    } else if (action === 'complete') {
-      await api.POST('/v1/reminders/{reminder_id}/complete', target);
-    } else if (action === 'pause') {
-      await api.POST('/v1/reminders/{reminder_id}/pause', target);
-    } else if (action === 'resume') {
-      await api.POST('/v1/reminders/{reminder_id}/resume', target);
+    if (action === "cancel") {
+      await api.DELETE("/v1/reminders/{reminder_id}", target);
+    } else if (action === "complete") {
+      await api.POST("/v1/reminders/{reminder_id}/complete", target);
+    } else if (action === "pause") {
+      await api.POST("/v1/reminders/{reminder_id}/pause", target);
+    } else if (action === "resume") {
+      await api.POST("/v1/reminders/{reminder_id}/resume", target);
     } else {
-      await api.POST('/v1/reminders/{reminder_id}/snooze', { ...target, body: { minutes: 10 } });
+      await api.POST("/v1/reminders/{reminder_id}/snooze", {
+        ...target,
+        body: { minutes: 10 },
+      });
     }
     await refresh();
   }
 
-  const busy = stage === 'transcribing' || stage === 'parsing' || stage === 'saving';
+  const busy =
+    stage === "transcribing" || stage === "parsing" || stage === "saving";
 
   return (
     <div
@@ -378,24 +413,24 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={t('reminders.title')}
+        aria-label={t("reminders.title")}
         className="tt-rise flex max-h-[85vh] w-full max-w-[32rem] flex-col gap-4 overflow-y-auto rounded-xl border border-rule bg-surface p-6 shadow-lg"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-[18px] font-bold tracking-tight text-ink">
-            {t('reminders.title')}
+            {t("reminders.title")}
           </h2>
           <button
             type="button"
             onClick={onClose}
             className="text-[13px] text-ink-soft transition-colors hover:text-ink"
           >
-            {t('voice.close')}
+            {t("voice.close")}
           </button>
         </div>
 
         {/* --- asking --- */}
-        {stage === 'recording' ? (
+        {stage === "recording" ? (
           <RecordingStage
             level={level}
             elapsed={elapsed}
@@ -405,31 +440,31 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
         ) : busy ? (
           <Working
             label={
-              stage === 'transcribing'
-                ? t('reminders.hearing')
-                : stage === 'saving'
-                  ? t('reminders.saving')
-                  : t('reminders.understanding')
+              stage === "transcribing"
+                ? t("reminders.hearing")
+                : stage === "saving"
+                  ? t("reminders.saving")
+                  : t("reminders.understanding")
             }
           />
-        ) : stage === 'confirming' && preview ? (
+        ) : stage === "confirming" && preview ? (
           <ConfirmCard
             preview={preview}
             title={title}
             onTitle={setTitle}
             onCancel={() => {
               setPreview(null);
-              setStage('idle');
+              setStage("idle");
             }}
             onConfirm={() => void create()}
           />
-        ) : stage === 'choosing' && preview ? (
+        ) : stage === "choosing" && preview ? (
           <ChooseOne
             preview={preview}
             onPick={(id) => void applyTo(preview, id)}
             onCancel={() => {
               setPreview(null);
-              setStage('idle');
+              setStage("idle");
             }}
           />
         ) : (
@@ -441,19 +476,19 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
             className="flex flex-col gap-2"
           >
             <label className="flex flex-col gap-1.5 text-[13px] font-medium text-ink">
-              {t('reminders.inputLabel')}
+              {t("reminders.inputLabel")}
               <textarea
                 value={text}
                 onChange={(event) => setText(event.target.value)}
                 rows={2}
                 autoFocus
-                placeholder={t('reminders.placeholder')}
+                placeholder={t("reminders.placeholder")}
                 className="resize-none rounded-lg border border-rule bg-ground px-3 py-2 text-[14px] font-normal text-ink transition-colors placeholder:text-ink-soft/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
               />
             </label>
             <div className="flex items-center gap-2">
               <Button type="submit" disabled={!text.trim()}>
-                {t('reminders.understand')}
+                {t("reminders.understand")}
               </Button>
               <button
                 type="button"
@@ -461,7 +496,7 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
                 className="flex items-center gap-1.5 rounded-full border border-rule px-3 py-1.5 text-[13px] text-ink-mid transition-colors hover:border-accent hover:text-ink"
               >
                 <MicIcon className="size-3.5" />
-                {t('reminders.speak')}
+                {t("reminders.speak")}
               </button>
             </div>
           </form>
@@ -479,18 +514,30 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
         )}
 
         {/* --- what is already set --- */}
-        {stage !== 'confirming' && stage !== 'choosing' && (
+        {stage !== "confirming" && stage !== "choosing" && (
           <div className="flex flex-col gap-4 border-t border-rule pt-4">
+            {/* Only when there is something in it. Overdue is empty most days,
+                and a permanent "Nothing overdue" heading would push Today
+                down the page to say nothing. */}
+            {overdue.length > 0 && (
+              <Section
+                heading={t("reminders.overdue")}
+                empty=""
+                reminders={overdue}
+                loading={loading}
+                onAct={(id, action) => void act(id, action)}
+              />
+            )}
             <Section
-              heading={t('reminders.today')}
-              empty={t('reminders.noneToday')}
+              heading={t("reminders.today")}
+              empty={t("reminders.noneToday")}
               reminders={today}
               loading={loading}
               onAct={(id, action) => void act(id, action)}
             />
             <Section
-              heading={t('reminders.upcoming')}
-              empty={t('reminders.noneUpcoming')}
+              heading={t("reminders.upcoming")}
+              empty={t("reminders.noneUpcoming")}
               reminders={upcoming}
               loading={loading}
               onAct={(id, action) => void act(id, action)}
@@ -526,20 +573,20 @@ function ConfirmCard({
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-rule bg-ground p-4">
       <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-soft">
-        {t('reminders.heading')}
+        {t("reminders.heading")}
       </span>
 
       <input
         value={title}
         onChange={(event) => onTitle(event.target.value)}
-        aria-label={t('reminders.inputLabel')}
+        aria-label={t("reminders.inputLabel")}
         className="rounded-lg border border-transparent bg-transparent text-[17px] font-semibold text-ink transition-colors focus:border-accent focus:bg-surface focus:px-2 focus:py-1 focus:outline-none"
       />
 
       <p className="text-[14px] text-ink-mid">{preview.due_label}</p>
       {preview.recurrence && (
         <p className="text-[13px] text-ink-soft">
-          {t('reminders.repeats')} · {preview.recurrence.label}
+          {t("reminders.repeats")} · {preview.recurrence.label}
         </p>
       )}
 
@@ -549,10 +596,10 @@ function ConfirmCard({
           onClick={onCancel}
           className="rounded-full border border-rule px-4 py-1.5 text-[13px] text-ink-mid transition-colors hover:border-ink-soft hover:text-ink"
         >
-          {t('reminders.cancel')}
+          {t("reminders.cancel")}
         </button>
         <Button onClick={onConfirm} disabled={!title.trim()}>
-          {t('reminders.set')}
+          {t("reminders.set")}
         </Button>
       </div>
     </div>
@@ -572,8 +619,10 @@ function ChooseOne({
   const t = useEnglishT();
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-[14px] font-medium text-ink">{t('reminders.whichOne')}</p>
-      <p className="text-[13px] text-ink-soft">{t('reminders.ambiguous')}</p>
+      <p className="text-[14px] font-medium text-ink">
+        {t("reminders.whichOne")}
+      </p>
+      <p className="text-[13px] text-ink-soft">{t("reminders.ambiguous")}</p>
       <div className="flex flex-col gap-2">
         {preview.matches.map((match) => (
           <button
@@ -582,7 +631,9 @@ function ChooseOne({
             onClick={() => onPick(match.id)}
             className="flex flex-col items-start gap-0.5 rounded-lg border border-rule px-3 py-2 text-left transition-colors hover:border-accent"
           >
-            <span className="text-[14px] font-medium text-ink">{match.title}</span>
+            <span className="text-[14px] font-medium text-ink">
+              {match.title}
+            </span>
             <span className="text-[12px] text-ink-soft">{match.due_label}</span>
           </button>
         ))}
@@ -592,7 +643,7 @@ function ChooseOne({
         onClick={onCancel}
         className="self-start text-[13px] text-ink-soft transition-colors hover:text-ink"
       >
-        {t('reminders.cancel')}
+        {t("reminders.cancel")}
       </button>
     </div>
   );
@@ -609,7 +660,10 @@ function Section({
   empty: string;
   reminders: Reminder[];
   loading: boolean;
-  onAct: (id: string, action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume') => void;
+  onAct: (
+    id: string,
+    action: "complete" | "snooze" | "cancel" | "pause" | "resume",
+  ) => void;
 }) {
   return (
     <section className="flex flex-col gap-2">
@@ -634,32 +688,53 @@ function Row({
   onAct,
 }: {
   reminder: Reminder;
-  onAct: (id: string, action: 'complete' | 'snooze' | 'cancel' | 'pause' | 'resume') => void;
+  onAct: (
+    id: string,
+    action: "complete" | "snooze" | "cancel" | "pause" | "resume",
+  ) => void;
 }) {
   const t = useEnglishT();
   return (
     <div className="flex items-start justify-between gap-3 rounded-lg border border-rule px-3 py-2">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-[14px] font-medium text-ink">{reminder.title}</span>
+        <span className="truncate text-[14px] font-medium text-ink">
+          {reminder.title}
+        </span>
         <span className="text-[12px] text-ink-soft">
           {reminder.due_label}
-          {reminder.recurrence ? ` · ${reminder.recurrence.label}` : ''}
-          {reminder.status === 'paused' ? ` · ${t('reminders.paused')}` : ''}
-          {reminder.snoozed ? ` · ${t('reminders.snoozed')}` : ''}
+          {reminder.recurrence ? ` · ${reminder.recurrence.label}` : ""}
+          {reminder.status === "paused" ? ` · ${t("reminders.paused")}` : ""}
+          {reminder.snoozed ? ` · ${t("reminders.snoozed")}` : ""}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <RowAction label={t('reminders.done')} onClick={() => onAct(reminder.id, 'complete')} />
-        <RowAction label={t('reminders.snooze')} onClick={() => onAct(reminder.id, 'snooze')} />
+        <RowAction
+          label={t("reminders.done")}
+          onClick={() => onAct(reminder.id, "complete")}
+        />
+        <RowAction
+          label={t("reminders.snooze")}
+          onClick={() => onAct(reminder.id, "snooze")}
+        />
         {reminder.recurrence && (
           <RowAction
-            label={reminder.status === 'paused' ? t('reminders.resume') : t('reminders.pause')}
+            label={
+              reminder.status === "paused"
+                ? t("reminders.resume")
+                : t("reminders.pause")
+            }
             onClick={() =>
-              onAct(reminder.id, reminder.status === 'paused' ? 'resume' : 'pause')
+              onAct(
+                reminder.id,
+                reminder.status === "paused" ? "resume" : "pause",
+              )
             }
           />
         )}
-        <RowAction label={t('reminders.cancel')} onClick={() => onAct(reminder.id, 'cancel')} />
+        <RowAction
+          label={t("reminders.cancel")}
+          onClick={() => onAct(reminder.id, "cancel")}
+        />
       </div>
     </div>
   );
@@ -706,7 +781,7 @@ function RecordingStage({
         })}
       </div>
       <p className="font-mono text-[13px] tabular-nums text-ink-mid">
-        {t('reminders.listening')} · {formatDuration(elapsed)}
+        {t("reminders.listening")} · {formatDuration(elapsed)}
       </p>
       <div className="flex items-center gap-2">
         <button
@@ -714,9 +789,9 @@ function RecordingStage({
           onClick={onCancel}
           className="rounded-full border border-rule px-4 py-1.5 text-[13px] text-ink-mid transition-colors hover:border-ink-soft hover:text-ink"
         >
-          {t('reminders.cancel')}
+          {t("reminders.cancel")}
         </button>
-        <Button onClick={onFinish}>{t('reminders.understand')}</Button>
+        <Button onClick={onFinish}>{t("reminders.understand")}</Button>
       </div>
     </div>
   );

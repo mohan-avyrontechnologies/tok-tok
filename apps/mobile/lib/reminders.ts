@@ -73,6 +73,9 @@ export interface ReminderFlow {
   title: string;
   setTitle: (value: string) => void;
 
+  /** Rang on an earlier day and never acknowledged. Still live, still
+   *  actionable — kept apart so it stops being presented as due today. */
+  overdue: Reminder[];
   today: Reminder[];
   upcoming: Reminder[];
   loading: boolean;
@@ -105,6 +108,7 @@ export function useReminders(): ReminderFlow {
   const [preview, setPreview] = useState<ReminderPreview | null>(null);
   const [title, setTitle] = useState('');
 
+  const [overdue, setOverdue] = useState<Reminder[]>([]);
   const [today, setToday] = useState<Reminder[]>([]);
   const [upcoming, setUpcoming] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -140,8 +144,10 @@ export function useReminders(): ReminderFlow {
         setLoading(false);
         return;
       }
+      const overdue = (result.data.overdue ?? []) as Reminder[];
       const today = result.data.today as Reminder[];
       const upcoming = result.data.upcoming as Reminder[];
+      setOverdue(overdue);
       setToday(today);
       setUpcoming(upcoming);
 
@@ -150,6 +156,10 @@ export function useReminders(): ReminderFlow {
       // those would eventually be forgotten, and the list is refreshed after
       // all of them anyway. It also repairs alarms lost to a reinstall or to
       // a reminder created on another device.
+      // Overdue is deliberately not synced. Those times are already past,
+      // so scheduling an alarm for one would either fire immediately or be
+      // rejected outright — the reminder already rang once, on the day it
+      // was due.
       void alarms.sync([...today, ...upcoming]);
     } catch {
       setError('Could not reach Tok-Tok. Check your connection.');
@@ -432,6 +442,10 @@ export function useReminders(): ReminderFlow {
           title: cleaned,
           due_at: preview.due_at,
           timezone: preview.timezone,
+          // Everything this screen creates is somebody reminding themselves
+          // of something. The other seven types are set by the engine that
+          // derives them from messages, which does not exist yet.
+          type: 'personal',
           recurrence: preview.recurrence
             ? {
                 freq: preview.recurrence.freq,
@@ -518,6 +532,7 @@ export function useReminders(): ReminderFlow {
     preview,
     title,
     setTitle,
+    overdue,
     today,
     upcoming,
     loading,

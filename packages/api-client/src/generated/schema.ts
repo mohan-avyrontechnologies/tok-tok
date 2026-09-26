@@ -1036,11 +1036,16 @@ export interface paths {
         };
         /**
          * Your reminders
-         * @description Everything live, plus the same rows split into today and upcoming.
+         * @description Everything live, plus the same rows split by when they are due.
          *
          *     The split is server-side because "today" is a fact about the user's zone,
          *     and two clients deciding it independently is two chances to disagree
          *     about which day a 11:30 PM reminder belongs to.
+         *
+         *     `overdue` is separate from `today` so a reminder that rang last week and
+         *     was never acknowledged stops being presented as though it were due this
+         *     afternoon. It is still live and still actionable — snooze or complete
+         *     both work on it — it is simply no longer pretending to be today.
          */
         get: operations["list_reminders_v1_reminders_get"];
         put?: never;
@@ -1653,6 +1658,12 @@ export interface components {
             timezone?: string | null;
             /** Title */
             title: string;
+            /**
+             * Type
+             * @default personal
+             * @enum {string}
+             */
+            type: "personal" | "reply_required" | "follow_up" | "promise" | "deadline" | "meeting" | "task" | "recurring";
         };
         /** DeviceOut */
         DeviceOut: {
@@ -2107,6 +2118,11 @@ export interface components {
         };
         /** ReminderListResponse */
         ReminderListResponse: {
+            /**
+             * Overdue
+             * @default []
+             */
+            overdue: components["schemas"]["ReminderOut"][];
             /** Reminders */
             reminders: components["schemas"]["ReminderOut"][];
             /** Today */
@@ -2158,6 +2174,11 @@ export interface components {
             timezone: string;
             /** Title */
             title: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "personal" | "reply_required" | "follow_up" | "promise" | "deadline" | "meeting" | "task" | "recurring";
         };
         /**
          * ReminderPreview

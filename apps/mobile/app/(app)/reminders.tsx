@@ -136,6 +136,18 @@ export default function RemindersScreen() {
 
         {flow.stage !== 'confirming' && flow.stage !== 'choosing' && (
           <>
+            {/* Only when there is something in it. Overdue is empty most
+                days, and a permanent "Nothing overdue" heading would push
+                Today down the screen to say nothing. */}
+            {flow.overdue.length > 0 && (
+              <Section
+                heading="Overdue"
+                empty=""
+                reminders={flow.overdue}
+                loading={flow.loading}
+                onAct={flow.act}
+              />
+            )}
             <Section
               heading="Today"
               empty="Nothing left today."

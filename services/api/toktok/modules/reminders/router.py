@@ -75,16 +75,22 @@ async def list_reminders(
     timezone: Annotated[str | None, Query(max_length=64)] = None,
     include_done: Annotated[bool, Query()] = False,
 ) -> ReminderListResponse:
-    """Everything live, plus the same rows split into today and upcoming.
+    """Everything live, plus the same rows split by when they are due.
 
     The split is server-side because "today" is a fact about the user's zone,
     and two clients deciding it independently is two chances to disagree
     about which day a 11:30 PM reminder belongs to.
+
+    `overdue` is separate from `today` so a reminder that rang last week and
+    was never acknowledged stops being presented as though it were due this
+    afternoon. It is still live and still actionable — snooze or complete
+    both work on it — it is simply no longer pretending to be today.
     """
-    live, today, upcoming = await service.split_today_upcoming(user_id=user_id, timezone=timezone)
+    live, overdue, today, upcoming = await service.split_buckets(user_id=user_id, timezone=timezone)
     rows = await service.list_for(user_id=user_id, include_done=True) if include_done else live
     return ReminderListResponse(
         reminders=[service.to_out(r) for r in rows],
+        overdue=[service.to_out(r) for r in overdue],
         today=[service.to_out(r) for r in today],
         upcoming=[service.to_out(r) for r in upcoming],
     )
@@ -115,6 +121,7 @@ async def create_reminder(
         due_at=body.due_at,
         timezone=body.timezone,
         recurrence=body.recurrence,
+        reminder_type=body.type,
         source=body.source,
         source_transcript=body.source_transcript,
         language=body.language,

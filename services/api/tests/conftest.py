@@ -227,6 +227,24 @@ async def clean_state() -> AsyncIterator[None]:
 
 
 @pytest.fixture
+async def worker_ctx(clean_state: None) -> AsyncIterator[dict[str, object]]:
+    """The context arq hands a task, with the Redis handle it really gets.
+
+    The reminder sweep reads ``ctx["redis"]`` to check who is connected before
+    it pushes. Tests were calling it with ``{}``, which meant every one of them
+    raised `KeyError: 'redis'` the moment a reminder was actually dispatched —
+    so the firing tests only ever passed while the sweep found nothing to do,
+    and the whole delivery half went unexercised.
+    """
+    cfg = get_settings()
+    redis: Redis = Redis.from_url(cfg.redis_url, decode_responses=True)
+    try:
+        yield {"redis": redis}
+    finally:
+        await redis.aclose()
+
+
+@pytest.fixture
 async def client(clean_state: None) -> AsyncIterator[AsyncClient]:
     """An HTTP client bound to the app in-process, with its own cookie jar.
 

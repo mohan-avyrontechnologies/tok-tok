@@ -252,6 +252,148 @@ class TestManaging:
         assert [r["title"] for r in body["today"]] == ["Soon"]
         assert [r["title"] for r in body["upcoming"]] == ["Next week"]
 
+    async def test_something_from_a_previous_day_is_not_called_today(
+        self, client: AsyncClient, worker_ctx: dict[str, object]
+    ) -> None:
+        """A one-off stays pending after it fires, on purpose, so it can still
+        be snoozed or completed. That is only safe because "today" has a lower
+        bound — without one, a reminder that rang last week sits in Today for
+        ever, and Today stops meaning anything.
+        """
+        from sqlalchemy import update
+
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+        from toktok_worker.tasks.reminders import sweep_due_reminders
+
+        session = await register(client)
+        stale = await make_reminder(client, session, title="Rang last week", in_minutes=1)
+        await make_reminder(client, session, title="Due later today", in_minutes=30)
+
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == stale["id"])
+                .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(days=7))
+            )
+        await sweep_due_reminders(worker_ctx)
+
+        listing = await client.get(
+            "/v1/reminders?timezone=Asia/Kolkata", headers=auth_headers(session)
+        )
+        body = listing.json()
+
+        assert [r["title"] for r in body["overdue"]] == ["Rang last week"]
+        assert [r["title"] for r in body["today"]] == ["Due later today"]
+
+    async def test_an_overdue_reminder_is_still_live_and_actionable(
+        self, client: AsyncClient
+    ) -> None:
+        """Moved out of Today, not hidden and not quietly completed — the
+        server cannot claim somebody dealt with it."""
+        from sqlalchemy import update
+
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+
+        session = await register(client)
+        stale = await make_reminder(client, session, title="Still mine to do", in_minutes=1)
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == stale["id"])
+                .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(days=3))
+            )
+
+        listing = await client.get(
+            "/v1/reminders?timezone=Asia/Kolkata", headers=auth_headers(session)
+        )
+        assert [r["title"] for r in listing.json()["reminders"]] == ["Still mine to do"]
+        assert listing.json()["overdue"][0]["status"] == "pending"
+
+        done = await client.post(
+            f"/v1/reminders/{stale['id']}/complete", headers=auth_headers(session)
+        )
+        assert done.status_code == 200
+        assert done.json()["status"] == "completed"
+
+    async def test_earlier_today_is_still_today(self, client: AsyncClient) -> None:
+        """The boundary is the start of the local day, not `now`. Something
+        due at 9 AM and read at 11 AM has not moved to another day."""
+        from sqlalchemy import update
+
+        from toktok.core import reminders as rules
+        from toktok.db.models import Reminder
+        from toktok.db.session import session_scope
+
+        session = await register(client)
+        created = await make_reminder(client, session, title="This morning", in_minutes=1)
+
+        # The first minute of the local day: already past at any hour this
+        # runs, and unambiguously today at every one of them. An offset from
+        # `now` instead would fall off the start of the day around midnight,
+        # and a test that skips itself for two hours a night is a test that
+        # can hide a regression for two hours a night.
+        zone = rules.resolve_zone("Asia/Kolkata")
+        local_now = dt.datetime.now(dt.UTC).astimezone(zone)
+        earlier = local_now.replace(hour=0, minute=1, second=0, microsecond=0)
+
+        async with session_scope() as db:
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == created["id"])
+                .values(due_at=earlier.astimezone(dt.UTC))
+            )
+
+        listing = await client.get(
+            "/v1/reminders?timezone=Asia/Kolkata", headers=auth_headers(session)
+        )
+        body = listing.json()
+        assert [r["title"] for r in body["today"]] == ["This morning"]
+        assert body["overdue"] == []
+
+    async def test_a_reminder_is_personal_unless_it_says_otherwise(
+        self, client: AsyncClient
+    ) -> None:
+        """Everything creating reminders today is somebody reminding
+        themselves, so that is the default rather than a required field."""
+        session = await register(client)
+        created = await make_reminder(client, session, title="Pay the bill", in_minutes=30)
+
+        assert created["type"] == "personal"
+
+    async def test_a_type_is_kept_and_returned(self, client: AsyncClient) -> None:
+        session = await register(client)
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)
+        created = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Confirm the login logic is done",
+                "due_at": due.isoformat(),
+                "type": "follow_up",
+            },
+            headers=auth_headers(session),
+        )
+        assert created.status_code == 201
+        assert created.json()["type"] == "follow_up"
+
+        fetched = await client.get(
+            f"/v1/reminders/{created.json()['id']}", headers=auth_headers(session)
+        )
+        assert fetched.json()["type"] == "follow_up"
+
+    async def test_an_unknown_type_is_refused(self, client: AsyncClient) -> None:
+        """The eight are a closed set. A typo that silently became a ninth
+        would be invisible until something tried to act on it."""
+        session = await register(client)
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)
+        response = await client.post(
+            "/v1/reminders",
+            json={"title": "Nope", "due_at": due.isoformat(), "type": "urgent"},
+            headers=auth_headers(session),
+        )
+        assert response.status_code == 422
+
     async def test_a_reminder_in_the_past_is_refused(self, client: AsyncClient) -> None:
         session = await register(client)
         past = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
@@ -340,7 +482,9 @@ class TestRecurring:
 
 
 class TestFiring:
-    async def test_the_sweep_fires_what_is_due_and_nothing_else(self, client: AsyncClient) -> None:
+    async def test_the_sweep_fires_what_is_due_and_nothing_else(
+        self, client: AsyncClient, worker_ctx: dict[str, object]
+    ) -> None:
         from toktok_worker.tasks.reminders import sweep_due_reminders
 
         session = await register(client)
@@ -360,13 +504,15 @@ class TestFiring:
                 .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
             )
 
-        result = await sweep_due_reminders({})
+        result = await sweep_due_reminders(worker_ctx)
         assert result["batch"] == 1
 
         after = await client.get(f"/v1/reminders/{ready['id']}", headers=auth_headers(session))
         assert after.json()["fire_count"] == 1
 
-    async def test_a_fired_one_off_does_not_fire_again(self, client: AsyncClient) -> None:
+    async def test_a_fired_one_off_does_not_fire_again(
+        self, client: AsyncClient, worker_ctx: dict[str, object]
+    ) -> None:
         """It stays `pending` so the user can still act on it, which is
         exactly why a second sweep must not pick it up."""
         from sqlalchemy import update
@@ -384,15 +530,15 @@ class TestFiring:
                 .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
             )
 
-        assert (await sweep_due_reminders({}))["batch"] == 1
-        assert (await sweep_due_reminders({}))["batch"] == 0
+        assert (await sweep_due_reminders(worker_ctx))["batch"] == 1
+        assert (await sweep_due_reminders(worker_ctx))["batch"] == 0
 
         after = await client.get(f"/v1/reminders/{ready['id']}", headers=auth_headers(session))
         assert after.json()["fire_count"] == 1
         assert after.json()["status"] == "pending"
 
     async def test_a_recurring_reminder_advances_instead_of_repeating(
-        self, client: AsyncClient
+        self, client: AsyncClient, worker_ctx: dict[str, object]
     ) -> None:
         from sqlalchemy import update
 
@@ -419,7 +565,7 @@ class TestFiring:
                 .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
             )
 
-        await sweep_due_reminders({})
+        await sweep_due_reminders(worker_ctx)
         after = await client.get(f"/v1/reminders/{rid}", headers=auth_headers(session))
         body = after.json()
         assert body["fire_count"] == 1
@@ -427,9 +573,11 @@ class TestFiring:
         assert dt.datetime.fromisoformat(body["due_at"]) > dt.datetime.now(dt.UTC)
 
         # And a second sweep does not double-fire it.
-        assert (await sweep_due_reminders({}))["batch"] == 0
+        assert (await sweep_due_reminders(worker_ctx))["batch"] == 0
 
-    async def test_a_paused_reminder_does_not_fire(self, client: AsyncClient) -> None:
+    async def test_a_paused_reminder_does_not_fire(
+        self, client: AsyncClient, worker_ctx: dict[str, object]
+    ) -> None:
         from sqlalchemy import update
 
         from toktok.db.models import Reminder
@@ -456,4 +604,4 @@ class TestFiring:
                 .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
             )
 
-        assert (await sweep_due_reminders({}))["batch"] == 0
+        assert (await sweep_due_reminders(worker_ctx))["batch"] == 0
