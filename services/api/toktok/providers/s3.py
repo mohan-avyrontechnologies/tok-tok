@@ -7,6 +7,7 @@ goes client -> storage directly and never occupies an API worker.
 from __future__ import annotations
 
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import aioboto3
 from botocore.config import Config
@@ -16,6 +17,23 @@ from toktok.logging import get_logger
 from toktok.providers.interfaces import PresignedUpload, StoredObject
 
 log = get_logger(__name__)
+
+
+def _host_of(endpoint: str | None) -> str:
+    """The host we tried, for a fault message. Never any query or userinfo."""
+    if not endpoint:
+        return "unset"
+    parsed = urlsplit(endpoint if "//" in endpoint else f"//{endpoint}")
+    # `hostname` lowercases and drops credentials; `netloc` would keep both.
+    # A value that will not parse is shown as-is *quoted*, because the reason
+    # it will not parse is usually a stray character that is invisible
+    # otherwise — a trailing space, a newline, a pasted quotation mark.
+    return parsed.hostname or repr(endpoint)
+
+
+def _is_service_response(exc: Exception) -> bool:
+    """True when the storage service answered, however unhappily."""
+    return bool(getattr(exc, "response", {}).get("Error", {}).get("Code"))
 
 
 class S3StorageProvider:
@@ -155,6 +173,19 @@ class S3StorageProvider:
             if code in {"400", "403"}:
                 code = await self._named_fault() or code
             log.warning("storage.unreachable", code=code, bucket=self._settings.s3_bucket)
+            # The host, when we never reached one. Twice now a storage fault
+            # has been diagnosed by inference — first the wrong variable name
+            # leaving the endpoint on localhost, then a value that would not
+            # resolve — and both times the answer was one string nobody could
+            # see. A connection-class failure is a misconfiguration, and the
+            # thing misconfigured is the address.
+            #
+            # Not a credential: it is an endpoint that requires a signed
+            # request, and the same host appears in every presigned URL the
+            # clients already receive. Auth failures deliberately do *not*
+            # get this treatment — those mean we reached the right place.
+            if not _is_service_response(exc):
+                return f"{code} ({_host_of(self._settings.s3_endpoint_url)})"
             return str(code)
         return None
 

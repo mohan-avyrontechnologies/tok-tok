@@ -120,6 +120,43 @@ class TestDiagnosingAFault:
         assert await provider.bucket_reachable() is False
         assert await provider.bucket_fault() is not None
 
+    async def test_a_connection_fault_names_the_host_it_tried(self) -> None:
+        """Twice a storage outage was diagnosed by inference — first a wrong
+        variable name leaving the endpoint on localhost, then a value that
+        would not resolve — and both times the answer was one string nobody
+        could see."""
+        provider = S3StorageProvider(
+            Settings(
+                s3_endpoint_url="https://wrong-host.example.invalid",
+                s3_region="ap-southeast-1",
+                s3_bucket="toktok-media",
+                s3_access_key="a-key",
+                s3_secret_key="a-secret",
+            )
+        )
+
+        fault = await provider.bucket_fault() or ""
+
+        assert "wrong-host.example.invalid" in fault
+
+    async def test_an_unparseable_endpoint_is_shown_quoted(self) -> None:
+        """A stray quotation mark or trailing newline is invisible in a
+        config field and invisible in a log line. Quoting it is what makes
+        it findable."""
+        provider = S3StorageProvider(
+            Settings(
+                s3_endpoint_url='"https://storage.example.com"',
+                s3_region="ap-southeast-1",
+                s3_bucket="toktok-media",
+                s3_access_key="a-key",
+                s3_secret_key="a-secret",
+            )
+        )
+
+        fault = await provider.bucket_fault() or ""
+
+        assert '"https://storage.example.com"' in fault
+
     async def test_a_fault_never_carries_the_secret(self) -> None:
         """The reason is printed by an unauthenticated readiness endpoint."""
         secret = "nsk_live_thismustnevershowup"
