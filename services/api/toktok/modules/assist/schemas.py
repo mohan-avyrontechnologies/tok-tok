@@ -63,7 +63,24 @@ COMMITMENT_SCHEMA: dict[str, Any] = {
     "required": ["kind", "confidence", "summary", "due_at"],
 }
 
-SYSTEM = (
+
+def system_prompt(*, now: str, timezone: str) -> str:
+    """The instruction, with a clock in it.
+
+    The clock is not optional. Without it "tomorrow 11 AM" means nothing to
+    a model — run against production it answered with a date in 2023,
+    confidently and with no offset. A deadline is the whole of a promise, so
+    the model is told what "now" is and which zone the speaker is in,
+    exactly as the reminder parser is.
+    """
+    return (
+        _SYSTEM + f"\n\nThe speaker's timezone is {timezone} and the current time is "
+        f"{now}. Resolve 'tomorrow', 'Friday' and 'this evening' against "
+        "those, and always include the offset in due_at."
+    )
+
+
+_SYSTEM = (
     "You read one message from a chat and decide whether it creates a "
     "commitment.\n\n"
     "A 'reply_required' is a question the speaker is waiting on an answer "

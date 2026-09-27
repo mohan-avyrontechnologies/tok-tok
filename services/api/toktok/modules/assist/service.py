@@ -46,7 +46,7 @@ from toktok.db.models import (
     User,
 )
 from toktok.logging import get_logger
-from toktok.modules.assist.schemas import COMMITMENT_SCHEMA, MIN_CONFIDENCE, SYSTEM
+from toktok.modules.assist.schemas import COMMITMENT_SCHEMA, MIN_CONFIDENCE, system_prompt
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.interfaces import LlmProvider
 
@@ -162,8 +162,10 @@ class AssistService:
         if not looks:
             return await self._record(message, kind="none", confidence=1.0, payload={})
 
+        sender = await self.db.get(User, message.sender_id)
+        zone = (sender.timezone if sender else None) or "Asia/Kolkata"
         result = await self.llm.extract(
-            system=SYSTEM,
+            system=system_prompt(now=dt.datetime.now(dt.UTC).isoformat(), timezone=zone),
             prompt=message.body or "",
             schema=COMMITMENT_SCHEMA,
             max_tokens=400,
@@ -201,7 +203,7 @@ class AssistService:
         if kind == "reply_required":
             await self._watch_for_reply(message, conversation, summary)
         else:
-            await self._track_promise(message, conversation, summary, data.get("due_at"))
+            await self._track_promise(message, conversation, summary, data.get("due_at"), zone)
 
         return await self._record(
             message,
@@ -253,6 +255,7 @@ class AssistService:
         conversation: Conversation,
         summary: str,
         raw_due: object,
+        timezone: str,
     ) -> None:
         """Nudge whoever promised, then whoever is waiting.
 
@@ -261,7 +264,7 @@ class AssistService:
         it. Reminding the person waiting first would make an assistant that
         is better at complaining than at helping.
         """
-        due_at = _as_instant(raw_due)
+        due_at = _as_instant(raw_due, timezone=timezone)
         if due_at is None:
             return
 
@@ -273,8 +276,7 @@ class AssistService:
             return
 
         promiser_name = await self._name_of(message.sender_id)
-        promiser = await self.db.get(User, message.sender_id) if message.sender_id else None
-        local = _spoken_time(due_at, promiser.timezone if promiser else None)
+        local = _spoken_time(due_at, timezone)
 
         # Far enough out to be worth a heads-up before the deadline.
         if due_at - now > MIN_SPLIT:
@@ -356,8 +358,10 @@ class AssistService:
         return intent
 
 
-def _as_instant(raw: object) -> dt.datetime | None:
+def _as_instant(raw: object, *, timezone: str) -> dt.datetime | None:
     """The model's ISO string as a UTC instant, or None if it is not one."""
+    from toktok.core import reminders as rules
+
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -365,9 +369,10 @@ def _as_instant(raw: object) -> dt.datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        # No offset means the model meant local time. Reading it as UTC
-        # would move an 11 AM promise into the middle of the night.
-        return None
+        # The model is asked for an offset and does not always give one.
+        # Local is what it meant — reading 11 AM as UTC would move the
+        # promise into the middle of somebody's night.
+        parsed = parsed.replace(tzinfo=rules.resolve_zone(timezone))
     return parsed.astimezone(dt.UTC)
 
 

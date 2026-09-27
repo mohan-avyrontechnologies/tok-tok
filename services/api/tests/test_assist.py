@@ -376,3 +376,76 @@ class TestGroupsAreNotReadUnlessAsked:
         # guessing who owes the answer would chase the wrong person.
         async with session_scope() as db:
             assert list(await db.scalars(select(ReplyWatch))) == []
+
+
+class TestTheModelIsToldWhatNowIs:
+    """Found against production, not in a test.
+
+    Asked to read "I'll complete the application by tomorrow 11 AM", Gemini
+    answered `2023-10-28T11:00:00` — confidently, with no offset, three
+    years out of date. It had no clock, so "tomorrow" meant nothing to it,
+    and a deadline is the whole of a promise.
+    """
+
+    async def test_the_prompt_carries_the_current_time_and_zone(self) -> None:
+        from toktok.modules.assist.schemas import system_prompt
+
+        prompt = system_prompt(now="2026-09-27T12:00:00+00:00", timezone="Asia/Kolkata")
+
+        assert "2026-09-27T12:00:00+00:00" in prompt
+        assert "Asia/Kolkata" in prompt
+        assert "offset" in prompt
+
+    async def test_a_deadline_with_no_offset_is_read_as_local(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The model is asked for an offset and does not always give one.
+        Local is what it meant: reading 11 AM as UTC would move the promise
+        into the middle of somebody's night."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        # Naive, and far enough ahead to schedule in any zone.
+        naive = (dt.datetime.now(dt.UTC) + dt.timedelta(days=1)).replace(tzinfo=None)
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+        await run_engine(
+            message_id,
+            FakeLlm(
+                {
+                    "kind": "promise",
+                    "confidence": 0.95,
+                    "summary": "the report",
+                    "due_at": naive.isoformat(),
+                }
+            ),
+        )
+
+        # Scheduled rather than dropped, which is what used to happen.
+        assert len(await reminders_for(abhi["user"]["id"])) == 1
+
+    async def test_a_deadline_the_model_invented_in_the_past_is_refused(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The exact production failure. A confident answer is still wrong
+        if it is three years old, and nothing should be scheduled for it."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+        intent = await run_engine(
+            message_id,
+            FakeLlm(
+                {
+                    "kind": "promise",
+                    "confidence": 0.95,
+                    "summary": "the report",
+                    "due_at": "2023-10-28T11:00:00",
+                }
+            ),
+        )
+
+        assert intent is not None
+        assert await reminders_for(mohan["user"]["id"]) == []
+        assert await reminders_for(abhi["user"]["id"]) == []
