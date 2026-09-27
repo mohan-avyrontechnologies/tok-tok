@@ -299,6 +299,65 @@ class TestVerificationOnAttach:
         assert sent.json()["attachments"][0]["original_filename"] == "passwd"
 
 
+class TestDeletingRemovesEveryObject:
+    """A deleted message must not leave bytes behind.
+
+    The original was always removed. The thumbnail was not: the worker
+    writes it after the fact under its own key in `meta`, and the purge only
+    knew about `storage_key`. Nothing pointed at the leftover once the row
+    was gone, so it was invisible — and on a metered bucket, permanent.
+
+    Found by deleting a probe image against real storage and then listing
+    the bucket, which is the only way it could have been found.
+    """
+
+    async def test_a_thumbnail_does_not_outlive_its_message(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        from toktok.db.models import Attachment
+        from toktok.db.session import session_scope
+        from toktok.providers.registry import get_storage_provider
+
+        abhilash, _, conversation_id = await two_people(client, second_device)
+        issued = (
+            await ticket(client, abhilash, conversation_id, "image/png", len(PNG_BYTES))
+        ).json()
+        assert await upload(issued, PNG_BYTES, "image/png") in (200, 204)
+        sent = await client.post(
+            f"/v1/conversations/{conversation_id}/messages",
+            json={
+                "type": "image",
+                "attachments": [
+                    {"storage_key": issued["storage_key"], "original_filename": "screen.png"}
+                ],
+            },
+            headers=auth_headers(abhilash),
+        )
+        message = sent.json()
+        attachment = message["attachments"][0]
+
+        # Stand in for the worker, which runs out of process here.
+        thumbnail_key = f"{issued['storage_key'].rsplit('.', 1)[0]}_thumb.jpg"
+        storage = get_storage_provider()
+        await storage.put_object(
+            storage_key=thumbnail_key, data=b"a thumbnail", mime_type="image/jpeg"
+        )
+        async with session_scope() as db:
+            row = await db.get(Attachment, attachment["id"])
+            assert row is not None
+            row.meta = {**(row.meta or {}), "thumbnail_key": thumbnail_key}
+
+        assert await storage.head_object(storage_key=thumbnail_key) is not None
+
+        deleted = await client.delete(
+            f"/v1/messages/{message['id']}", headers=auth_headers(abhilash)
+        )
+        assert deleted.status_code == 200
+
+        assert await storage.head_object(storage_key=issued["storage_key"]) is None
+        assert await storage.head_object(storage_key=thumbnail_key) is None
+
+
 class TestDownloads:
     async def test_members_get_a_link(
         self, client: AsyncClient, second_device: AsyncClient

@@ -321,8 +321,25 @@ class MessageService:
         )
         for attachment in rows:
             if self.media is not None:
-                await self.media.storage.delete_object(storage_key=attachment.storage_key)
+                # The original *and* anything derived from it. The thumbnail
+                # is written later by the worker, under its own key in
+                # `meta`, so deleting only `storage_key` left one behind for
+                # every image ever deleted — invisible, because nothing
+                # points at it once the row is gone, and billable forever.
+                for key in self._stored_keys(attachment):
+                    await self.media.storage.delete_object(storage_key=key)
             await self.db.delete(attachment)
+
+    @staticmethod
+    def _stored_keys(attachment: Attachment) -> list[str]:
+        """Every object in storage that belongs to this attachment."""
+        keys = [attachment.storage_key]
+        derived = (attachment.meta or {}).get("thumbnail_key")
+        # Guarded rather than assumed: `meta` is JSON a worker wrote, and a
+        # thumbnail only exists for images it managed to decode.
+        if isinstance(derived, str) and derived and derived != attachment.storage_key:
+            keys.append(derived)
+        return keys
 
     async def _to_out_full(self, message: Message) -> MessageOut:
         """Message plus whatever is attached to it."""
