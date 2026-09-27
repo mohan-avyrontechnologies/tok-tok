@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from toktok.api.deps import CurrentUserId, DbSession, SioDep
 from toktok.modules.conversations.schemas import (
+    AssistSetting,
     ConversationListResponse,
     ConversationSummary,
     OpenDirectRequest,
@@ -113,3 +114,31 @@ async def set_archived(
     user_id: CurrentUserId,
 ) -> None:
     await service.set_archived(conversation_id, user_id, body.archived)
+
+
+@router.put(
+    "/{conversation_id}/assist",
+    response_model=ConversationSummary,
+    summary="Whether Tok-Tok reads this conversation",
+)
+async def set_assist(
+    conversation_id: str,
+    body: AssistSetting,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> ConversationSummary:
+    """Turn commitment reading on or off for one conversation.
+
+    `enabled: null` is not "off" — it restores the default for the kind of
+    conversation this is, which is on for a direct chat and off for a group.
+    Somebody who switches it off and later changes their mind can get back
+    to "whatever the product decides" instead of being stuck with a choice
+    they made once.
+
+    The setting belongs to the conversation rather than to the member who
+    changed it. What is being decided is whether these *messages* are read,
+    and a per-person version would mean one person's words being read
+    because somebody else preferred it that way.
+    """
+    await service.set_assist(conversation_id=conversation_id, user_id=user_id, enabled=body.enabled)
+    return await service.summary(conversation_id, user_id)

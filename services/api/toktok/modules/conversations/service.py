@@ -18,6 +18,7 @@ from toktok.core.ids import new_id
 from toktok.core.permissions import ConversationRole
 from toktok.db.models import Conversation, ConversationMember, Message, Profile, User
 from toktok.logging import get_logger
+from toktok.modules.assist.service import assist_is_on
 from toktok.modules.conversations.schemas import (
     ConversationMemberSummary,
     ConversationSummary,
@@ -38,6 +39,30 @@ class ConversationService:
         self.db = db
 
     # -- membership -------------------------------------------------------
+    async def set_assist(
+        self, *, conversation_id: str, user_id: str, enabled: bool | None
+    ) -> Conversation:
+        """Turn reading on or off for one conversation.
+
+        Any member may set it, and it applies to everyone in the
+        conversation — because the thing being decided is whether these
+        *messages* are read, and a per-member setting would mean one
+        person's words being read on account of somebody else's preference.
+        """
+        await self.require_member(conversation_id, user_id)
+        conversation = await self.db.get(Conversation, conversation_id)
+        if conversation is None:
+            raise NotFoundError("That conversation does not exist.")
+        conversation.assist_enabled = enabled
+        await self.db.flush()
+        log.info(
+            "conversations.assist_set",
+            conversation_id=conversation_id,
+            enabled=enabled,
+            actor_id=user_id,
+        )
+        return conversation
+
     async def require_member(self, conversation_id: str, user_id: str) -> ConversationMember:
         """Load the caller's membership, or refuse.
 
@@ -217,6 +242,7 @@ class ConversationService:
             members=members,
             unread_count=max(0, conversation.last_seq - member.last_read_seq),
             muted_until=member.muted_until,
+            assist_enabled=assist_is_on(conversation),
             archived=member.archived,
         )
 

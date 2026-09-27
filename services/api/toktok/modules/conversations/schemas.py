@@ -28,6 +28,21 @@ class MessagePreview(BaseModel):
     deleted_at: dt.datetime | None
 
 
+class AssistSetting(BaseModel):
+    """Turning the reading on or off for one conversation.
+
+    `enabled: null` is not "off" — it puts the conversation back on the
+    default for its kind, which is on for a direct chat and off for a
+    group. Somebody who turns it off and later changes their mind should
+    be able to get back to "whatever the product decides" rather than being
+    stuck with a choice they made once.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None
+
+
 class ConversationSummary(BaseModel):
     id: str
     type: Literal["direct", "group"]
@@ -41,6 +56,13 @@ class ConversationSummary(BaseModel):
     unread_count: int
     muted_until: dt.datetime | None
     archived: bool
+    # Whether Tok-Tok reads this conversation for commitments — questions
+    # somebody is waiting on, promises with a deadline.
+    #
+    # Resolved, not raw: the column is three-valued, where NULL means "the
+    # default for this kind". A client showing a switch needs to know what
+    # is actually happening, and "null" is not an answer to that.
+    assist_enabled: bool
 
 
 class OpenDirectRequest(BaseModel):

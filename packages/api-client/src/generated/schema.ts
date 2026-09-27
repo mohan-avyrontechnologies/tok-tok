@@ -587,6 +587,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/conversations/{conversation_id}/assist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Whether Tok-Tok reads this conversation
+         * @description Turn commitment reading on or off for one conversation.
+         *
+         *     `enabled: null` is not "off" — it restores the default for the kind of
+         *     conversation this is, which is on for a direct chat and off for a group.
+         *     Somebody who switches it off and later changes their mind can get back
+         *     to "whatever the product decides" instead of being stuck with a choice
+         *     they made once.
+         *
+         *     The setting belongs to the conversation rather than to the member who
+         *     changed it. What is being decided is whether these *messages* are read,
+         *     and a per-person version would mean one person's words being read
+         *     because somebody else preferred it that way.
+         */
+        put: operations["set_assist_v1_conversations__conversation_id__assist_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations/{conversation_id}/messages": {
         parameters: {
             query?: never;
@@ -1431,6 +1462,37 @@ export interface components {
             /** Question */
             question: string;
         };
+        /**
+         * AssistMark
+         * @description What Tok-Tok noticed in a message, shown under it.
+         *
+         *     Present only when something was actually found. A message read and
+         *     found to contain nothing carries no mark, because a badge saying "no
+         *     commitment here" on every line would be worse than no feature at all.
+         */
+        AssistMark: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "reply_required" | "promise";
+            /** Summary */
+            summary: string;
+        };
+        /**
+         * AssistSetting
+         * @description Turning the reading on or off for one conversation.
+         *
+         *     `enabled: null` is not "off" — it puts the conversation back on the
+         *     default for its kind, which is on for a direct chat and off for a
+         *     group. Somebody who turns it off and later changes their mind should
+         *     be able to get back to "whatever the product decides" rather than being
+         *     stuck with a choice they made once.
+         */
+        AssistSetting: {
+            /** Enabled */
+            enabled: boolean | null;
+        };
         /** AttachmentOut */
         AttachmentOut: {
             /** Id */
@@ -1601,6 +1663,8 @@ export interface components {
         ConversationSummary: {
             /** Archived */
             archived: boolean;
+            /** Assist Enabled */
+            assist_enabled: boolean;
             /** Avatar Url */
             avatar_url: string | null;
             /** Id */
@@ -1828,6 +1892,7 @@ export interface components {
         };
         /** MessageOut */
         MessageOut: {
+            assist?: components["schemas"]["AssistMark"] | null;
             /** Attachments */
             attachments?: components["schemas"]["AttachmentOut"][];
             /** Body */
@@ -3629,6 +3694,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_assist_v1_conversations__conversation_id__assist_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistSetting"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationSummary"];
+                };
             };
             /** @description Validation Error */
             422: {

@@ -23,6 +23,21 @@ class VoiceNoteOut(BaseModel):
     language: str | None = None
 
 
+class AssistMark(BaseModel):
+    """What Tok-Tok noticed in a message, shown under it.
+
+    Present only when something was actually found. A message read and
+    found to contain nothing carries no mark, because a badge saying "no
+    commitment here" on every line would be worse than no feature at all.
+    """
+
+    # 'reply_required' or 'promise'. Never 'none' — that carries no mark.
+    kind: Literal["reply_required", "promise"]
+    # The same short phrase the reminder will use, so the marker and the
+    # reminder somebody gets hours later plainly describe one thing.
+    summary: str
+
+
 class MessageOut(BaseModel):
     id: str
     conversation_id: str
@@ -40,6 +55,9 @@ class MessageOut(BaseModel):
     meta: dict[str, Any] = Field(default_factory=dict)
     attachments: list[AttachmentOut] = Field(default_factory=list)
     voice: VoiceNoteOut | None = None
+    # Set when reading this message found a commitment in it. Null
+    # for the overwhelming majority of messages.
+    assist: AssistMark | None = None
 
 
 class AttachmentRef(BaseModel):

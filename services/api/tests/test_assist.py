@@ -449,3 +449,158 @@ class TestTheModelIsToldWhatNowIs:
         assert intent is not None
         assert await reminders_for(mohan["user"]["id"]) == []
         assert await reminders_for(abhi["user"]["id"]) == []
+
+
+class TestTheSwitch:
+    """Whether a conversation is read at all, and who decides."""
+
+    async def test_a_direct_chat_is_read_by_default(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        listing = await client.get("/v1/conversations", headers=auth_headers(mohan))
+        found = next(c for c in listing.json()["conversations"] if c["id"] == conversation["id"])
+
+        assert found["assist_enabled"] is True
+
+    async def test_a_group_is_not(self, client: AsyncClient) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        created = await client.post(
+            "/v1/groups", json={"title": "Design"}, headers=auth_headers(mohan)
+        )
+
+        listing = await client.get("/v1/conversations", headers=auth_headers(mohan))
+        found = next(c for c in listing.json()["conversations"] if c["id"] == created.json()["id"])
+
+        assert found["assist_enabled"] is False
+
+    async def test_switching_off_a_direct_chat_stops_it_being_read(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        off = await client.put(
+            f"/v1/conversations/{conversation['id']}/assist",
+            json={"enabled": False},
+            headers=auth_headers(mohan),
+        )
+        assert off.status_code == 200
+        assert off.json()["assist_enabled"] is False
+
+        llm = FakeLlm(A_QUESTION)
+        message_id = await say(
+            client, mohan, conversation["id"], "have you finished the login logic?"
+        )
+
+        assert await run_engine(message_id, llm) is None
+        assert llm.calls == 0
+
+    async def test_null_restores_the_default_rather_than_meaning_off(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Somebody who switches it off and changes their mind should get
+        back to "whatever the product decides", not be stuck with a choice
+        they made once."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        await client.put(
+            f"/v1/conversations/{conversation['id']}/assist",
+            json={"enabled": False},
+            headers=auth_headers(mohan),
+        )
+        back = await client.put(
+            f"/v1/conversations/{conversation['id']}/assist",
+            json={"enabled": None},
+            headers=auth_headers(mohan),
+        )
+
+        assert back.json()["assist_enabled"] is True
+
+    async def test_a_stranger_cannot_touch_it(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+        intruder = await register(client, email="nosy@example.com", display_name="Nosy")
+
+        response = await client.put(
+            f"/v1/conversations/{conversation['id']}/assist",
+            json={"enabled": False},
+            headers=auth_headers(intruder),
+        )
+
+        # Not 403: confirming the conversation exists is itself a leak.
+        assert response.status_code == 404
+
+
+class TestTheMarkerIsVisible:
+    """The line between an assistant and surveillance is whether the person
+    can see it happen."""
+
+    async def test_a_message_that_created_a_commitment_carries_a_mark(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(
+            client, mohan, conversation["id"], "have you finished the login logic?"
+        )
+        await run_engine(message_id, FakeLlm(A_QUESTION))
+
+        page = await client.get(
+            f"/v1/conversations/{conversation['id']}/messages", headers=auth_headers(mohan)
+        )
+        message = next(m for m in page.json()["messages"] if m["id"] == message_id)
+
+        assert message["assist"] is not None
+        assert message["assist"]["kind"] == "reply_required"
+        assert message["assist"]["summary"] == "the login logic"
+
+    async def test_both_people_see_the_same_mark(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """A promise tracked on one person's phone and invisible on the
+        other's is the surveillance version of this feature."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+        await run_engine(message_id, FakeLlm(a_promise(due)))
+
+        for viewer, device in ((mohan, client), (abhi, second_device)):
+            page = await device.get(
+                f"/v1/conversations/{conversation['id']}/messages", headers=auth_headers(viewer)
+            )
+            message = next(m for m in page.json()["messages"] if m["id"] == message_id)
+            assert message["assist"]["kind"] == "promise"
+
+    async def test_an_ordinary_message_carries_none(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """A badge on every line saying "no commitment here" would be worse
+        than no feature at all."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(client, mohan, conversation["id"], "sounds good to me")
+        await run_engine(message_id, FakeLlm(A_QUESTION))
+
+        page = await client.get(
+            f"/v1/conversations/{conversation['id']}/messages", headers=auth_headers(mohan)
+        )
+        message = next(m for m in page.json()["messages"] if m["id"] == message_id)
+
+        assert message["assist"] is None

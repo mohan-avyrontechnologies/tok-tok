@@ -17,6 +17,7 @@ creating a second one or raising.
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any, cast
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,12 +31,14 @@ from toktok.db.models import (
     Conversation,
     ConversationMember,
     Message,
+    MessageIntent,
     VoiceNote,
 )
 from toktok.logging import get_logger
 from toktok.modules.conversations.service import ConversationService
 from toktok.modules.media.service import MediaService
 from toktok.modules.messages.schemas import (
+    AssistMark,
     AttachmentRef,
     MessageOut,
     MessagePage,
@@ -354,6 +357,21 @@ class MessageService:
         )
         if attachment_rows and self.media is not None:
             out.attachments = [await self.media.to_out(a) for a in attachment_rows]
+
+        # Only when something was found. `kind = 'none'` is the common
+        # case and carries no mark, so the filter keeps this to the few
+        # messages that actually have one.
+        intent = await self.db.scalar(
+            select(MessageIntent).where(
+                MessageIntent.message_id == message.id,
+                MessageIntent.kind != "none",
+            )
+        )
+        if intent is not None:
+            out.assist = AssistMark(
+                kind=cast(Any, intent.kind),
+                summary=str((intent.payload or {}).get("summary") or ""),
+            )
 
         if message.type == "voice":
             note = await self.db.scalar(select(VoiceNote).where(VoiceNote.message_id == message.id))
