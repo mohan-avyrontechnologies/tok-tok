@@ -113,6 +113,33 @@ class LlmProvider(Protocol):
         task: Literal["document", "query"] = "document",
     ) -> list[list[float]]: ...
 
+    async def read_image(
+        self,
+        image: bytes,
+        *,
+        mime_type: str,
+        # What to do with it. A description for the documents pipeline, a
+        # question when somebody is asking about a screenshot in a chat.
+        # One method rather than `describe` and `ask` and `ocr`, because to
+        # a vision model those are the same call with different words, and
+        # three methods would be three things to keep in step.
+        instruction: str,
+        max_tokens: int = 1024,
+    ) -> str:
+        """Read an image and answer in prose.
+
+        Returns text, deliberately, rather than a structure. What comes back
+        is fed to the same chunker and the same embeddings as a PDF's text,
+        which is what lets an image be asked questions in exactly the way a
+        document is — with the same retrieval, the same citations and the
+        same ability to say it does not know.
+
+        Implementations that cannot see raise, as ``embed`` does. An empty
+        string would index a picture as though it contained nothing, which
+        is indistinguishable from a blank page and unrecoverable later.
+        """
+        ...
+
 
 # ---------------------------------------------------------------------------
 # Translation

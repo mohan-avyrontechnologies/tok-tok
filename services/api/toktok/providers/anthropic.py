@@ -28,10 +28,12 @@ provider; this refuses in a sentence that says so.
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, Literal
 
 import anthropic
+from anthropic.types import Base64ImageSourceParam, ImageBlockParam, TextBlockParam
 
 from toktok.config import Settings
 from toktok.core.errors import ProviderError
@@ -39,6 +41,16 @@ from toktok.logging import get_logger
 from toktok.providers.interfaces import StructuredResult
 
 log = get_logger(__name__)
+
+# Claude takes exactly these four. Spelled out rather than passed through,
+# because the value has to narrow to the SDK's Literal — and because an
+# unsupported format is worth refusing by name rather than as a 400.
+_CLAUDE_IMAGE_TYPES: dict[str, Literal["image/jpeg", "image/png", "image/gif", "image/webp"]] = {
+    "image/jpeg": "image/jpeg",
+    "image/png": "image/png",
+    "image/gif": "image/gif",
+    "image/webp": "image/webp",
+}
 
 
 def _closed(schema: dict[str, Any]) -> dict[str, Any]:
@@ -169,6 +181,80 @@ class AnthropicLlmProvider:
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
         )
+
+    async def read_image(
+        self,
+        image: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 1024,
+    ) -> str:
+        """Look at the image and answer in prose.
+
+        Implemented rather than refused — unlike ``embed``. Claude can see,
+        so declining would be a false statement about the model dressed up
+        as a limitation, and it would make the driver silently worse than
+        the one beside it.
+
+        Base64 inline rather than the Files API, for the same reason as the
+        Gemini adapter: what arrives here is capped by the media rules well
+        below the inline limit, and an upload-then-reference round trip
+        doubles the wait on something a person is watching.
+        """
+        if mime_type not in _CLAUDE_IMAGE_TYPES:
+            # Refused here rather than sent and rejected: the API answers a
+            # 400 that names a field, and the person who uploaded a TIFF
+            # deserves to be told it was the format.
+            raise ProviderError(
+                f"Claude cannot read {mime_type} images. "
+                f"Supported: {', '.join(sorted(_CLAUDE_IMAGE_TYPES))}."
+            )
+
+        try:
+            response = await self._client.messages.create(
+                model=self._model,
+                max_tokens=max_tokens,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            ImageBlockParam(
+                                type="image",
+                                source=Base64ImageSourceParam(
+                                    type="base64",
+                                    media_type=_CLAUDE_IMAGE_TYPES[mime_type],
+                                    data=base64.b64encode(image).decode("ascii"),
+                                ),
+                            ),
+                            TextBlockParam(type="text", text=instruction),
+                        ],
+                    }
+                ],
+            )
+        except anthropic.AuthenticationError as exc:
+            raise ProviderError("Claude rejected our credentials.") from exc
+        except anthropic.RateLimitError as exc:
+            raise ProviderError("Claude is busy. Try again in a moment.") from exc
+        except anthropic.APIStatusError as exc:
+            log.warning("anthropic.image_rejected", status=exc.status_code, error_type=exc.type)
+            raise ProviderError("Could not read that image just now. Try again.") from exc
+        except anthropic.APIConnectionError as exc:
+            raise ProviderError("Could not reach Claude. Try again.") from exc
+
+        if response.stop_reason == "refusal":
+            # Before `content` is touched: on a refusal it is empty, and
+            # indexing it raises something that names an index rather than
+            # what happened.
+            log.info("anthropic.image_refused")
+            raise ProviderError("Claude declined to describe that image.")
+
+        text = next((block.text for block in response.content if block.type == "text"), "")
+        if not text:
+            # Empty is not an answer. Indexed, it would make the picture look
+            # like a blank page and nothing later could tell the difference.
+            raise ProviderError("Claude returned nothing about that image.")
+        return text
 
     async def embed(
         self,

@@ -66,6 +66,24 @@ class StubLlmProvider:
 
         return [[0.0] * EMBEDDING_DIM for _ in texts]
 
+    async def read_image(
+        self,
+        image: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 1024,
+    ) -> str:
+        """Say plainly that nothing looked at it.
+
+        Not a plausible description, and not an empty string. A stub that
+        invented "a screenshot of a login form" would be indistinguishable
+        from a real reading, and a developer would only find out when the
+        answers about the picture turned out to be fiction. Indexed, this
+        marker is obvious in any search result that surfaces it.
+        """
+        return "[no vision model configured, so this image was not read]"
+
 
 class StubTranslationProvider:
     """Marks the text rather than pretending to translate it.

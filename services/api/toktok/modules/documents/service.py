@@ -41,6 +41,11 @@ log = get_logger(__name__)
 # relevant text rather than a page of surrounding noise, large enough that a
 # sentence keeps the context that gives it meaning — a clause that says "it
 # shall be thirty days" needs whatever "it" was.
+# Room for a thorough description of a dense screenshot — a settings page
+# with thirty labels transcribed runs long, and a description truncated
+# mid-sentence indexes as a document that trails off.
+IMAGE_DESCRIPTION_TOKENS = 2048
+
 CHUNK_CHARS = 1200
 # Carried from the end of one chunk into the start of the next, so a sentence
 # that straddles a boundary is whole in at least one of them. Without it, the
@@ -121,6 +126,48 @@ class Answer:
     passages: list[dict[str, Any]]
 
 
+# What a vision model can read. Kept beside `extract_text` rather than inside
+# it, because images take a different route entirely: `extract_text` is pure
+# and synchronous, and reading a picture is a network call to a model.
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+# What the model is asked to produce. Description *and* transcription in one
+# pass, because the text becomes the only record of the picture: it is what
+# gets chunked, embedded and searched, and anything left out of it can never
+# be asked about afterwards.
+#
+# Written to be read back as prose rather than as a form. The chunker splits
+# on paragraphs, and a bulleted list of attributes chunks into fragments that
+# retrieve badly.
+_READ_IMAGE = (
+    "Describe this image in detail, as plain prose. Include every piece of "
+    "text you can read in it, transcribed exactly, including labels, buttons, "
+    "headings, error messages and handwriting. Describe the layout, the "
+    "people or objects, and anything that would matter to somebody who "
+    "cannot see it. If it is a screenshot, say what application or page it "
+    "appears to be and what state it is in. Do not speculate beyond what is "
+    "visible."
+)
+
+
+def is_image(filename: str) -> bool:
+    return filename.lower().endswith(IMAGE_SUFFIXES)
+
+
+def image_mime(filename: str) -> str:
+    """The type to hand the vision model, from the name we were given."""
+    suffix = filename.lower().rsplit(".", 1)[-1]
+    return _IMAGE_MIME.get(f".{suffix}", "image/png")
+
+
 def extract_text(filename: str, data: bytes) -> tuple[str, int | None]:
     """The document's words, and how many pages they came from.
 
@@ -161,7 +208,13 @@ def extract_text(filename: str, data: bytes) -> tuple[str, int | None]:
         except UnicodeDecodeError as exc:
             raise ValidationError("That file is not readable as text.") from exc
 
-    raise ValidationError("Only PDF, text and Markdown files can be read.")
+    if is_image(lowered):
+        # Reached only if something bypassed `DocumentService.ingest`, which
+        # routes images to the vision model before it gets here. Named
+        # explicitly so the message is about the route rather than the file.
+        raise ValidationError("Images are read by the vision model, not by extract_text().")
+
+    raise ValidationError("Only PDF, text, Markdown and image files can be read.")
 
 
 def chunk(text: str) -> list[str]:
@@ -225,7 +278,21 @@ class DocumentService:
         if len(data) > MAX_BYTES:
             raise ValidationError(f"That file is larger than {MAX_BYTES // (1024 * 1024)} MB.")
 
-        text, pages = extract_text(filename, data)
+        if is_image(filename):
+            # An image is a document whose text was read by a vision model
+            # instead of a PDF parser. Everything downstream — chunking,
+            # embedding, retrieval, the citations, the ability to answer
+            # "this does not say" — is the same machinery, because by this
+            # line the picture has become prose like any other document.
+            text = await self.llm.read_image(
+                data,
+                mime_type=image_mime(filename),
+                instruction=_READ_IMAGE,
+                max_tokens=IMAGE_DESCRIPTION_TOKENS,
+            )
+            pages = None
+        else:
+            text, pages = extract_text(filename, data)
         pieces = chunk(text)
 
         document = Document(

@@ -51,7 +51,17 @@ export interface Exchange {
 }
 
 /** What the server will read. Anything else is refused before it uploads. */
-const ACCEPTED = ['application/pdf', 'text/plain', 'text/markdown'];
+const ACCEPTED = [
+  'application/pdf',
+  'text/plain',
+  'text/markdown',
+  // Read by a vision model into prose, then chunked and answered exactly
+  // like a document — so a screenshot can be asked what its error says.
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+];
 
 export function useDocuments() {
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);

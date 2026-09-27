@@ -64,7 +64,7 @@ async def _present(service: DocumentService, document: Document) -> DocumentOut:
 async def upload_document(
     service: ServiceDep,
     user_id: CurrentUserId,
-    file: Annotated[UploadFile, File(description="A PDF, text or Markdown file.")],
+    file: Annotated[UploadFile, File(description="A PDF, text, Markdown or image file.")],
 ) -> DocumentOut:
     """Read the file, summarise it, and make it answerable.
 
@@ -76,6 +76,11 @@ async def upload_document(
     status `failed` and a sentence saying so, rather than a 4xx. It uploaded
     fine; what it cannot do is answer, and the person should be able to see
     the thing they sent sitting there with the reason attached.
+
+    Images take the same route. A screenshot is read by a vision model into
+    prose and then chunked, embedded and answered exactly like a PDF — so
+    "what does this error say?" and "what is the notice period?" are the
+    same question to everything downstream of the first paragraph.
     """
     data = await file.read()
     document = await service.ingest(

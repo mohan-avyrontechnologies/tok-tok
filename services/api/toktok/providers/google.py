@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import pydantic
 from google import genai
@@ -250,6 +250,56 @@ class GoogleLlmProvider:
             input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
             output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
         )
+
+    async def read_image(
+        self,
+        image: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 1024,
+    ) -> str:
+        """Look at the image and answer in prose.
+
+        Prose rather than a structure: what comes back is chunked and
+        embedded exactly like a PDF's text, which is what makes an image
+        answerable by the machinery documents already use.
+
+        The bytes go inline rather than through the Files API. Images that
+        arrive here are capped well below the inline limit by the media
+        rules, and an upload-then-reference round trip would double the
+        latency of something a person is waiting on.
+        """
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._model,
+                contents=cast(
+                    Any,
+                    [
+                        types.Part.from_bytes(data=image, mime_type=mime_type),
+                        instruction,
+                    ],
+                ),
+                config=types.GenerateContentConfig(
+                    max_output_tokens=max_tokens + _THINKING_HEADROOM,
+                    thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
+                ),
+            )
+        except genai_errors.ClientError as exc:
+            log.warning("gemini.image_rejected", status=exc.code, detail=_detail(exc))
+            raise ProviderError(self._message_for(exc.code)) from exc
+        except genai_errors.ServerError as exc:
+            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+        except genai_errors.APIError as exc:
+            raise ProviderError("Could not reach Gemini. Try again.") from exc
+
+        text = (response.text or "").strip()
+        if not text:
+            # A safety block, or thinking that spent the budget. Empty is not
+            # an answer: indexed, it would make the picture look like a blank
+            # page, and nothing later could tell the difference.
+            raise ProviderError("Gemini returned nothing about that image.")
+        return text
 
     async def embed(
         self,

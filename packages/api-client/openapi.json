@@ -683,7 +683,7 @@
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
-            "description": "A PDF, text or Markdown file.",
+            "description": "A PDF, text, Markdown or image file.",
             "title": "File",
             "type": "string"
           }
@@ -5619,7 +5619,7 @@
         ]
       },
       "post": {
-        "description": "Read the file, summarise it, and make it answerable.\n\nSynchronous on purpose. Somebody who has just uploaded a contract is\nwaiting to ask about it, and handing them back a list with a spinner on\nit is a worse answer than the seconds the work actually takes.\n\nA file with no readable text — a scan, most often — comes back with\nstatus `failed` and a sentence saying so, rather than a 4xx. It uploaded\nfine; what it cannot do is answer, and the person should be able to see\nthe thing they sent sitting there with the reason attached.",
+        "description": "Read the file, summarise it, and make it answerable.\n\nSynchronous on purpose. Somebody who has just uploaded a contract is\nwaiting to ask about it, and handing them back a list with a spinner on\nit is a worse answer than the seconds the work actually takes.\n\nA file with no readable text — a scan, most often — comes back with\nstatus `failed` and a sentence saying so, rather than a 4xx. It uploaded\nfine; what it cannot do is answer, and the person should be able to see\nthe thing they sent sitting there with the reason attached.\n\nImages take the same route. A screenshot is read by a vision model into\nprose and then chunked, embedded and answered exactly like a PDF — so\n\"what does this error say?\" and \"what is the notice period?\" are the\nsame question to everything downstream of the first paragraph.",
         "operationId": "upload_document_v1_documents_post",
         "requestBody": {
           "content": {

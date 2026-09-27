@@ -46,8 +46,14 @@ interface Exchange {
   error: string | null;
 }
 
-/** What the server will read. Anything else is refused before it uploads. */
-const ACCEPTED = '.pdf,.txt,.md,application/pdf,text/plain,text/markdown';
+/**
+ * What the server will read.
+ *
+ * Images included: one is read by a vision model into prose and then
+ * chunked and answered exactly like a document, so a screenshot can be
+ * asked what its error message says.
+ */
+const ACCEPTED = '.pdf,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,application/pdf,text/plain,text/markdown,image/*';
 
 export default function DocumentsPage() {
   const [documents, setDocuments] = useState<Document[]>([]);

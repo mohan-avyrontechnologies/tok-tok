@@ -23,6 +23,8 @@ from toktok.modules.documents.service import (
     CHUNK_OVERLAP,
     chunk,
     extract_text,
+    image_mime,
+    is_image,
 )
 
 
@@ -61,7 +63,9 @@ class TestExtractText:
             extract_text("notes.txt", b"\xff\xfe\x00\x01 not utf-8")
 
     def test_an_unsupported_type_says_what_is_supported(self) -> None:
-        with pytest.raises(ValidationError, match="PDF, text and Markdown"):
+        # Images joined the list when they became readable by a vision
+        # model, so the sentence somebody is shown had to grow with it.
+        with pytest.raises(ValidationError, match="PDF, text, Markdown and image"):
             extract_text("spreadsheet.xlsx", b"PK\x03\x04")
 
     def test_a_file_that_is_not_a_pdf_is_refused_clearly(self) -> None:
@@ -130,3 +134,57 @@ class TestChunking:
         joined = " ".join(pieces)
         for paragraph in paragraphs:
             assert paragraph in joined
+
+
+class TestImagesTakeTheOtherRoute:
+    """An image is a document whose text a vision model read.
+
+    Everything after that first step is shared — the same chunker, the same
+    embeddings, the same retrieval and the same ability to answer "this does
+    not say". These tests cover the fork itself: which files go which way,
+    and that `extract_text` never quietly treats a PNG as unreadable text.
+    """
+
+    @pytest.mark.parametrize(
+        "filename",
+        ["shot.png", "photo.JPG", "scan.jpeg", "animation.gif", "picture.webp"],
+    )
+    def test_images_are_recognised(self, filename: str) -> None:
+        assert is_image(filename)
+
+    @pytest.mark.parametrize("filename", ["contract.pdf", "notes.txt", "README.md"])
+    def test_documents_are_not_images(self, filename: str) -> None:
+        assert not is_image(filename)
+
+    @pytest.mark.parametrize(
+        ("filename", "expected"),
+        [
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.jpeg", "image/jpeg"),
+            ("a.GIF", "image/gif"),
+            ("a.webp", "image/webp"),
+        ],
+    )
+    def test_the_type_handed_to_the_model_comes_from_the_name(
+        self, filename: str, expected: str
+    ) -> None:
+        """jpg and jpeg are the same format under two names, and a model
+        told `image/jpg` rejects it."""
+        assert image_mime(filename) == expected
+
+    def test_extract_text_refuses_an_image_rather_than_calling_it_unreadable(self) -> None:
+        """The route, not the file, is what is wrong here.
+
+        `ingest` sends images to the vision model before `extract_text` is
+        reached, so arriving with one means something bypassed it. Saying
+        "not readable as text" would send somebody to look at the PNG.
+        """
+        with pytest.raises(ValidationError, match="vision model"):
+            # Content is irrelevant: the refusal is by filename, before the
+            # bytes are looked at. Plain text keeps the escapes out of it.
+            extract_text("screenshot.png", b"not actually a png")
+
+    def test_the_refusal_for_a_real_unsupported_type_still_lists_images(self) -> None:
+        with pytest.raises(ValidationError, match="image"):
+            extract_text("spreadsheet.xlsx", b"not a spreadsheet either")

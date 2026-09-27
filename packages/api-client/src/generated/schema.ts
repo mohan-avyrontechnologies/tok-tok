@@ -661,6 +661,11 @@ export interface paths {
          *     status `failed` and a sentence saying so, rather than a 4xx. It uploaded
          *     fine; what it cannot do is answer, and the person should be able to see
          *     the thing they sent sitting there with the reason attached.
+         *
+         *     Images take the same route. A screenshot is read by a vision model into
+         *     prose and then chunked, embedded and answered exactly like a PDF — so
+         *     "what does this error say?" and "what is the notice period?" are the
+         *     same question to everything downstream of the first paragraph.
          */
         post: operations["upload_document_v1_documents_post"];
         delete?: never;
@@ -1518,7 +1523,7 @@ export interface components {
         Body_upload_document_v1_documents_post: {
             /**
              * File
-             * @description A PDF, text or Markdown file.
+             * @description A PDF, text, Markdown or image file.
              */
             file: string;
         };
