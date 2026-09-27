@@ -25,6 +25,7 @@ from toktok_worker.tasks.assist import read_for_commitments
 from toktok_worker.tasks.health import ping
 from toktok_worker.tasks.media import generate_thumbnail
 from toktok_worker.tasks.push import push_message
+from toktok_worker.tasks.recordings import transcribe_recording
 from toktok_worker.tasks.reminders import sweep_due_reminders
 
 log = get_logger(__name__)
@@ -68,6 +69,7 @@ class WorkerSettings:
         generate_thumbnail,
         push_message,
         read_for_commitments,
+        transcribe_recording,
     ]
 
     # Reminders are the first thing in this product that has to happen

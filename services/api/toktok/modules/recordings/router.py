@@ -1,0 +1,188 @@
+"""Recordings: meetings and calls.
+
+One set of endpoints for both. They are the same object — audio, then a
+transcript, then what was agreed — and `kind` is the only difference, so a
+second set would be a second thing to keep in step for no gain.
+
+Transcription is queued rather than awaited. An hour of audio is minutes of
+model time, and nobody should hold a request open for it: the recording
+comes back `transcribing` and the client sees it become `ready`.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, status
+
+from toktok.api.deps import CurrentUserId, DbSession
+from toktok.db.models import Recording
+from toktok.jobs import TRANSCRIBE_RECORDING, enqueue
+from toktok.modules.recordings.schemas import (
+    ActionItem,
+    AttachRecordingRequest,
+    PlaybackResponse,
+    RecordingKind,
+    RecordingListResponse,
+    RecordingOut,
+    RenameRecordingRequest,
+    Segment,
+    StartRecordingRequest,
+    StartRecordingResponse,
+)
+from toktok.modules.recordings.service import RecordingService
+from toktok.providers.interfaces import LlmProvider, StorageProvider
+from toktok.providers.registry import get_llm_provider, get_storage_provider
+
+router = APIRouter(prefix="/recordings", tags=["recordings"])
+
+StorageDep = Annotated[StorageProvider, Depends(get_storage_provider)]
+LlmDep = Annotated[LlmProvider, Depends(get_llm_provider)]
+
+
+def _service(db: DbSession, storage: StorageDep, llm: LlmDep) -> RecordingService:
+    return RecordingService(db, storage, llm)
+
+
+ServiceDep = Annotated[RecordingService, Depends(_service)]
+
+
+def _out(recording: Recording, *, full: bool) -> RecordingOut:
+    """One recording, with or without everything read out of it.
+
+    A listing sends no transcripts. Fifty meetings of prose is megabytes
+    nobody asked for, to render a list of titles.
+    """
+    out = RecordingOut(
+        id=recording.id,
+        kind=recording.kind,
+        title=recording.title,
+        status=recording.status,
+        error=recording.error,
+        language=recording.language,
+        duration_ms=recording.duration_ms,
+        size_bytes=recording.size_bytes,
+        created_at=recording.created_at,
+    )
+    if full:
+        out.transcript = recording.transcript
+        out.summary = recording.summary
+        out.segments = [Segment(**s) for s in recording.segments if isinstance(s, dict)]
+        out.key_points = [str(p) for p in recording.key_points]
+        out.action_items = [ActionItem(**a) for a in recording.action_items if isinstance(a, dict)]
+    else:
+        # The summary is the one thing a list genuinely wants — it is what
+        # tells somebody which meeting this was.
+        out.summary = recording.summary
+    return out
+
+
+@router.post(
+    "",
+    response_model=StartRecordingResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Start a recording and get somewhere to put the audio",
+)
+async def start_recording(
+    body: StartRecordingRequest, service: ServiceDep, user_id: CurrentUserId
+) -> StartRecordingResponse:
+    """Create the recording, then hand back a presigned upload.
+
+    The row exists before the audio does. A recording that failed to upload
+    is still something the person made, and showing it as `pending` with a
+    reason beats it never having existed.
+    """
+    recording, ticket = await service.start(
+        owner_id=user_id,
+        kind=body.kind,
+        title=body.title,
+        language=body.language,
+        mime_type=body.mime_type,
+        size_bytes=body.size_bytes,
+    )
+    return StartRecordingResponse(
+        recording=_out(recording, full=False),
+        upload_url=ticket.url,
+        fields=ticket.fields,
+        storage_key=ticket.storage_key,
+        expires_in=ticket.expires_in,
+    )
+
+
+@router.post(
+    "/{recording_id}/attach",
+    response_model=RecordingOut,
+    summary="The audio has landed; read it",
+)
+async def attach_recording(
+    recording_id: str,
+    body: AttachRecordingRequest,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> RecordingOut:
+    """Verify the upload and queue the transcription.
+
+    Size and type are read back from storage rather than believed from the
+    client: what it said it was uploading is not evidence of what it did.
+    """
+    recording = await service.attach(
+        owner_id=user_id, recording_id=recording_id, duration_ms=body.duration_ms
+    )
+    await enqueue(TRANSCRIBE_RECORDING, recording.id)
+    return _out(recording, full=False)
+
+
+@router.get("", response_model=RecordingListResponse, summary="Your recordings")
+async def list_recordings(
+    service: ServiceDep,
+    user_id: CurrentUserId,
+    kind: Annotated[RecordingKind | None, Query()] = None,
+) -> RecordingListResponse:
+    rows = await service.list_for(owner_id=user_id, kind=kind)
+    return RecordingListResponse(recordings=[_out(r, full=False) for r in rows])
+
+
+@router.get("/{recording_id}", response_model=RecordingOut, summary="One recording, in full")
+async def get_recording(
+    recording_id: str, service: ServiceDep, user_id: CurrentUserId
+) -> RecordingOut:
+    recording = await service.get(owner_id=user_id, recording_id=recording_id)
+    return _out(recording, full=True)
+
+
+@router.get(
+    "/{recording_id}/audio",
+    response_model=PlaybackResponse,
+    summary="A link to play the audio",
+)
+async def play_recording(
+    recording_id: str, service: ServiceDep, user_id: CurrentUserId
+) -> PlaybackResponse:
+    """A presigned link rather than the bytes.
+
+    The audio goes from storage to the player without touching this API,
+    which is the same reasoning as the upload.
+    """
+    return PlaybackResponse(
+        url=await service.playback_url(owner_id=user_id, recording_id=recording_id)
+    )
+
+
+@router.patch("/{recording_id}", response_model=RecordingOut, summary="Rename a recording")
+async def rename_recording(
+    recording_id: str,
+    body: RenameRecordingRequest,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> RecordingOut:
+    recording = await service.rename(owner_id=user_id, recording_id=recording_id, title=body.title)
+    return _out(recording, full=True)
+
+
+@router.delete(
+    "/{recording_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a recording and its audio",
+)
+async def delete_recording(recording_id: str, service: ServiceDep, user_id: CurrentUserId) -> None:
+    await service.delete(owner_id=user_id, recording_id=recording_id)

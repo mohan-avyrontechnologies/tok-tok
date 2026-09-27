@@ -256,6 +256,26 @@ class AnthropicLlmProvider:
             raise ProviderError("Claude returned nothing about that image.")
         return text
 
+    async def read_audio(
+        self,
+        audio: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 8192,
+    ) -> str:
+        """Refuse, and say what to configure instead.
+
+        Claude takes images and not audio. This is the ``embed`` case rather
+        than the ``read_image`` one: declining a thing the model genuinely
+        cannot do is honest, and declining one it can is a false statement
+        about the model dressed up as a limitation.
+        """
+        raise ProviderError(
+            "Claude cannot transcribe audio. Set TOKTOK_LLM_DRIVER=google, "
+            "which can, or configure a dedicated speech provider."
+        )
+
     async def embed(
         self,
         texts: list[str],

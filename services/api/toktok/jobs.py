@@ -29,6 +29,9 @@ PUSH_MESSAGE = "push_message"
 # Reading a message for things somebody will need reminding of. Separate
 # from the push so a model call can never delay a notification.
 READ_FOR_COMMITMENTS = "read_for_commitments"
+# An hour of audio into a transcript and a summary. The slowest job here,
+# which is exactly why it is one.
+TRANSCRIBE_RECORDING = "transcribe_recording"
 
 
 async def enqueue(task: str, *args: Any) -> str | None:

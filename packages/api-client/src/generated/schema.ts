@@ -1063,6 +1063,96 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/recordings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your recordings */
+        get: operations["list_recordings_v1_recordings_get"];
+        put?: never;
+        /**
+         * Start a recording and get somewhere to put the audio
+         * @description Create the recording, then hand back a presigned upload.
+         *
+         *     The row exists before the audio does. A recording that failed to upload
+         *     is still something the person made, and showing it as `pending` with a
+         *     reason beats it never having existed.
+         */
+        post: operations["start_recording_v1_recordings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/recordings/{recording_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One recording, in full */
+        get: operations["get_recording_v1_recordings__recording_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete a recording and its audio */
+        delete: operations["delete_recording_v1_recordings__recording_id__delete"];
+        options?: never;
+        head?: never;
+        /** Rename a recording */
+        patch: operations["rename_recording_v1_recordings__recording_id__patch"];
+        trace?: never;
+    };
+    "/v1/recordings/{recording_id}/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The audio has landed; read it
+         * @description Verify the upload and queue the transcription.
+         *
+         *     Size and type are read back from storage rather than believed from the
+         *     client: what it said it was uploading is not evidence of what it did.
+         */
+        post: operations["attach_recording_v1_recordings__recording_id__attach_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/recordings/{recording_id}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A link to play the audio
+         * @description A presigned link rather than the bytes.
+         *
+         *     The audio goes from storage to the player without touching this API,
+         *     which is the same reasoning as the upload.
+         */
+        get: operations["play_recording_v1_recordings__recording_id__audio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reminders": {
         parameters: {
             query?: never;
@@ -1281,6 +1371,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActionItem */
+        ActionItem: {
+            /** Due */
+            due?: string | null;
+            /** What */
+            what: string;
+            /** Who */
+            who?: string | null;
+        };
         /** AddContactRequest */
         AddContactRequest: {
             /**
@@ -1525,6 +1624,11 @@ export interface components {
             original_filename?: string | null;
             /** Storage Key */
             storage_key: string;
+        };
+        /** AttachRecordingRequest */
+        AttachRecordingRequest: {
+            /** Duration Ms */
+            duration_ms?: number | null;
         };
         /**
          * AuthSession
@@ -2048,6 +2152,11 @@ export interface components {
          * @enum {string}
          */
         PlatformRole: "user" | "developer" | "employee" | "hr" | "manager" | "admin" | "super_admin";
+        /** PlaybackResponse */
+        PlaybackResponse: {
+            /** Url */
+            url: string;
+        };
         /**
          * PublicProfile
          * @description What any signed-in user may see about another.
@@ -2082,6 +2191,60 @@ export interface components {
             checks: components["schemas"]["ReadyCheck"][];
             /** Ready */
             ready: boolean;
+        };
+        /** RecordingListResponse */
+        RecordingListResponse: {
+            /** Recordings */
+            recordings: components["schemas"]["RecordingOut"][];
+        };
+        /** RecordingOut */
+        RecordingOut: {
+            /**
+             * Action Items
+             * @default []
+             */
+            action_items: components["schemas"]["ActionItem"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Error */
+            error: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Key Points
+             * @default []
+             */
+            key_points: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "meeting" | "call";
+            /** Language */
+            language: string;
+            /**
+             * Segments
+             * @default []
+             */
+            segments: components["schemas"]["Segment"][];
+            /** Size Bytes */
+            size_bytes: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "transcribing" | "ready" | "failed";
+            /** Summary */
+            summary?: string | null;
+            /** Title */
+            title: string;
+            /** Transcript */
+            transcript?: string | null;
         };
         /** RecurrenceIn */
         RecurrenceIn: {
@@ -2300,6 +2463,11 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** RenameRecordingRequest */
+        RenameRecordingRequest: {
+            /** Title */
+            title: string;
+        };
         /**
          * ResetLink
          * @description A single-use link the person opens to choose their own password.
@@ -2405,6 +2573,18 @@ export interface components {
             /** Spoken */
             spoken: string;
         };
+        /**
+         * Segment
+         * @description One speaker's turn. Empty fields where the shape was not recognised.
+         */
+        Segment: {
+            /** Speaker */
+            speaker: string;
+            /** Start */
+            start: string;
+            /** Text */
+            text: string;
+        };
         /** SendMessageRequest */
         SendMessageRequest: {
             /** Attachments */
@@ -2457,6 +2637,40 @@ export interface components {
             provider: string;
             /** Url */
             url: string | null;
+        };
+        /** StartRecordingRequest */
+        StartRecordingRequest: {
+            /**
+             * Kind
+             * @default meeting
+             * @enum {string}
+             */
+            kind: "meeting" | "call";
+            /**
+             * Language
+             * @default en-IN
+             */
+            language: string;
+            /** Mime Type */
+            mime_type: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Title */
+            title?: string | null;
+        };
+        /** StartRecordingResponse */
+        StartRecordingResponse: {
+            /** Expires In */
+            expires_in: number;
+            /** Fields */
+            fields: {
+                [key: string]: string;
+            };
+            recording: components["schemas"]["RecordingOut"];
+            /** Storage Key */
+            storage_key: string;
+            /** Upload Url */
+            upload_url: string;
         };
         /**
          * TemporaryPassword
@@ -4667,6 +4881,231 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_recordings_v1_recordings_get: {
+        parameters: {
+            query?: {
+                kind?: ("meeting" | "call") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_recording_v1_recordings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRecordingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartRecordingResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_recording_v1_recordings__recording_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_recording_v1_recordings__recording_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_recording_v1_recordings__recording_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameRecordingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    attach_recording_v1_recordings__recording_id__attach_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachRecordingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    play_recording_v1_recordings__recording_id__audio_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybackResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

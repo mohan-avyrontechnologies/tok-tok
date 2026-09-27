@@ -54,6 +54,9 @@ class FakeLlm:
     async def read_image(self, *args: Any, **kwargs: Any) -> str:
         raise AssertionError("the assist engine must never read images")
 
+    async def read_audio(self, *args: Any, **kwargs: Any) -> str:
+        raise AssertionError("the assist engine must never transcribe")
+
 
 def a_promise(due_at: dt.datetime, *, confidence: float = 0.95) -> dict[str, Any]:
     return {

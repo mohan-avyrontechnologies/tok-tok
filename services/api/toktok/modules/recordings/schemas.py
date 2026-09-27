@@ -1,0 +1,91 @@
+"""What a recording looks like on the wire."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+RecordingKind = Literal["meeting", "call"]
+RecordingStatus = Literal["pending", "transcribing", "ready", "failed"]
+
+
+class Segment(BaseModel):
+    """One speaker's turn. Empty fields where the shape was not recognised."""
+
+    start: str
+    speaker: str
+    text: str
+
+
+class ActionItem(BaseModel):
+    what: str
+    # Null when the transcript never made it clear, which is common and is
+    # better said than guessed.
+    who: str | None = None
+    due: str | None = None
+
+
+class RecordingOut(BaseModel):
+    id: str
+    kind: RecordingKind
+    title: str
+    status: RecordingStatus
+    error: str | None
+    language: str
+    duration_ms: int | None
+    size_bytes: int | None
+    created_at: dt.datetime
+
+    # Absent until the worker has been. A list does not need them, so the
+    # listing endpoint leaves them empty rather than sending every
+    # transcript in the account down the wire.
+    transcript: str | None = None
+    summary: str | None = None
+    segments: list[Segment] = []
+    key_points: list[str] = []
+    action_items: list[ActionItem] = []
+
+
+class RecordingListResponse(BaseModel):
+    recordings: list[RecordingOut]
+
+
+class StartRecordingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: RecordingKind = "meeting"
+    # Nobody names a meeting before it happens; the server picks a date if
+    # this is absent and the person renames it after.
+    title: Annotated[str, Field(max_length=200)] | None = None
+    # What the summary comes back in, which need not be what was spoken.
+    language: Annotated[str, Field(max_length=16)] = "en-IN"
+    mime_type: Annotated[str, Field(max_length=128)]
+    size_bytes: int
+
+
+class StartRecordingResponse(BaseModel):
+    recording: RecordingOut
+    upload_url: str
+    fields: dict[str, str]
+    storage_key: str
+    expires_in: int
+
+
+class AttachRecordingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # What the recorder measured. Storage knows the byte count but not how
+    # long anybody spoke for.
+    duration_ms: int | None = None
+
+
+class RenameRecordingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class PlaybackResponse(BaseModel):
+    url: str

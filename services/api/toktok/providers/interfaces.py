@@ -140,6 +140,27 @@ class LlmProvider(Protocol):
         """
         ...
 
+    async def read_audio(
+        self,
+        audio: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 8192,
+    ) -> str:
+        """Transcribe a recording, with the speakers told apart.
+
+        Prose rather than a structure, like ``read_image``: a transcript is
+        text, and everything built on top of it — the summary, the points,
+        the things people agreed to do — is a second ``extract`` call over
+        that text with a schema. Two calls of shapes this provider already
+        has, rather than one bespoke audio pipeline.
+
+        ``max_tokens`` is large by default because the answer is the whole
+        conversation. An hour of speech is roughly nine thousand words.
+        """
+        ...
+
 
 # ---------------------------------------------------------------------------
 # Translation

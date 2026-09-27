@@ -84,6 +84,22 @@ class StubLlmProvider:
         """
         return "[no vision model configured, so this image was not read]"
 
+    async def read_audio(
+        self,
+        audio: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 8192,
+    ) -> str:
+        """Say plainly that nothing listened to it.
+
+        Not a plausible transcript. An invented one would be summarised,
+        have action items drawn out of it, and be read by somebody who was
+        not at the meeting — and nothing downstream could tell.
+        """
+        return "[no speech model configured, so this recording was not transcribed]"
+
 
 class StubTranslationProvider:
     """Marks the text rather than pretending to translate it.

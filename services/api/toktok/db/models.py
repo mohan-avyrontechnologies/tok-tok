@@ -729,6 +729,75 @@ class ReplyWatch(Base, TimestampMixin):
     )
 
 
+class Recording(Base, TimestampMixin):
+    """A meeting or a call, and everything read out of it.
+
+    One table rather than four. The transcript, the segments, the points and
+    the action items are only ever read *with* the recording — nothing
+    queries an action item on its own or joins segments across meetings — so
+    they live in JSONB beside it rather than in tables that would need
+    joining back together on every read.
+
+    If action items ever become things people tick off, they become
+    reminders with `source_recording_id`, the same way a promise becomes two
+    reminders pointing at one message. That is a migration, not a rewrite,
+    and it is not worth doing before anybody has asked to tick one off.
+
+    The audio is the one part that is not here: it lives in object storage
+    under `storage_key`, because a forty-megabyte file in a row is a row
+    nobody can afford to select.
+    """
+
+    __tablename__ = "recordings"
+
+    id: Mapped[str] = id_column()
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # 'meeting' or 'call'. One section shows both — they are the same object
+    # and only the provenance differs — and this is the provenance.
+    kind: Mapped[str] = mapped_column(String(16), default="meeting", nullable=False)
+    # What the person called it. Defaulted to the date and renamed later:
+    # nobody names a meeting before it happens.
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+
+    # --- the audio ---
+    storage_key: Mapped[str | None] = mapped_column(String(512))
+    mime_type: Mapped[str | None] = mapped_column(String(128))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+
+    # 'pending' before the audio lands, then 'transcribing', then 'ready' or
+    # 'failed'. A recording that failed keeps its audio and its reason, so
+    # it can be retried rather than silently lost.
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+
+    # The language the summary comes back in, which is not necessarily the
+    # language anybody spoke. A meeting held in Telugu can be explained in
+    # English, and that is the point of asking.
+    language: Mapped[str] = mapped_column(String(16), default="en-IN", nullable=False)
+
+    # --- what was read out of it ---
+    transcript: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[str | None] = mapped_column(Text)
+    # [{"speaker": "Speaker 1", "start": "00:14", "text": "..."}]
+    segments: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    # ["The deploy is blocked on the migration", ...]
+    key_points: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    # [{"what": "Send the deck", "who": "Mohan", "due": "Friday"}]
+    action_items: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('meeting', 'call')", name="valid_kind"),
+        CheckConstraint(
+            "status IN ('pending', 'transcribing', 'ready', 'failed')", name="valid_status"
+        ),
+        # The listing: one person's recordings, newest first.
+        Index("ix_recordings_owner_created", "owner_id", "created_at"),
+    )
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
 

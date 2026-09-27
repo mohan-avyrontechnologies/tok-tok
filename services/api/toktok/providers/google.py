@@ -301,6 +301,54 @@ class GoogleLlmProvider:
             raise ProviderError("Gemini returned nothing about that image.")
         return text
 
+    async def read_audio(
+        self,
+        audio: bytes,
+        *,
+        mime_type: str,
+        instruction: str,
+        max_tokens: int = 8192,
+    ) -> str:
+        """Transcribe a recording, with the speakers told apart.
+
+        Inline bytes, which caps this at roughly twenty megabytes of
+        request — about an hour of compressed speech. Longer recordings
+        need the Files API, and that is a deliberate later problem: the
+        caller refuses an oversized file with a sentence about length
+        rather than letting the request fail with a size error nobody can
+        act on.
+        """
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._model,
+                contents=cast(
+                    Any,
+                    [
+                        types.Part.from_bytes(data=audio, mime_type=mime_type),
+                        instruction,
+                    ],
+                ),
+                config=types.GenerateContentConfig(
+                    max_output_tokens=max_tokens + _THINKING_HEADROOM,
+                    thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
+                ),
+            )
+        except genai_errors.ClientError as exc:
+            log.warning("gemini.audio_rejected", status=exc.code, detail=_detail(exc))
+            raise ProviderError(self._message_for(exc.code)) from exc
+        except genai_errors.ServerError as exc:
+            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+        except genai_errors.APIError as exc:
+            raise ProviderError("Could not reach Gemini. Try again.") from exc
+
+        text = (response.text or "").strip()
+        if not text:
+            # A recording that transcribes to nothing is indistinguishable
+            # from silence once stored, and every summary built on it would
+            # be built on an empty string.
+            raise ProviderError("Gemini returned no transcript for that recording.")
+        return text
+
     async def embed(
         self,
         texts: list[str],

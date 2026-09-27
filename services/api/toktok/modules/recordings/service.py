@@ -1,0 +1,360 @@
+"""Meetings and calls: audio in, a transcript and what was agreed out.
+
+The shape:
+
+    start        -> a row, and a presigned upload
+    the client   -> puts the audio straight into storage
+    attach       -> size and type verified from storage, then queued
+    the worker   -> transcribe, then summarise, then ready
+
+Two model calls, not one. The first turns audio into a diarised transcript;
+the second reads that transcript for the summary, the points and the things
+people agreed to do. Splitting them is what lets the transcript survive a
+failure of the summary — a meeting with a transcript and no summary is
+still worth having, and re-running the cheap half is better than re-sending
+an hour of audio.
+
+The audio never passes through this API. It is presigned straight into
+object storage, exactly as chat media is, because a forty-megabyte upload
+occupying a worker is a worker not serving anybody else.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from toktok.core.errors import NotFoundError, ValidationError
+from toktok.core.ids import new_id
+from toktok.db.models import Recording
+from toktok.logging import get_logger
+from toktok.providers.interfaces import LlmProvider, StorageProvider
+
+log = get_logger(__name__)
+
+# What Gemini accepts, intersected with what a phone or a browser produces.
+AUDIO_TYPES = {
+    "audio/mp4",
+    "audio/m4a",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/webm",
+    "audio/ogg",
+    "audio/flac",
+    "audio/aac",
+}
+
+# Inline audio caps a Gemini request at about twenty megabytes, and the
+# prompt has to fit too. Roughly an hour of compressed speech.
+#
+# Refused here with a sentence about *length*, rather than passed on to fail
+# with a size error from a vendor — somebody who recorded a two-hour meeting
+# needs to know the limit is the meeting, not the file.
+MAX_BYTES = 18 * 1024 * 1024
+
+# An hour of speech is around nine thousand words. The transcript is the
+# whole answer, so the budget is the whole conversation.
+TRANSCRIPT_TOKENS = 16_384
+
+_TRANSCRIBE = (
+    "Transcribe this recording in full. Tell the speakers apart and label "
+    "them 'Speaker 1', 'Speaker 2' and so on, using the same label for the "
+    "same voice throughout. Put a timestamp in MM:SS at the start of each "
+    "speaker's turn. Transcribe what was actually said, including false "
+    "starts and corrections — do not tidy it into what somebody meant. If "
+    "a passage is inaudible, write [inaudible] rather than guessing."
+)
+
+SUMMARY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "summary": {
+            "type": "string",
+            "description": (
+                "What the meeting was about and what came of it, in three or "
+                "four sentences. Written for somebody who was not there."
+            ),
+        },
+        "key_points": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "The things that would matter a week later, one per entry. "
+                "Decisions, blockers, numbers. Not a retelling of the agenda."
+            ),
+        },
+        "action_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string", "description": "The task, as an imperative."},
+                    "who": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Who took it on, as named in the transcript. Null if unclear."
+                        ),
+                    },
+                    "due": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "When it was said to be due, in the speaker's own "
+                            "words. Null if never said."
+                        ),
+                    },
+                },
+                "required": ["what", "who", "due"],
+            },
+            "description": "Only things somebody actually agreed to do. Not suggestions.",
+        },
+    },
+    "required": ["summary", "key_points", "action_items"],
+}
+
+
+def _summary_system(language: str) -> str:
+    return (
+        "You read a meeting transcript and report what happened.\n\n"
+        "Report only what the transcript contains. Do not infer decisions "
+        "that were not made, and do not turn a suggestion into an action "
+        "item — a list of things nobody agreed to is worse than an empty "
+        f"list.\n\nWrite everything in {language}, whatever language the "
+        "meeting was held in."
+    )
+
+
+class RecordingService:
+    def __init__(self, db: AsyncSession, storage: StorageProvider, llm: LlmProvider) -> None:
+        self.db = db
+        self.storage = storage
+        self.llm = llm
+
+    # -- starting ---------------------------------------------------------
+    async def start(
+        self,
+        *,
+        owner_id: str,
+        kind: str,
+        title: str | None,
+        language: str,
+        mime_type: str,
+        size_bytes: int,
+    ) -> tuple[Recording, Any]:
+        """A row and a presigned upload, in one step.
+
+        The row exists before the audio does, deliberately: a recording that
+        failed to upload is still something the person made, and showing it
+        as `pending` with a reason beats it never having existed.
+        """
+        if mime_type not in AUDIO_TYPES:
+            raise ValidationError(f"{mime_type} is not an audio format this can read.")
+        if size_bytes <= 0:
+            raise ValidationError("That recording is empty.")
+        if size_bytes > MAX_BYTES:
+            raise ValidationError(
+                "That recording is too long to transcribe in one piece — "
+                f"the limit is about an hour ({MAX_BYTES // (1024 * 1024)} MB)."
+            )
+
+        recording = Recording(
+            id=new_id(),
+            owner_id=owner_id,
+            kind=kind,
+            title=(title or "").strip() or _default_title(kind),
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            language=language,
+            status="pending",
+        )
+        # Keyed by owner and id: a storage key that embeds the owner makes a
+        # mis-scoped query visible in the path rather than only in the SQL.
+        recording.storage_key = f"recordings/{owner_id}/{recording.id}"
+        self.db.add(recording)
+        await self.db.flush()
+
+        ticket = await self.storage.presign_upload(
+            storage_key=recording.storage_key,
+            mime_type=mime_type,
+            max_bytes=size_bytes,
+        )
+        return recording, ticket
+
+    async def attach(
+        self, *, owner_id: str, recording_id: str, duration_ms: int | None
+    ) -> Recording:
+        """Confirm the audio landed, and hand it to the worker.
+
+        Size and type are read back from storage rather than trusted from
+        the client, exactly as chat attachments are: what the client claimed
+        it was uploading is not evidence of what it uploaded.
+        """
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+        if not recording.storage_key:
+            raise ValidationError("That recording has nothing to attach.")
+
+        stored = await self.storage.head_object(storage_key=recording.storage_key)
+        if stored is None:
+            raise ValidationError("That recording was never uploaded.")
+        if stored.size_bytes <= 0 or stored.size_bytes > MAX_BYTES:
+            raise ValidationError("That recording is too long to transcribe.")
+
+        recording.size_bytes = stored.size_bytes
+        recording.mime_type = stored.mime_type
+        recording.duration_ms = duration_ms
+        recording.status = "transcribing"
+        await self.db.flush()
+        return recording
+
+    # -- reading it -------------------------------------------------------
+    async def transcribe(self, recording_id: str) -> Recording:
+        """Audio to transcript, then transcript to what happened.
+
+        Ordered so a failure of the second half leaves the first intact. A
+        meeting with a transcript and no summary is still worth having, and
+        re-running the cheap half beats re-sending an hour of audio.
+        """
+        recording = await self.db.get(Recording, recording_id)
+        if recording is None:
+            raise NotFoundError("That recording no longer exists.")
+        if not recording.storage_key:
+            raise ValidationError("That recording has no audio.")
+
+        audio = await self.storage.get_object(storage_key=recording.storage_key)
+
+        try:
+            transcript = await self.llm.read_audio(
+                audio,
+                mime_type=recording.mime_type or "audio/mp4",
+                instruction=_TRANSCRIBE,
+                max_tokens=TRANSCRIPT_TOKENS,
+            )
+        except Exception as exc:
+            recording.status = "failed"
+            recording.error = "That recording could not be transcribed."
+            log.warning("recordings.transcribe_failed", error=type(exc).__name__)
+            return recording
+
+        recording.transcript = transcript
+        recording.segments = _as_segments(transcript)
+
+        try:
+            result = await self.llm.extract(
+                system=_summary_system(recording.language),
+                prompt=transcript,
+                schema=SUMMARY_SCHEMA,
+                max_tokens=2048,
+            )
+        except Exception as exc:
+            # The transcript stands. Explicitly *not* 'failed': there is
+            # something here worth reading, and calling it failed would hide
+            # it behind an error message.
+            recording.status = "ready"
+            recording.error = "The summary could not be produced, but the transcript is here."
+            log.warning("recordings.summary_failed", error=type(exc).__name__)
+            return recording
+
+        data = result.data
+        recording.summary = str(data.get("summary") or "").strip() or None
+        recording.key_points = [str(p) for p in (data.get("key_points") or []) if str(p).strip()]
+        recording.action_items = [
+            item for item in (data.get("action_items") or []) if isinstance(item, dict)
+        ]
+        recording.status = "ready"
+        recording.error = None
+        log.info(
+            "recordings.ready",
+            recording_id=recording.id,
+            points=len(recording.key_points),
+            actions=len(recording.action_items),
+        )
+        return recording
+
+    # -- the rest ---------------------------------------------------------
+    async def get(self, *, owner_id: str, recording_id: str) -> Recording:
+        recording = await self.db.get(Recording, recording_id)
+        # Not "forbidden": confirming that a recording with this id exists
+        # is itself a leak.
+        if recording is None or recording.owner_id != owner_id:
+            raise NotFoundError("That recording no longer exists.")
+        return recording
+
+    async def list_for(self, *, owner_id: str, kind: str | None = None) -> list[Recording]:
+        query = select(Recording).where(Recording.owner_id == owner_id)
+        if kind:
+            query = query.where(Recording.kind == kind)
+        rows = await self.db.scalars(query.order_by(Recording.created_at.desc()).limit(200))
+        return list(rows)
+
+    async def rename(self, *, owner_id: str, recording_id: str, title: str) -> Recording:
+        cleaned = (title or "").strip()
+        if not cleaned:
+            raise ValidationError("A recording needs a name.")
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+        recording.title = cleaned[:200]
+        await self.db.flush()
+        return recording
+
+    async def delete(self, *, owner_id: str, recording_id: str) -> None:
+        """Gone, audio included.
+
+        The object goes first: a row deleted while its audio survives is a
+        file nobody can reach and nobody can delete, billed forever.
+        """
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+        if recording.storage_key:
+            try:
+                await self.storage.delete_object(storage_key=recording.storage_key)
+            except Exception as exc:
+                log.warning("recordings.audio_delete_failed", error=type(exc).__name__)
+        await self.db.delete(recording)
+
+    async def playback_url(self, *, owner_id: str, recording_id: str) -> str:
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+        if not recording.storage_key:
+            raise NotFoundError("That recording has no audio.")
+        return await self.storage.presign_download(storage_key=recording.storage_key)
+
+
+def _default_title(kind: str) -> str:
+    """What to call it before anybody has. Nobody names a meeting first."""
+    what = "Call" if kind == "call" else "Meeting"
+    return f"{what} · {dt.datetime.now(dt.UTC).strftime('%d %b, %I:%M %p').lstrip('0')}"
+
+
+def _as_segments(transcript: str) -> list[dict[str, str]]:
+    """Split a diarised transcript into turns.
+
+    Best-effort and non-fatal: the transcript itself is the record, and
+    these only exist so a client can show who said what without parsing
+    prose. A line that does not match the shape becomes a segment with no
+    speaker rather than being dropped — losing a sentence to a regex is
+    worse than an unlabelled one.
+    """
+    import re
+
+    pattern = re.compile(r"^\s*\[?(\d{1,2}:\d{2})\]?\s*(Speaker\s*\d+)\s*:\s*(.*)$", re.IGNORECASE)
+    alt = re.compile(r"^\s*(Speaker\s*\d+)\s*\[?(\d{1,2}:\d{2})\]?\s*:\s*(.*)$", re.IGNORECASE)
+
+    segments: list[dict[str, str]] = []
+    for line in transcript.splitlines():
+        if not line.strip():
+            continue
+        found = pattern.match(line)
+        if found:
+            segments.append(
+                {"start": found.group(1), "speaker": found.group(2), "text": found.group(3).strip()}
+            )
+            continue
+        found = alt.match(line)
+        if found:
+            segments.append(
+                {"start": found.group(2), "speaker": found.group(1), "text": found.group(3).strip()}
+            )
+            continue
+        segments.append({"start": "", "speaker": "", "text": line.strip()})
+    return segments

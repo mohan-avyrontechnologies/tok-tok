@@ -1,0 +1,323 @@
+"""Recordings, against real storage and a real database.
+
+The model is stubbed; storage is not. What is under test is the part that
+is not the model — who may see a recording, what is verified rather than
+believed, what survives a half-failure, and whether the audio actually goes
+away when the recording does.
+
+The transcript half and the summary half fail separately on purpose, and
+two of these tests exist only to pin that: a meeting with a transcript and
+no summary is still worth having.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+from httpx import AsyncClient
+
+from tests.conftest import auth_headers, register
+from toktok.core.errors import ProviderError
+from toktok.db.models import Recording
+from toktok.db.session import session_scope
+from toktok.modules.recordings.service import RecordingService
+from toktok.providers.interfaces import StructuredResult
+from toktok.providers.registry import get_storage_provider
+
+pytestmark = pytest.mark.integration
+
+# Not real audio: nothing here decodes it. Storage stores bytes and the
+# model is stubbed, so what matters is only that it is the right size.
+AUDIO = b"\x00\x01\x02\x03" * 512
+
+TRANSCRIPT = (
+    "00:00 Speaker 1: Right, where are we with the migration?\n"
+    "00:07 Speaker 2: Blocked on the index. I'll have it done by Friday.\n"
+    "00:14 Speaker 1: Good. Send the deck before then."
+)
+
+A_SUMMARY: dict[str, Any] = {
+    "summary": "A short standup about the migration.",
+    "key_points": ["The migration is blocked on an index"],
+    "action_items": [
+        {"what": "Finish the index", "who": "Speaker 2", "due": "Friday"},
+        {"what": "Send the deck", "who": "Speaker 2", "due": None},
+    ],
+}
+
+
+class FakeLlm:
+    """Transcribes and summarises whatever the test says, or fails on cue."""
+
+    name = "fake"
+
+    def __init__(
+        self,
+        *,
+        transcript: str | Exception = TRANSCRIPT,
+        summary: dict[str, Any] | Exception | None = None,
+    ) -> None:
+        self.transcript = transcript
+        self.summary = summary if summary is not None else A_SUMMARY
+
+    async def read_audio(self, audio: bytes, **_: Any) -> str:
+        if isinstance(self.transcript, Exception):
+            raise self.transcript
+        return self.transcript
+
+    async def extract(self, **_: Any) -> StructuredResult:
+        if isinstance(self.summary, Exception):
+            raise self.summary
+        return StructuredResult(data=self.summary, model="fake-1", input_tokens=10, output_tokens=5)
+
+    async def embed(self, *args: Any, **kwargs: Any) -> list[list[float]]:
+        raise AssertionError("recordings never embed")
+
+    async def read_image(self, *args: Any, **kwargs: Any) -> str:
+        raise AssertionError("recordings never read images")
+
+
+async def a_recording(
+    client: AsyncClient, session: dict[str, Any], *, kind: str = "meeting"
+) -> dict[str, Any]:
+    """Start one, put the audio in storage, and attach it."""
+    started = await client.post(
+        "/v1/recordings",
+        json={
+            "kind": kind,
+            "language": "en-IN",
+            "mime_type": "audio/mp4",
+            "size_bytes": len(AUDIO),
+        },
+        headers=auth_headers(session),
+    )
+    assert started.status_code == 201, started.text
+    ticket = started.json()
+
+    async with httpx.AsyncClient(timeout=30) as http:
+        upload = await http.post(
+            ticket["upload_url"],
+            data=ticket["fields"],
+            files={"file": ("meeting.m4a", AUDIO, "audio/mp4")},
+        )
+    assert upload.status_code in (200, 204), upload.text
+
+    attached = await client.post(
+        f"/v1/recordings/{ticket['recording']['id']}/attach",
+        json={"duration_ms": 21_000},
+        headers=auth_headers(session),
+    )
+    assert attached.status_code == 200, attached.text
+    return attached.json()
+
+
+async def transcribe(recording_id: str, llm: FakeLlm) -> Recording:
+    async with session_scope() as db:
+        service = RecordingService(db, get_storage_provider(), llm)
+        return await service.transcribe(recording_id)
+
+
+class TestTheHappyPath:
+    async def test_a_recording_becomes_a_transcript_and_a_summary(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client)
+        started = await a_recording(client, session)
+        assert started["status"] == "transcribing"
+
+        await transcribe(started["id"], FakeLlm())
+
+        full = await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        body = full.json()
+
+        assert body["status"] == "ready"
+        assert "migration" in body["transcript"]
+        assert body["summary"] == "A short standup about the migration."
+        assert body["key_points"] == ["The migration is blocked on an index"]
+        assert len(body["action_items"]) == 2
+
+    async def test_the_speakers_are_split_into_turns(self, client: AsyncClient) -> None:
+        """So a client can show who said what without parsing prose."""
+        session = await register(client)
+        started = await a_recording(client, session)
+        await transcribe(started["id"], FakeLlm())
+
+        body = (
+            await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        ).json()
+
+        assert len(body["segments"]) == 3
+        assert body["segments"][0]["speaker"] == "Speaker 1"
+        assert body["segments"][0]["start"] == "00:00"
+        assert "migration" in body["segments"][0]["text"]
+
+    async def test_an_action_item_with_no_stated_deadline_says_so(
+        self, client: AsyncClient
+    ) -> None:
+        """Null rather than a guess. A date nobody said is worse than none."""
+        session = await register(client)
+        started = await a_recording(client, session)
+        await transcribe(started["id"], FakeLlm())
+
+        body = (
+            await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        ).json()
+        deck = next(a for a in body["action_items"] if a["what"] == "Send the deck")
+
+        assert deck["due"] is None
+
+
+class TestHalfFailures:
+    async def test_a_failed_summary_keeps_the_transcript(self, client: AsyncClient) -> None:
+        """The reason the two calls are separate. A meeting with a
+        transcript and no summary is still worth having, and calling it
+        'failed' would hide it behind an error."""
+        session = await register(client)
+        started = await a_recording(client, session)
+
+        await transcribe(started["id"], FakeLlm(summary=ProviderError("gemini is busy")))
+
+        body = (
+            await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        ).json()
+
+        assert body["status"] == "ready"
+        assert "migration" in body["transcript"]
+        assert body["summary"] is None
+        assert "transcript is here" in body["error"]
+
+    async def test_a_failed_transcript_is_a_failure_with_its_audio_intact(
+        self, client: AsyncClient
+    ) -> None:
+        """So it can be retried rather than silently lost."""
+        session = await register(client)
+        started = await a_recording(client, session)
+
+        await transcribe(started["id"], FakeLlm(transcript=ProviderError("gemini is busy")))
+
+        body = (
+            await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        ).json()
+
+        assert body["status"] == "failed"
+        assert body["error"]
+        # The audio is still there — the link still resolves.
+        link = await client.get(
+            f"/v1/recordings/{started['id']}/audio", headers=auth_headers(session)
+        )
+        assert link.status_code == 200
+
+
+class TestWhatIsRefused:
+    async def test_a_format_nothing_can_read_is_refused_by_name(self, client: AsyncClient) -> None:
+        session = await register(client)
+        response = await client.post(
+            "/v1/recordings",
+            json={"mime_type": "video/mp4", "size_bytes": 1000},
+            headers=auth_headers(session),
+        )
+
+        assert response.status_code == 422
+        assert "video/mp4" in response.text
+
+    async def test_too_long_says_it_is_the_length(self, client: AsyncClient) -> None:
+        """Somebody who recorded a two-hour meeting needs to know the limit
+        is the meeting, not the file."""
+        session = await register(client)
+        response = await client.post(
+            "/v1/recordings",
+            json={"mime_type": "audio/mp4", "size_bytes": 50 * 1024 * 1024},
+            headers=auth_headers(session),
+        )
+
+        assert response.status_code == 422
+        assert "hour" in response.text
+
+    async def test_attaching_audio_that_was_never_uploaded_is_refused(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client)
+        started = await client.post(
+            "/v1/recordings",
+            json={"mime_type": "audio/mp4", "size_bytes": len(AUDIO)},
+            headers=auth_headers(session),
+        )
+
+        attached = await client.post(
+            f"/v1/recordings/{started.json()['recording']['id']}/attach",
+            json={},
+            headers=auth_headers(session),
+        )
+
+        assert attached.status_code == 422
+
+
+class TestItIsPrivate:
+    async def test_somebody_elses_recording_does_not_exist(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        owner = await register(client, email="owner@example.com", display_name="Owner")
+        intruder = await register(second_device, email="other@example.com", display_name="Other")
+        started = await a_recording(client, owner)
+
+        for path in ("", "/audio"):
+            response = await second_device.get(
+                f"/v1/recordings/{started['id']}{path}", headers=auth_headers(intruder)
+            )
+            # 404 rather than 403: confirming it exists is itself a leak.
+            assert response.status_code == 404, path
+
+    async def test_a_listing_holds_only_your_own(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        owner = await register(client, email="owner@example.com", display_name="Owner")
+        other = await register(second_device, email="other@example.com", display_name="Other")
+        await a_recording(client, owner)
+
+        listing = await second_device.get("/v1/recordings", headers=auth_headers(other))
+
+        assert listing.json()["recordings"] == []
+
+
+class TestDeleting:
+    async def test_the_audio_goes_with_the_recording(self, client: AsyncClient) -> None:
+        """A row deleted while its audio survives is a file nobody can
+        reach and nobody can delete, billed for ever."""
+        session = await register(client)
+        started = await a_recording(client, session)
+
+        async with session_scope() as db:
+            row = await db.get(Recording, started["id"])
+            assert row is not None
+            storage_key = row.storage_key
+        assert storage_key is not None
+
+        storage = get_storage_provider()
+        assert await storage.head_object(storage_key=storage_key) is not None
+
+        deleted = await client.delete(
+            f"/v1/recordings/{started['id']}", headers=auth_headers(session)
+        )
+        assert deleted.status_code == 204
+
+        assert await storage.head_object(storage_key=storage_key) is None
+
+
+class TestRenaming:
+    async def test_a_recording_starts_with_a_date_and_can_be_renamed(
+        self, client: AsyncClient
+    ) -> None:
+        """Nobody names a meeting before it happens."""
+        session = await register(client)
+        started = await a_recording(client, session)
+        assert "Meeting" in started["title"]
+
+        renamed = await client.patch(
+            f"/v1/recordings/{started['id']}",
+            json={"title": "Migration standup"},
+            headers=auth_headers(session),
+        )
+
+        assert renamed.json()["title"] == "Migration standup"
