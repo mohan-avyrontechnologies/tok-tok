@@ -205,6 +205,21 @@ class Conversation(Base, TimestampMixin):
     created_by_id: Mapped[str | None] = mapped_column(
         String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
     )
+    # Whether Tok-Tok reads this conversation for commitments — questions
+    # somebody is waiting on, promises with a deadline.
+    #
+    # Three-valued on purpose. NULL means "whatever the default is for this
+    # kind of conversation", which is on for a direct chat and off for a
+    # group: a group is where a casual aside becomes a tracked commitment in
+    # front of other people, and that should be asked for rather than
+    # assumed. True and False are somebody's explicit choice and outrank the
+    # default forever.
+    #
+    # A plain boolean with a default would have frozen today's policy into
+    # every row ever written, and changing it later would mean guessing which
+    # values were chosen and which were merely inherited.
+    assist_enabled: Mapped[bool | None] = mapped_column(Boolean)
+
     # Monotonic counter handed out to messages. Lives here so assigning a
     # sequence is one row lock rather than a scan of the messages table.
     last_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
@@ -564,6 +579,14 @@ class Reminder(Base, TimestampMixin):
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     # --- provenance ---
+    # The message this came out of, when something said in a chat created it
+    # rather than a person asking directly. Both halves of a promise point
+    # at the same message — the nudge to whoever promised and the follow-up
+    # for whoever is waiting — which is what makes them one commitment
+    # rather than two unrelated rows.
+    source_message_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
     source: Mapped[str] = mapped_column(String(16), default="text", nullable=False)
     # The English transcript this came from, when it came from speech. Kept
     # for the audit trail and for "why did it think I said that".
@@ -616,6 +639,93 @@ class Device(Base, TimestampMixin):
 
     __table_args__ = (
         CheckConstraint("platform IN ('web', 'android', 'ios')", name="valid_platform"),
+    )
+
+
+class MessageIntent(Base, TimestampMixin):
+    """What reading a message found in it, kept so it is never read twice.
+
+    One row per message, enforced by a unique constraint. That is the point:
+    extraction costs a model call, and a retried job, a replayed queue or a
+    second worker must not pay for it again — nor produce a second promise
+    from one sentence.
+
+    `kind` is recorded even when it is ``none``. A message examined and found
+    to contain no commitment is a different thing from a message never
+    examined, and only the record can tell them apart — which matters the
+    first time somebody asks why their promise was not picked up.
+    """
+
+    __tablename__ = "message_intents"
+
+    id: Mapped[str] = id_column()
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    # 'none', 'reply_required' or 'promise'.
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    # How sure the model was. Stored rather than only compared against the
+    # threshold, so the threshold can be retuned against real traffic instead
+    # of guessed at again.
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    # The structured answer, whatever shape the kind implies.
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # Which model said so, for when the answers change and nobody knows why.
+    model: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('none', 'reply_required', 'promise')", name="valid_kind"),
+        # One reading per message, forever.
+        UniqueConstraint("message_id", name="uq_message_intents_message"),
+    )
+
+
+class ReplyWatch(Base, TimestampMixin):
+    """Somebody asked, and is waiting.
+
+    Closed by the next message the awaited person sends in that conversation
+    — any message, deliberately. Judging whether a particular reply actually
+    answered the question would need a model call on every message in every
+    watched chat, and would still be wrong sometimes. Closing eagerly is
+    wrong in the cheap direction: the cost is a nudge that does not happen,
+    against the cost of chasing somebody about a thing they already answered,
+    which is how an app gets muted.
+    """
+
+    __tablename__ = "reply_watches"
+
+    id: Mapped[str] = id_column()
+    conversation_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    # The question.
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    asker_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # Who owes the answer, and therefore who gets nudged.
+    awaited_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # 'open' or 'answered'. No 'expired': one that is never answered stays
+    # open and visible under Follow-ups, because a watch that deleted itself
+    # would take the only record of the unanswered question with it.
+    status: Mapped[str] = mapped_column(String(16), default="open", nullable=False)
+    answered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # The nudge this created, so closing the watch can cancel it.
+    reminder_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("reminders.id", ondelete="SET NULL")
+    )
+
+    __table_args__ = (
+        CheckConstraint("status IN ('open', 'answered')", name="valid_status"),
+        # The closing query: everything this person owes in this conversation.
+        Index("ix_reply_watches_awaited_open", "awaited_id", "conversation_id", "status"),
     )
 
 
