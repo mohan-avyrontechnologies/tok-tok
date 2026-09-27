@@ -27,7 +27,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from toktok.core.errors import NotFoundError, ValidationError
+from toktok.core.errors import NotFoundError, ProviderError, ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import Recording
 from toktok.logging import get_logger
@@ -233,9 +233,20 @@ class RecordingService:
                 instruction=_TRANSCRIBE,
                 max_tokens=TRANSCRIPT_TOKENS,
             )
+        except ProviderError as exc:
+            # The provider's own sentence, not a generic one. Those messages
+            # are written to be read by a person — "Gemini is busy", "no
+            # model by that name for this key" — and replacing them with
+            # "could not be transcribed" throws away the only thing that
+            # says what to do about it. This is the third time in this
+            # codebase a swallowed provider error has cost a deploy cycle.
+            recording.status = "failed"
+            recording.error = str(exc)
+            log.warning("recordings.transcribe_refused", reason=str(exc))
+            return recording
         except Exception as exc:
             recording.status = "failed"
-            recording.error = "That recording could not be transcribed."
+            recording.error = f"That recording could not be transcribed ({type(exc).__name__})."
             log.warning("recordings.transcribe_failed", error=type(exc).__name__)
             return recording
 
@@ -254,8 +265,9 @@ class RecordingService:
             # something here worth reading, and calling it failed would hide
             # it behind an error message.
             recording.status = "ready"
-            recording.error = "The summary could not be produced, but the transcript is here."
-            log.warning("recordings.summary_failed", error=type(exc).__name__)
+            reason = str(exc) if isinstance(exc, ProviderError) else type(exc).__name__
+            recording.error = f"The transcript is here; the summary failed ({reason})."
+            log.warning("recordings.summary_failed", error=reason)
             return recording
 
         data = result.data

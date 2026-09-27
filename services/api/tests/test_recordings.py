@@ -110,7 +110,8 @@ async def a_recording(
         headers=auth_headers(session),
     )
     assert attached.status_code == 200, attached.text
-    return attached.json()
+    body: dict[str, Any] = attached.json()
+    return body
 
 
 async def transcribe(recording_id: str, llm: FakeLlm) -> Recording:
