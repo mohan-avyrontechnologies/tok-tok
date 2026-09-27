@@ -1,36 +1,353 @@
 /**
  * Meetings and calls, on a phone.
  *
- * One section rather than two, matching the web: they are one object —
- * audio, transcript, summary, the things somebody agreed to do — and only
- * the provenance differs. A filter says that better than a second screen
- * that slowly drifts out of step with the first.
+ * One section rather than two: they are one object — audio, then a
+ * transcript, then what was agreed — and only the provenance differs. A
+ * filter says that better than a second screen that drifts out of step.
  *
- * Nothing records yet. There is no capture, no model, no endpoint, and this
- * screen says so rather than offering a button that does nothing. A record
- * control that silently fails is worse than an empty room with a sign in it
- * — and on a phone, where recording is the whole reason somebody opened the
- * tab, it is worse still.
+ * Two states in one screen, like Documents: the list, and one recording
+ * opened. Opening is state rather than a route because coming back to the
+ * list is the common move.
  *
- * The call filter carries its own message on purpose. Recording a phone
- * call is restricted on Android and not permitted on iOS, and somebody
- * planning around that feature should learn it here rather than after
- * waiting for it.
+ * While recording, the controls stay pinned above the list rather than
+ * hiding behind a sheet. Somebody recording a meeting puts the phone down
+ * and picks it up twenty minutes later, and the first thing they need to
+ * see is that it is still going and how long it has been.
  */
-import { useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAudioPlayer } from 'expo-audio';
 
-import { EmptyState, Screen } from '@/components/ui';
+import { Button, EmptyState, Screen } from '@/components/ui';
+import { formatDuration, useRecordings, type Recording } from '@/lib/recordings';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 const FILTERS = ['All', 'Meetings', 'Calls'] as const;
 type Filter = (typeof FILTERS)[number];
 
+/** What the summary comes back in, which need not be what was spoken. */
+const LANGUAGES = [
+  { code: 'en-IN', label: 'English' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'te-IN', label: 'Telugu' },
+] as const;
+
 export default function RecordingsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const flow = useRecordings();
+
   const [filter, setFilter] = useState<Filter>('All');
+  const [language, setLanguage] = useState<string>('en-IN');
+  const [open, setOpen] = useState<Recording | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    void flow.refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const show = useCallback(
+    async (id: string) => {
+      const full = await flow.open(id);
+      if (full) setOpen(full);
+    },
+    [flow],
+  );
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await flow.refresh();
+    setRefreshing(false);
+  }, [flow]);
+
+  if (open) {
+    return (
+      <Detail
+        recording={open}
+        flow={flow}
+        onBack={() => setOpen(null)}
+        onReload={() => void show(open.id)}
+      />
+    );
+  }
+
+  const visible = flow.recordings.filter((recording) =>
+    filter === 'All'
+      ? true
+      : filter === 'Meetings'
+        ? recording.kind === 'meeting'
+        : recording.kind === 'call',
+  );
+
+  return (
+    <Screen>
+      <ScrollView
+        contentContainerStyle={{
+          padding: theme.space[4],
+          paddingTop: insets.top + theme.space[3],
+          paddingBottom: theme.space[6],
+          gap: theme.space[3],
+        }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      >
+        <Text style={[typeScale.display, { color: theme.color.ink }]}>Recordings</Text>
+
+        {filter !== 'Calls' && (
+          <Recorder flow={flow} language={language} onLanguage={setLanguage} />
+        )}
+
+        <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+          {FILTERS.map((option) => {
+            const selected = filter === option;
+            return (
+              <Pressable
+                key={option}
+                onPress={() => setFilter(option)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={{
+                  borderWidth: 1,
+                  borderColor: selected ? theme.color.accent : theme.color.rule,
+                  backgroundColor: selected ? theme.color.accentWash : 'transparent',
+                  borderRadius: 999,
+                  paddingVertical: theme.space[2],
+                  paddingHorizontal: theme.space[4],
+                }}
+              >
+                <Text
+                  style={[
+                    typeScale.label,
+                    { color: selected ? theme.color.accent : theme.color.inkSoft },
+                  ]}
+                >
+                  {option}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {flow.error && (
+          <Text style={[typeScale.label, { color: theme.color.danger }]}>{flow.error}</Text>
+        )}
+
+        {filter === 'Calls' && visible.length === 0 ? (
+          <View style={{ minHeight: 300 }}>
+            <EmptyState
+              title="Call recording is not available yet"
+              detail="Recording a phone call is restricted by Android and not permitted at all on iOS. The transcript and follow-up parts are built and will work for any audio we are allowed to capture."
+            />
+          </View>
+        ) : flow.loading ? (
+          <ActivityIndicator color={theme.color.accent} />
+        ) : visible.length === 0 ? (
+          <View style={{ minHeight: 300 }}>
+            <EmptyState
+              title="No recordings yet"
+              detail="Record a meeting and it comes back with a transcript, a summary, the important points and any action items — in the language you choose."
+            />
+          </View>
+        ) : (
+          visible.map((recording) => (
+            <Pressable
+              key={recording.id}
+              onPress={() => void show(recording.id)}
+              onLongPress={() => void flow.remove(recording.id)}
+              style={{
+                padding: theme.space[4],
+                borderRadius: theme.radius.lg,
+                borderWidth: 1,
+                borderColor: theme.color.rule,
+                backgroundColor: theme.color.surface,
+                gap: theme.space[1],
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[2] }}>
+                <Text
+                  numberOfLines={1}
+                  style={[typeScale.label, { color: theme.color.ink, flex: 1 }]}
+                >
+                  {recording.title}
+                </Text>
+                <StatusPill recording={recording} />
+              </View>
+              <Text numberOfLines={2} style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                {recording.status === 'ready'
+                  ? (recording.summary ?? 'Transcribed.')
+                  : recording.status === 'failed'
+                    ? (recording.error ?? 'Could not be read.')
+                    : 'Being read…'}
+              </Text>
+              <Text style={[typeScale.caption, { color: theme.color.inkSoft, fontSize: 10 }]}>
+                {[
+                  recording.duration_ms ? formatDuration(recording.duration_ms) : null,
+                  new Date(recording.created_at).toLocaleDateString(),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </Pressable>
+          ))
+        )}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+function StatusPill({ recording }: { recording: Recording }) {
+  const theme = useTheme();
+  if (recording.status === 'ready') return null;
+
+  const failed = recording.status === 'failed';
+  const label = failed ? 'Failed' : recording.status === 'pending' ? 'Not uploaded' : 'Reading…';
+
+  return (
+    <Text
+      style={[
+        typeScale.caption,
+        {
+          fontSize: 10,
+          fontWeight: '600',
+          color: failed ? theme.color.danger : theme.color.accent,
+          backgroundColor: failed ? theme.color.dangerWash : theme.color.accentWash,
+          paddingHorizontal: theme.space[2],
+          paddingVertical: 2,
+          borderRadius: 999,
+          overflow: 'hidden',
+        },
+      ]}
+    >
+      {label}
+    </Text>
+  );
+}
+
+function Recorder({
+  flow,
+  language,
+  onLanguage,
+}: {
+  flow: ReturnType<typeof useRecordings>;
+  language: string;
+  onLanguage: (code: string) => void;
+}) {
+  const theme = useTheme();
+
+  if (flow.stage === 'saving') {
+    return <Button label="Saving…" onPress={() => {}} disabled />;
+  }
+
+  if (flow.stage === 'recording') {
+    return (
+      <View
+        style={{
+          gap: theme.space[3],
+          padding: theme.space[4],
+          borderRadius: theme.radius.lg,
+          borderWidth: 1,
+          borderColor: theme.color.danger,
+          backgroundColor: theme.color.dangerWash,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[2] }}>
+          <View
+            style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: theme.color.danger }}
+          />
+          <Text style={[typeScale.title, { color: theme.color.ink }]}>
+            {formatDuration(flow.elapsedMs)}
+          </Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkMid, flex: 1 }]}>
+            Recording. You can leave this screen.
+          </Text>
+        </View>
+        <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+          <Button label="Stop" onPress={() => void flow.stop(language)} style={{ flex: 1 }} />
+          <Button label="Discard" variant="ghost" onPress={() => flow.cancel()} />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ gap: theme.space[2] }}>
+      <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+        {LANGUAGES.map((option) => {
+          const selected = option.code === language;
+          return (
+            <Pressable
+              key={option.code}
+              onPress={() => onLanguage(option.code)}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              style={{
+                borderWidth: 1,
+                borderColor: selected ? theme.color.accent : theme.color.rule,
+                backgroundColor: selected ? theme.color.accentWash : 'transparent',
+                borderRadius: 999,
+                paddingVertical: theme.space[1],
+                paddingHorizontal: theme.space[3],
+              }}
+            >
+              <Text
+                style={[
+                  typeScale.caption,
+                  { color: selected ? theme.color.accent : theme.color.inkSoft },
+                ]}
+              >
+                {option.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <Button label="Record a meeting" onPress={() => void flow.start()} />
+    </View>
+  );
+}
+
+function Detail({
+  recording,
+  flow,
+  onBack,
+  onReload,
+}: {
+  recording: Recording;
+  flow: ReturnType<typeof useRecordings>;
+  onBack: () => void;
+  onReload: () => void;
+}) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const [audio, setAudio] = useState<string | null>(null);
+  // `useAudioPlayer` wants a source at construction; an empty string means
+  // "nothing loaded yet" and it is replaced once the link comes back.
+  const player = useAudioPlayer(audio ?? undefined);
+  const [playing, setPlaying] = useState(false);
+
+  useEffect(() => {
+    void flow.playbackUrl(recording.id).then(setAudio);
+  }, [flow, recording.id]);
+
+  // A recording opened while still being read should finish in front of the
+  // person watching it, rather than needing them to leave and come back.
+  useEffect(() => {
+    if (recording.status !== 'transcribing') return;
+    const timer = setInterval(onReload, 4000);
+    return () => clearInterval(timer);
+  }, [recording.status, onReload]);
+
+  const toggle = useCallback(() => {
+    if (!audio) return;
+    if (playing) {
+      player.pause();
+      setPlaying(false);
+    } else {
+      player.play();
+      setPlaying(true);
+    }
+  }, [audio, playing, player]);
 
   return (
     <Screen>
@@ -42,57 +359,132 @@ export default function RecordingsScreen() {
           gap: theme.space[4],
         }}
       >
-        <Text style={[typeScale.display, { color: theme.color.ink }]}>Recordings</Text>
-        <Text style={[typeScale.body, { color: theme.color.inkSoft }]}>
-          Meetings and calls, with transcripts and what was agreed.
+        <Pressable onPress={onBack} hitSlop={12}>
+          <Text style={[typeScale.label, { color: theme.color.accent }]}>‹ All recordings</Text>
+        </Pressable>
+
+        <Text style={[typeScale.title, { color: theme.color.ink }]}>{recording.title}</Text>
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          {[
+            recording.duration_ms ? formatDuration(recording.duration_ms) : null,
+            new Date(recording.created_at).toLocaleString(),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </Text>
 
-        <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
-          {FILTERS.map((option) => {
-            const selected = filter === option;
-            return (
-              <Text
-                key={option}
-                onPress={() => setFilter(option)}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                style={[
-                  typeScale.label,
-                  {
-                    color: selected ? theme.color.accent : theme.color.inkSoft,
-                    backgroundColor: selected ? theme.color.accentWash : 'transparent',
-                    borderWidth: 1,
-                    borderColor: selected ? theme.color.accent : theme.color.rule,
-                    borderRadius: 999,
-                    paddingVertical: theme.space[2],
-                    paddingHorizontal: theme.space[4],
-                    overflow: 'hidden',
-                  },
-                ]}
-              >
-                {option}
-              </Text>
-            );
-          })}
-        </View>
+        {audio && (
+          <Button label={playing ? 'Pause' : 'Play recording'} variant="ghost" onPress={toggle} />
+        )}
 
-        {/* Fixed height rather than flex: `EmptyState` fills its parent, and
-            inside a scroll view's content container there is nothing to
-            fill, so it would collapse to the height of its text. */}
-        <View style={{ minHeight: 320 }}>
-          {filter === 'Calls' ? (
-            <EmptyState
-              title="Call recording is not available yet"
-              detail="Recording a phone call is restricted by Android and not permitted at all on iOS. The transcript and follow-up parts are being built first, and will work for any audio we are allowed to capture."
-            />
-          ) : (
-            <EmptyState
-              title="No recordings yet"
-              detail="Meeting recordings will appear here with their transcript, a summary, the important points and any action items — in the language you choose."
-            />
-          )}
-        </View>
+        {recording.status === 'transcribing' && (
+          <View
+            style={{
+              padding: theme.space[3],
+              borderRadius: theme.radius.md,
+              backgroundColor: theme.color.accentWash,
+            }}
+          >
+            <Text style={[typeScale.body, { color: theme.color.accent }]}>
+              Being read. A long meeting takes a minute or two — this updates on its own.
+            </Text>
+          </View>
+        )}
+        {recording.status === 'failed' && (
+          <View
+            style={{
+              padding: theme.space[3],
+              borderRadius: theme.radius.md,
+              backgroundColor: theme.color.dangerWash,
+            }}
+          >
+            <Text style={[typeScale.body, { color: theme.color.danger }]}>
+              {recording.error ?? 'That recording could not be read.'}
+            </Text>
+          </View>
+        )}
+
+        {recording.summary ? (
+          <Section title="Summary">
+            <Text style={[typeScale.body, { color: theme.color.inkMid }]}>
+              {recording.summary}
+            </Text>
+          </Section>
+        ) : null}
+
+        {recording.key_points?.length ? (
+          <Section title="Important points">
+            {recording.key_points.map((point, index) => (
+              <Text key={index} style={[typeScale.body, { color: theme.color.inkMid }]}>
+                • {point}
+              </Text>
+            ))}
+          </Section>
+        ) : null}
+
+        {recording.action_items?.length ? (
+          <Section title="Action items">
+            {recording.action_items.map((item, index) => (
+              <View
+                key={index}
+                style={{
+                  padding: theme.space[3],
+                  borderRadius: theme.radius.md,
+                  borderWidth: 1,
+                  borderColor: theme.color.rule,
+                  gap: 2,
+                }}
+              >
+                <Text style={[typeScale.body, { color: theme.color.ink }]}>{item.what}</Text>
+                {/* Said rather than guessed. A name or date nobody
+                    mentioned is worse than an honest blank. */}
+                <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                  {[item.who ?? 'Nobody named', item.due ?? 'No deadline said'].join(' · ')}
+                </Text>
+              </View>
+            ))}
+          </Section>
+        ) : null}
+
+        {recording.segments?.length ? (
+          <Section title="Transcript">
+            {recording.segments.map((segment, index) => (
+              <View key={index} style={{ gap: 2 }}>
+                {(segment.speaker || segment.start) && (
+                  <Text
+                    style={[
+                      typeScale.caption,
+                      { color: theme.color.inkSoft, fontSize: 10, fontWeight: '600' },
+                    ]}
+                  >
+                    {[segment.start, segment.speaker].filter(Boolean).join('  ')}
+                  </Text>
+                )}
+                <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{segment.text}</Text>
+              </View>
+            ))}
+          </Section>
+        ) : null}
+
+        <Button
+          label="Delete recording"
+          variant="danger"
+          onPress={() => {
+            void flow.remove(recording.id);
+            onBack();
+          }}
+        />
       </ScrollView>
     </Screen>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  const theme = useTheme();
+  return (
+    <View style={{ gap: theme.space[2] }}>
+      <Text style={[typeScale.label, { color: theme.color.ink }]}>{title}</Text>
+      {children}
+    </View>
   );
 }

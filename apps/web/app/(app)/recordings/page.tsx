@@ -3,31 +3,71 @@
 /**
  * Meetings and calls, in one place.
  *
- * One section rather than two, because they are one object: audio, then a
- * transcript, then a summary, then the things somebody agreed to do. Only
- * where the audio came from differs, and a filter says that better than a
- * second near-identical screen that drifts out of step with the first.
+ * One section rather than two: they are one object — audio, then a
+ * transcript, then what was agreed — and only the provenance differs. A
+ * filter says that better than a second near-identical screen that drifts
+ * out of step with the first.
  *
- * Nothing records yet — there is no capture, no backend model, no endpoint.
- * This is the shell, and it says so plainly rather than showing controls
- * that do nothing. A disabled button with no explanation is worse than an
- * empty room with a sign in it.
+ * Two states in one route, like Documents: the list, and one recording
+ * opened. Opening is state rather than a route because returning to the
+ * list is the common move.
+ *
+ * Calls have no recorder and say why. Recording a phone call is restricted
+ * by Android and not permitted at all on iOS, and somebody planning around
+ * that should learn it here rather than after waiting for it.
  */
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Empty, SectionPage } from '@/components/nav/section-page';
+import { Button } from '@/components/ui/button';
+import {
+  formatDuration,
+  useRecordings,
+  type Recording,
+} from '@/lib/recordings';
 
 const FILTERS = ['All', 'Meetings', 'Calls'] as const;
 type Filter = (typeof FILTERS)[number];
 
+/** What the summary comes back in, which need not be what was spoken. */
+const LANGUAGES = [
+  { code: 'en-IN', label: 'English' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'te-IN', label: 'Telugu' },
+] as const;
+
 export default function RecordingsPage() {
+  const flow = useRecordings();
   const [filter, setFilter] = useState<Filter>('All');
+  const [language, setLanguage] = useState<string>('en-IN');
+  const [open, setOpen] = useState<Recording | null>(null);
+
+  const show = useCallback(
+    async (id: string) => {
+      const full = await flow.open(id);
+      if (full) setOpen(full);
+    },
+    [flow],
+  );
+
+  if (open) {
+    return <Detail recording={open} flow={flow} onBack={() => setOpen(null)} onReload={show} />;
+  }
+
+  const visible = flow.recordings.filter((recording) =>
+    filter === 'All' ? true : filter === 'Meetings' ? recording.kind === 'meeting' : recording.kind === 'call',
+  );
 
   return (
     <SectionPage
       title="Recordings"
       subtitle="Meetings and calls, with transcripts and what was agreed."
+      action={
+        filter !== 'Calls' ? (
+          <Recorder flow={flow} language={language} onLanguage={setLanguage} />
+        ) : undefined
+      }
     >
       <div className="flex gap-2" role="tablist" aria-label="Filter recordings">
         {FILTERS.map((option) => (
@@ -49,19 +89,277 @@ export default function RecordingsPage() {
         ))}
       </div>
 
-      {filter === 'Calls' ? (
-        // Said here rather than discovered later. Recording a phone call is
-        // restricted on Android and effectively unavailable on iOS, and the
-        // honest thing is to say so before somebody plans around it.
+      {flow.error && <p className="text-sm text-danger">{flow.error}</p>}
+
+      {filter === 'Calls' && visible.length === 0 ? (
         <Empty
           title="Call recording is not available yet"
-          hint="Recording a phone call is restricted by Android and not permitted at all on iOS. The transcript and follow-up parts are being built first, and will work for any audio we are allowed to capture."
+          hint="Recording a phone call is restricted by Android and not permitted at all on iOS. The transcript and follow-up parts are built and will work for any audio we are allowed to capture."
         />
-      ) : (
+      ) : flow.loading ? (
+        <p className="text-sm text-ink-soft">Loading…</p>
+      ) : visible.length === 0 ? (
         <Empty
           title="No recordings yet"
-          hint="Meeting recordings will appear here with their transcript, a summary, the important points and any action items — in the language you choose."
+          hint="Record a meeting and it comes back with a transcript, a summary, the important points and any action items — in the language you choose."
         />
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {visible.map((recording) => (
+            <li key={recording.id}>
+              <button
+                type="button"
+                onClick={() => void show(recording.id)}
+                className="flex w-full flex-col items-start gap-1 rounded-xl border border-rule bg-surface p-4 text-left transition-colors hover:border-accent"
+              >
+                <span className="flex w-full items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
+                    {recording.title}
+                  </span>
+                  <StatusPill recording={recording} />
+                </span>
+                <span className="line-clamp-2 text-xs text-ink-soft">
+                  {recording.status === 'ready'
+                    ? (recording.summary ?? 'Transcribed.')
+                    : recording.status === 'failed'
+                      ? (recording.error ?? 'Could not be read.')
+                      : 'Being read…'}
+                </span>
+                <span className="text-[11px] text-ink-soft">
+                  {[
+                    recording.duration_ms ? formatDuration(recording.duration_ms) : null,
+                    new Date(recording.created_at).toLocaleString(),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </SectionPage>
+  );
+}
+
+function StatusPill({ recording }: { recording: Recording }) {
+  if (recording.status === 'ready') return null;
+  const label =
+    recording.status === 'failed'
+      ? 'Failed'
+      : recording.status === 'pending'
+        ? 'Not uploaded'
+        : 'Reading…';
+  return (
+    <span
+      className={[
+        'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold',
+        recording.status === 'failed'
+          ? 'bg-danger-wash text-danger'
+          : 'bg-accent-wash text-accent',
+      ].join(' ')}
+    >
+      {label}
+    </span>
+  );
+}
+
+function Recorder({
+  flow,
+  language,
+  onLanguage,
+}: {
+  flow: ReturnType<typeof useRecordings>;
+  language: string;
+  onLanguage: (code: string) => void;
+}) {
+  if (flow.stage === 'saving') {
+    return <Button disabled>Saving…</Button>;
+  }
+
+  if (flow.stage === 'recording') {
+    return (
+      <div className="flex items-center gap-2">
+        <span className="flex items-center gap-2 text-sm tabular-nums text-ink">
+          {/* The dot tracks the microphone, so somebody can see it is
+              hearing them rather than trusting that it is. */}
+          <span
+            className="size-2.5 rounded-full bg-danger"
+            style={{ opacity: 0.45 + Math.min(flow.level, 1) * 0.55 }}
+            aria-hidden
+          />
+          {formatDuration(flow.elapsedMs)}
+        </span>
+        <Button onClick={() => void flow.stop(language)}>Stop</Button>
+        <button
+          type="button"
+          onClick={() => void flow.cancel()}
+          className="text-xs text-ink-soft hover:text-danger"
+        >
+          Discard
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <select
+        value={language}
+        onChange={(event) => onLanguage(event.target.value)}
+        aria-label="Language for the summary"
+        className="rounded-lg border border-rule bg-surface px-2 py-1.5 text-xs text-ink-mid"
+      >
+        {LANGUAGES.map((option) => (
+          <option key={option.code} value={option.code}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <Button onClick={() => void flow.start()}>Record a meeting</Button>
+    </div>
+  );
+}
+
+function Detail({
+  recording,
+  flow,
+  onBack,
+  onReload,
+}: {
+  recording: Recording;
+  flow: ReturnType<typeof useRecordings>;
+  onBack: () => void;
+  onReload: (id: string) => Promise<void>;
+}) {
+  const [audio, setAudio] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [title, setTitle] = useState(recording.title);
+
+  useEffect(() => {
+    void flow.playbackUrl(recording.id).then(setAudio);
+  }, [flow, recording.id]);
+
+  // A recording opened while still being read should finish in front of
+  // the person watching it, rather than needing them to go back and return.
+  useEffect(() => {
+    if (recording.status !== 'transcribing') return;
+    const timer = setInterval(() => void onReload(recording.id), 4000);
+    return () => clearInterval(timer);
+  }, [recording.id, recording.status, onReload]);
+
+  return (
+    <SectionPage title={recording.title}>
+      <button type="button" onClick={onBack} className="-mt-4 self-start text-sm text-accent hover:underline">
+        ‹ All recordings
+      </button>
+
+      <div className="flex flex-wrap items-center gap-3">
+        {renaming ? (
+          <>
+            <input
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              className="rounded-lg border border-rule bg-surface px-3 py-1.5 text-sm text-ink"
+            />
+            <Button
+              onClick={() => {
+                void flow.rename(recording.id, title.trim() || recording.title);
+                setRenaming(false);
+              }}
+            >
+              Save
+            </Button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setRenaming(true)}
+            className="text-xs text-ink-soft hover:text-ink"
+          >
+            Rename
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            void flow.remove(recording.id);
+            onBack();
+          }}
+          className="text-xs text-ink-soft hover:text-danger"
+        >
+          Delete
+        </button>
+      </div>
+
+      {audio && (
+        // Native controls rather than a bespoke player: scrubbing, speed and
+        // keyboard access all come free and all work better than a first
+        // attempt at rebuilding them.
+        <audio src={audio} controls className="w-full" preload="none" />
+      )}
+
+      {recording.status === 'transcribing' && (
+        <p className="rounded-lg bg-accent-wash px-4 py-3 text-sm text-accent">
+          Being read. A long meeting takes a minute or two — this updates on its own.
+        </p>
+      )}
+      {recording.status === 'failed' && (
+        <p className="rounded-lg bg-danger-wash px-4 py-3 text-sm text-danger">
+          {recording.error ?? 'That recording could not be read.'}
+        </p>
+      )}
+
+      {recording.summary && (
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-ink">Summary</h2>
+          <p className="text-sm text-ink-mid">{recording.summary}</p>
+        </section>
+      )}
+
+      {!!recording.key_points?.length && (
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-ink">Important points</h2>
+          <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-ink-mid">
+            {recording.key_points.map((point, index) => (
+              <li key={index}>{point}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {!!recording.action_items?.length && (
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-ink">Action items</h2>
+          <ul className="flex flex-col gap-2">
+            {recording.action_items.map((item, index) => (
+              <li key={index} className="rounded-lg border border-rule bg-surface p-3">
+                <p className="text-sm text-ink">{item.what}</p>
+                <p className="mt-0.5 text-xs text-ink-soft">
+                  {/* Said rather than guessed. A name or date nobody
+                      mentioned is worse than an honest blank. */}
+                  {[item.who ?? 'Nobody named', item.due ?? 'No deadline said'].join(' · ')}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {!!recording.segments?.length && (
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-ink">Transcript</h2>
+          <div className="flex flex-col gap-2">
+            {recording.segments.map((segment, index) => (
+              <p key={index} className="flex gap-3 text-sm">
+                <span className="w-24 shrink-0 text-xs tabular-nums text-ink-soft">
+                  {[segment.start, segment.speaker].filter(Boolean).join(' ')}
+                </span>
+                <span className="text-ink-mid">{segment.text}</span>
+              </p>
+            ))}
+          </div>
+        </section>
       )}
     </SectionPage>
   );
