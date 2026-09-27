@@ -1,9 +1,14 @@
 /**
- * Reminders, on a phone.
+ * Personal Notes, on a phone.
  *
- * A tab rather than a sheet, because reminders are somewhere you go to look
- * as often as somewhere you go to add — unlike voice routing, which is always
- * a single errand and belongs in a dialog.
+ * A tab rather than a sheet, because the things you have agreed to are
+ * somewhere you go to look as often as somewhere you go to add — unlike
+ * voice routing, which is always a single errand and belongs in a dialog.
+ *
+ * Called Notes rather than Reminders because a reminder is only one of the
+ * things that lands here. A promise somebody made, a reply you owe, a
+ * follow-up due on Friday — all of them are commitments this section keeps
+ * track of, and only some of them ring.
  *
  * English only on screen, deliberately and regardless of the app's language.
  * A person may speak Telugu, Hindi or English; what they see here is the

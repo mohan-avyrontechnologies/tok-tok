@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { api, errorMessage } from '@/lib/api';
-import { useAuth, useRequireAuth } from '@/lib/auth';
+import { useAuth } from '@/lib/auth';
 import { LanguageSelect } from '@/components/ui/language-select';
 import { useT } from '@/lib/i18n';
 
@@ -20,7 +20,6 @@ interface Profile {
 }
 
 export default function ProfilePage() {
-  const { status } = useRequireAuth();
   const { signOut, updateUser } = useAuth();
   const t = useT();
 

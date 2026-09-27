@@ -46,7 +46,7 @@ function RootNavigator() {
   // because the same two kinds arrive by three routes — a local alarm this
   // phone scheduled, a Firebase push from the reminder sweep, and a Firebase
   // push about a message — and only the payload distinguishes them. Anything
-  // unrecognised falls back to reminders, which is where every notification
+  // unrecognised falls back to notes, which is where every notification
   // went before messages could arrive this way.
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
@@ -57,7 +57,7 @@ function RootNavigator() {
         router.push(`/thread/${conversationId}` as never);
         return;
       }
-      router.push('/(app)/reminders');
+      router.push('/(app)/notes');
     });
     return () => subscription.remove();
   }, [router]);

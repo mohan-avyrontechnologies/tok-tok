@@ -1,12 +1,24 @@
 /**
  * The signed-in shell.
  *
- * Bottom tabs for the places a person lives — their conversations, what they
- * asked to be reminded of, the documents they are asking about, and
- * themselves — with the thread pushed on top as a stack screen rather than a
- * tab of its own. A thread is somewhere you go *into* and come back from;
- * making it a tab would lose the back gesture that Android users expect to
- * close it.
+ * Bottom tabs for the places a person lives — their conversations, the
+ * things they have agreed to, what was recorded, what they are asking
+ * documents about, and themselves. The thread is pushed on top as a stack
+ * screen rather than being a tab: a thread is somewhere you go *into* and
+ * come back from, and making it a tab would lose the back gesture Android
+ * users expect to close it.
+ *
+ * Five is the most a bottom bar can hold and still be tappable, and it is
+ * exactly five. The same five names appear in the web rail — see
+ * `apps/web/components/nav/sections.ts` — because the thing that has to
+ * match across the two is the vocabulary. Search, notifications and
+ * settings are deliberately *not* here: a tab is a place you live, those
+ * are errands, and on web they sit in the rail's footer for the same
+ * reason.
+ *
+ * Icons size themselves with flex rather than a fixed width. At four tabs a
+ * fixed 64 was fine; at five it overflows a 360dp screen, and a tab bar
+ * that overflows does not wrap — it clips the last one.
  */
 import { Tabs } from 'expo-router';
 import { Text, View } from 'react-native';
@@ -21,19 +33,19 @@ function TabIcon({
   label,
 }: {
   focused: boolean;
-  glyph: 'chats' | 'reminders' | 'documents' | 'profile';
+  glyph: 'chats' | 'notes' | 'recordings' | 'documents' | 'profile';
   label: string;
 }) {
   const theme = useTheme();
   const tint = focused ? theme.color.accent : theme.color.inkSoft;
 
   return (
-    <View style={{ alignItems: 'center', justifyContent: 'center', gap: 3, width: 64 }}>
+    <View style={{ alignItems: 'center', justifyContent: 'center', gap: 3, flex: 1 }}>
       {glyph === 'chats' ? (
         // The waveform doubles as the chats icon: it is the product's own
         // mark, and it stops the tab bar looking like every other tab bar.
         <Waveform height={18} color={tint} animated={false} />
-      ) : glyph === 'reminders' ? (
+      ) : glyph === 'notes' ? (
         // A clock face, drawn from the same primitives as the profile dot so
         // the three tabs read as one set.
         <View
@@ -48,6 +60,22 @@ function TabIcon({
           }}
         >
           <View style={{ width: 2, height: 6, borderRadius: 1, backgroundColor: tint }} />
+        </View>
+      ) : glyph === 'recordings' ? (
+        // A record dot inside a ring — the universal shape for capture, and
+        // the same mark the web rail draws.
+        <View
+          style={{
+            width: 18,
+            height: 18,
+            borderRadius: 9,
+            borderWidth: 2,
+            borderColor: tint,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: tint }} />
         </View>
       ) : glyph === 'documents' ? (
         // A sheet with a line on it. Squarer than the two circles either
@@ -76,7 +104,10 @@ function TabIcon({
           }}
         />
       )}
-      <Text style={[typeScale.caption, { color: tint, fontWeight: focused ? '600' : '400' }]}>
+      <Text
+        numberOfLines={1}
+        style={[typeScale.caption, { color: tint, fontWeight: focused ? '600' : '400' }]}
+      >
         {label}
       </Text>
     </View>
@@ -123,10 +154,16 @@ export default function AppLayout() {
         }}
       />
       <Tabs.Screen
-        name="reminders"
+        name="notes"
+        options={{
+          tabBarIcon: ({ focused }) => <TabIcon focused={focused} glyph="notes" label="Notes" />,
+        }}
+      />
+      <Tabs.Screen
+        name="recordings"
         options={{
           tabBarIcon: ({ focused }) => (
-            <TabIcon focused={focused} glyph="reminders" label="Reminders" />
+            <TabIcon focused={focused} glyph="recordings" label="Recordings" />
           ),
         }}
       />

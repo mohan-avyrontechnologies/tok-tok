@@ -1,32 +1,12 @@
-'use client';
-
-import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
-
-import { useAuth } from '@/lib/auth';
+import { redirect } from 'next/navigation';
 
 /**
- * The entry point just decides where you belong.
+ * The front door opens onto Chats.
  *
- * P2 replaces this with the conversation list, which is what a signed-in
- * person should actually land on.
+ * Not a dashboard: one would be mostly empty until there are enough notes
+ * and recordings to summarise, and an empty dashboard is a worse first
+ * impression than the thing people actually came to use.
  */
-export default function HomePage() {
-  const { status } = useAuth();
-  const router = useRouter();
-
-  useEffect(() => {
-    if (status === 'authenticated') router.replace('/chat');
-    if (status === 'anonymous') router.replace('/sign-in');
-  }, [status, router]);
-
-  return (
-    <div className="flex min-h-dvh items-center justify-center" aria-busy="true">
-      <span className="sr-only">Loading Tok-Tok</span>
-      <div
-        aria-hidden
-        className="size-6 animate-spin rounded-full border-2 border-rule border-t-accent"
-      />
-    </div>
-  );
+export default function Home() {
+  redirect('/chats');
 }
