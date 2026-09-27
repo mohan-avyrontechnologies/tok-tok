@@ -78,6 +78,8 @@ export interface ReminderFlow {
   overdue: Reminder[];
   today: Reminder[];
   upcoming: Reminder[];
+  /** Every reminder, finished ones included. The categories filter this. */
+  all: Reminder[];
   loading: boolean;
 
   startRecording: () => Promise<void>;
@@ -108,6 +110,7 @@ export function useReminders(): ReminderFlow {
   const [preview, setPreview] = useState<ReminderPreview | null>(null);
   const [title, setTitle] = useState('');
 
+  const [all, setAll] = useState<Reminder[]>([]);
   const [overdue, setOverdue] = useState<Reminder[]>([]);
   const [today, setToday] = useState<Reminder[]>([]);
   const [upcoming, setUpcoming] = useState<Reminder[]>([]);
@@ -137,7 +140,10 @@ export function useReminders(): ReminderFlow {
   const refresh = useCallback(async () => {
     try {
       const result = await api.GET('/v1/reminders', {
-        params: { query: { timezone: zone } },
+        // `include_done` so Completed is a filter over what is already here
+        // rather than a second request every time somebody taps the chip.
+        // The archive is small — these are one person's own reminders.
+        params: { query: { timezone: zone, include_done: true } },
       });
       if (result.error || !result.data) {
         setError('Could not load your reminders.');
@@ -150,6 +156,10 @@ export function useReminders(): ReminderFlow {
       setOverdue(overdue);
       setToday(today);
       setUpcoming(upcoming);
+      // Everything, including what is finished and cancelled. The three
+      // buckets above are live-only and decided by the server, because
+      // "today" depends on a timezone; the rest are derived from this.
+      setAll(result.data.reminders as Reminder[]);
 
       // Make the phone's alarms match what the server just said. Done here,
       // on every load, rather than at each place a reminder changes: one of
@@ -535,6 +545,7 @@ export function useReminders(): ReminderFlow {
     overdue,
     today,
     upcoming,
+    all,
     loading,
     startRecording,
     cancelRecording,

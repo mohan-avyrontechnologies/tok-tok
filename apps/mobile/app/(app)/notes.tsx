@@ -19,6 +19,7 @@
  * rendered — the same backend the web app uses, through the same generated
  * client.
  */
+import { useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -32,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
 import { Button } from '@/components/ui';
+import { CATEGORIES, select, type Category } from '@/lib/note-categories';
 import { useSocketEvent } from '@/lib/socket';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { useReminders, type Reminder, type ReminderPreview } from '@/lib/reminders';
@@ -45,6 +47,15 @@ export default function RemindersScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const flow = useReminders();
+  const [category, setCategory] = useState<Category>('today');
+
+  const buckets = {
+    today: flow.today,
+    overdue: flow.overdue,
+    upcoming: flow.upcoming,
+    all: flow.all,
+  };
+  const current = CATEGORIES.find((option) => option.key === category) ?? CATEGORIES[0];
 
   // Another device changed something, or the worker just fired one. Either
   // way the list on this screen is stale.
@@ -141,29 +152,68 @@ export default function RemindersScreen() {
 
         {flow.stage !== 'confirming' && flow.stage !== 'choosing' && (
           <>
-            {/* Only when there is something in it. Overdue is empty most
-                days, and a permanent "Nothing overdue" heading would push
-                Today down the screen to say nothing. */}
-            {flow.overdue.length > 0 && (
-              <Section
-                heading="Overdue"
-                empty=""
-                reminders={flow.overdue}
-                loading={flow.loading}
-                onAct={flow.act}
-              />
-            )}
+            {/* Horizontally scrolling because seven will not fit, and
+                wrapping them onto two rows would push the list below the
+                fold on a small phone. The selected one is the heading. */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: theme.space[2], paddingRight: theme.space[4] }}
+            >
+              {CATEGORIES.map((option) => {
+                const selected = option.key === category;
+                const count = select(option.key, buckets).length;
+                return (
+                  <Pressable
+                    key={option.key}
+                    onPress={() => setCategory(option.key)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: theme.space[2],
+                      borderWidth: 1,
+                      borderColor: selected ? theme.color.accent : theme.color.rule,
+                      backgroundColor: selected ? theme.color.accentWash : 'transparent',
+                      borderRadius: 999,
+                      paddingVertical: theme.space[2],
+                      paddingHorizontal: theme.space[3],
+                    }}
+                  >
+                    <Text
+                      style={[
+                        typeScale.label,
+                        { color: selected ? theme.color.accent : theme.color.inkSoft },
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                    {/* Only when there is something to count. A row of
+                        zeroes is noise, and the one number that matters —
+                        three things overdue — is lost in it. */}
+                    {count > 0 && (
+                      <Text
+                        style={[
+                          typeScale.caption,
+                          {
+                            color: selected ? theme.color.accent : theme.color.inkSoft,
+                            fontWeight: '600',
+                          },
+                        ]}
+                      >
+                        {count}
+                      </Text>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
             <Section
-              heading="Today"
-              empty="Nothing left today."
-              reminders={flow.today}
-              loading={flow.loading}
-              onAct={flow.act}
-            />
-            <Section
-              heading="Upcoming"
-              empty="Nothing coming up."
-              reminders={flow.upcoming}
+              heading={current.label}
+              empty={current.empty}
+              reminders={select(category, buckets)}
               loading={flow.loading}
               onAct={flow.act}
             />

@@ -26,6 +26,7 @@ import type { components } from "@toktok/api-client";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage } from "@/lib/api";
 import { useEnglishT } from "@/lib/i18n";
+import { CATEGORIES, select, type Category } from "@/lib/note-categories";
 import { RecorderError, VoiceRecorder, formatDuration } from "@/lib/recorder";
 
 type Reminder = components["schemas"]["ReminderOut"];
@@ -62,6 +63,8 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
   // before it becomes a reminder rather than after.
   const [title, setTitle] = useState("");
 
+  const [all, setAll] = useState<Reminder[]>([]);
+  const [category, setCategory] = useState<Category>('today');
   const [overdue, setOverdue] = useState<Reminder[]>([]);
   const [today, setToday] = useState<Reminder[]>([]);
   const [upcoming, setUpcoming] = useState<Reminder[]>([]);
@@ -75,9 +78,15 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
   const zone = browserZone();
 
   // --- the list ------------------------------------------------------------
+  const buckets = { today, overdue, upcoming, all };
+  const current = CATEGORIES.find((option) => option.key === category) ?? CATEGORIES[0];
+
   const refresh = useCallback(async () => {
     const { data, error: failed } = await api.GET("/v1/reminders", {
-      params: { query: { timezone: zone } },
+      // `include_done` so Completed is a filter over what is already
+      // here rather than a second request on every tab change. The
+      // archive is small — these are one person's own reminders.
+      params: { query: { timezone: zone, include_done: true } },
     });
     if (failed) {
       setError(t("reminders.errorLoad"));
@@ -87,6 +96,10 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
     setOverdue((data?.overdue ?? []) as Reminder[]);
     setToday((data?.today ?? []) as Reminder[]);
     setUpcoming((data?.upcoming ?? []) as Reminder[]);
+    // Everything, finished included. The three buckets above are
+    // live-only and decided by the server, because "today" depends on
+    // a timezone; the other four categories are derived from this.
+    setAll((data?.reminders ?? []) as Reminder[]);
     setLoading(false);
   }, [zone, t]);
 
@@ -516,29 +529,40 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
         {/* --- what is already set --- */}
         {stage !== "confirming" && stage !== "choosing" && (
           <div className="flex flex-col gap-4 border-t border-rule pt-4">
-            {/* Only when there is something in it. Overdue is empty most days,
-                and a permanent "Nothing overdue" heading would push Today
-                down the page to say nothing. */}
-            {overdue.length > 0 && (
-              <Section
-                heading={t("reminders.overdue")}
-                empty=""
-                reminders={overdue}
-                loading={loading}
-                onAct={(id, action) => void act(id, action)}
-              />
-            )}
+            {/* Seven, so they scroll rather than wrap onto a second row
+                that would push the list down the page. The selected chip
+                is the heading — the section below carries its name. */}
+            <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+              {CATEGORIES.map((option) => {
+                const selected = option.key === category;
+                const count = select(option.key, buckets).length;
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => setCategory(option.key)}
+                    aria-pressed={selected}
+                    className={[
+                      "flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-colors",
+                      selected
+                        ? "border-accent bg-accent-wash font-medium text-accent"
+                        : "border-rule text-ink-soft hover:text-ink-mid",
+                    ].join(" ")}
+                  >
+                    {option.label}
+                    {/* Only when there is something to count. A row of
+                        zeroes is noise, and the one number that matters —
+                        three things overdue — is lost in it. */}
+                    {count > 0 && <span className="font-semibold">{count}</span>}
+                  </button>
+                );
+              })}
+            </div>
+
             <Section
-              heading={t("reminders.today")}
-              empty={t("reminders.noneToday")}
-              reminders={today}
-              loading={loading}
-              onAct={(id, action) => void act(id, action)}
-            />
-            <Section
-              heading={t("reminders.upcoming")}
-              empty={t("reminders.noneUpcoming")}
-              reminders={upcoming}
+              heading={current.label}
+              empty={current.empty}
+              reminders={select(category, buckets)}
               loading={loading}
               onAct={(id, action) => void act(id, action)}
             />
