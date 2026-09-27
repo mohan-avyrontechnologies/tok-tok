@@ -156,9 +156,21 @@ function googleServicesFile(): string | undefined {
 }
 
 export default ({ config }: ConfigContext): ExpoConfig => {
-  // EAS sets both of these. Absent means somebody is running `expo start` or
-  // `expo export` locally, where the emulator fallback is the helpful answer.
-  const shipping = process.env.EAS_BUILD === 'true' && process.env.EAS_BUILD_PROFILE !== 'development';
+  // Two ways a config becomes something other people install.
+  //
+  // `EAS_BUILD` covers an APK. `EAS_UPDATE_*` covers an over-the-air
+  // update, and missing it cost a broken publish: `eas update` does *not*
+  // read the `env` block of a build profile in eas.json, so the emulator
+  // fallback below was quietly inlined into a bundle and shipped to a
+  // real phone, pointing the whole app at 10.0.2.2. It answered 200 and
+  // reached nothing.
+  //
+  // The address now lives in an EAS environment variable, which both
+  // commands read. This check is the belt to that braces: an update built
+  // without one refuses rather than shipping a loopback.
+  const shipping =
+    (process.env.EAS_BUILD === 'true' || process.env.EAS_UPDATE_BRANCH !== undefined) &&
+    process.env.EAS_BUILD_PROFILE !== 'development';
 
   const apiUrl = backendUrl(shipping);
   const wsUrl = process.env.EXPO_PUBLIC_WS_URL?.trim() || apiUrl;
