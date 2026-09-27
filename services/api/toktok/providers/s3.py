@@ -12,7 +12,10 @@ import aioboto3
 from botocore.config import Config
 
 from toktok.config import Settings
+from toktok.logging import get_logger
 from toktok.providers.interfaces import PresignedUpload, StoredObject
+
+log = get_logger(__name__)
 
 
 class S3StorageProvider:
@@ -122,9 +125,53 @@ class S3StorageProvider:
 
     async def bucket_reachable(self) -> bool:
         """Used by the readiness probe."""
+        return await self.bucket_fault() is None
+
+    async def bucket_fault(self) -> str | None:
+        """Why the bucket cannot be reached, or None when it can.
+
+        A boolean was not enough. "bucket unreachable" is true of a wrong
+        key, a wrong secret, a wrong bucket name, a credential missing a
+        scope and an endpoint that does not resolve — five different things
+        to go and fix, and the probe named none of them.
+
+        What comes back is the storage service's own error *code* and
+        nothing else: `InvalidAccessKeyId`, `SignatureDoesNotMatch`,
+        `NoSuchBucket`, `AccessDenied`. Those say exactly which of the five
+        it is and cannot contain a secret. The full message can quote parts
+        of the request, so it is deliberately not returned — the code is the
+        part worth having.
+        """
         try:
             async with self._client() as client:
                 await client.head_bucket(Bucket=self._settings.s3_bucket)
-        except Exception:
-            return False
-        return True
+        except Exception as exc:
+            code = self._error_code(exc)
+            # HEAD has no response body, so a rejected one comes back as a
+            # bare "403" — true of a wrong key, a wrong secret and a missing
+            # scope alike, which are three different things to go and fix.
+            # One GET, only on the failure path, gets the real name: the
+            # same rejection over a verb that is allowed a body.
+            if code in {"400", "403"}:
+                code = await self._named_fault() or code
+            log.warning("storage.unreachable", code=code, bucket=self._settings.s3_bucket)
+            return str(code)
+        return None
+
+    async def _named_fault(self) -> str | None:
+        """The storage service's own word for why it said no."""
+        try:
+            async with self._client() as client:
+                await client.list_objects_v2(Bucket=self._settings.s3_bucket, MaxKeys=1)
+        except Exception as exc:
+            return self._error_code(exc)
+        # The list succeeded where the head did not, which is itself the
+        # answer: the credential can read the bucket but not describe it.
+        return "HeadBucketDenied"
+
+    @staticmethod
+    def _error_code(exc: Exception) -> str:
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+        # No response at all means we never reached the service — DNS, TLS,
+        # a refused connection. The exception class is the useful half.
+        return str(code or type(exc).__name__)

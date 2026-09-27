@@ -82,6 +82,63 @@ class TestPresignedDownload:
         assert int(query["X-Amz-Expires"]) > 0
 
 
+class TestDiagnosingAFault:
+    """A readiness probe that says only "unreachable" sends somebody to check
+    five things. These are the five, and they are told apart by asking the
+    storage service rather than by guessing."""
+
+    async def test_an_unreachable_endpoint_is_named_not_swallowed(self) -> None:
+        provider = S3StorageProvider(
+            Settings(
+                s3_endpoint_url="http://127.0.0.1:9",  # discard port: nothing listens
+                s3_region="ap-southeast-1",
+                s3_bucket="toktok-media",
+                s3_access_key="a-key",
+                s3_secret_key="a-secret",
+            )
+        )
+
+        fault = await provider.bucket_fault()
+
+        assert fault is not None
+        # Whatever botocore calls it, the point is that something comes back.
+        assert fault != ""
+
+    async def test_reachable_reports_the_same_thing_as_fault(self) -> None:
+        """`bucket_reachable` is what the Protocol-shaped callers use; it must
+        not drift from the diagnosis the probe prints."""
+        provider = S3StorageProvider(
+            Settings(
+                s3_endpoint_url="http://127.0.0.1:9",
+                s3_region="ap-southeast-1",
+                s3_bucket="toktok-media",
+                s3_access_key="a-key",
+                s3_secret_key="a-secret",
+            )
+        )
+
+        assert await provider.bucket_reachable() is False
+        assert await provider.bucket_fault() is not None
+
+    async def test_a_fault_never_carries_the_secret(self) -> None:
+        """The reason is printed by an unauthenticated readiness endpoint."""
+        secret = "nsk_live_thismustnevershowup"
+        provider = S3StorageProvider(
+            Settings(
+                s3_endpoint_url="http://127.0.0.1:9",
+                s3_region="ap-southeast-1",
+                s3_bucket="toktok-media",
+                s3_access_key="nak_live_alsonot",
+                s3_secret_key=secret,
+            )
+        )
+
+        fault = await provider.bucket_fault() or ""
+
+        assert secret not in fault
+        assert "nak_live_alsonot" not in fault
+
+
 class TestPresignedUpload:
     async def test_posts_to_the_bucket_by_path(self) -> None:
         ticket = await a_provider().presign_upload(

@@ -78,8 +78,11 @@ async def ready(db: DbSession, redis: RedisDep, response: Response) -> ReadyResp
         provider = get_storage_provider()
         if not isinstance(provider, S3StorageProvider):
             return ReadyCheck(name="storage", ok=True, detail=f"driver={provider.name}")
-        if not await provider.bucket_reachable():
-            return ReadyCheck(name="storage", ok=False, detail="bucket unreachable")
+        fault = await provider.bucket_fault()
+        if fault is not None:
+            # The storage service's own error code — which of the several
+            # possible misconfigurations this actually is. Never a secret.
+            return ReadyCheck(name="storage", ok=False, detail=fault)
         return ReadyCheck(name="storage", ok=True)
 
     checks = await asyncio.gather(check_postgres(), check_redis(), check_storage())
