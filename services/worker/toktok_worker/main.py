@@ -21,6 +21,7 @@ from toktok.config import get_settings
 from toktok.db.session import dispose_engine, init_engine
 from toktok.logging import configure_logging, get_logger
 from toktok.providers.registry import get_push_provider
+from toktok_worker.tasks.assist import read_for_commitments
 from toktok_worker.tasks.health import ping
 from toktok_worker.tasks.media import generate_thumbnail
 from toktok_worker.tasks.push import push_message
@@ -62,7 +63,12 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """Discovered by ``arq toktok_worker.main.WorkerSettings``."""
 
-    functions: ClassVar[list[Any]] = [ping, generate_thumbnail, push_message]
+    functions: ClassVar[list[Any]] = [
+        ping,
+        generate_thumbnail,
+        push_message,
+        read_for_commitments,
+    ]
 
     # Reminders are the first thing in this product that has to happen
     # without anyone asking. Once a minute is the resolution a person

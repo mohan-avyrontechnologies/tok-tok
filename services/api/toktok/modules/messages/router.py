@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
-from toktok.jobs import PUSH_MESSAGE, enqueue
+from toktok.jobs import PUSH_MESSAGE, READ_FOR_COMMITMENTS, enqueue
 from toktok.modules.media.service import MediaService
 from toktok.modules.messages.schemas import (
     EditMessageRequest,
@@ -96,6 +96,10 @@ async def send_message(
         # would buzz a phone for a message it already has.
         await broadcast_message_new(sio, message)
         await enqueue(PUSH_MESSAGE, message.id)
+        # A separate job from the push, not part of it: reading a message
+        # for commitments is a model call, and nobody should wait longer
+        # for their notification because somebody else made a promise.
+        await enqueue(READ_FOR_COMMITMENTS, message.id)
     return message
 
 

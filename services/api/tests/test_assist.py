@@ -1,0 +1,378 @@
+"""The chat engine, end to end against a real database.
+
+Infrastructure-marked: these write rows, and the behaviour worth testing is
+what ends up in them. The model is stubbed — what is under test is the
+machinery around it, which is where every decision lives that the model
+cannot make for itself: who gets reminded, when, what closes a watch, and
+what happens twice when a job runs twice.
+
+The tests are written around the failures that would be invisible in
+production:
+
+- a promise reminding the wrong person
+- a watch that survives the reply that settled it, and nags anyway
+- one sentence becoming two promises because a job retried
+- a group quietly being read when nobody asked for that
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import select
+
+from tests.conftest import auth_headers, open_direct, register
+from toktok.config import get_settings
+from toktok.db.models import Conversation, Message, MessageIntent, Reminder, ReplyWatch
+from toktok.db.session import session_scope
+from toktok.modules.assist.service import AssistService
+from toktok.modules.reminders.service import ReminderService
+from toktok.providers.interfaces import StructuredResult
+
+pytestmark = pytest.mark.integration
+
+
+class FakeLlm:
+    """Answers whatever the test told it to, and counts the asking."""
+
+    name = "fake"
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    async def extract(self, **_: Any) -> StructuredResult:
+        self.calls += 1
+        return StructuredResult(data=self.answer, model="fake-1", input_tokens=10, output_tokens=5)
+
+    async def embed(self, *args: Any, **kwargs: Any) -> list[list[float]]:
+        raise AssertionError("the assist engine must never embed")
+
+    async def read_image(self, *args: Any, **kwargs: Any) -> str:
+        raise AssertionError("the assist engine must never read images")
+
+
+def a_promise(due_at: dt.datetime, *, confidence: float = 0.95) -> dict[str, Any]:
+    return {
+        "kind": "promise",
+        "confidence": confidence,
+        "summary": "the application",
+        "due_at": due_at.isoformat(),
+    }
+
+
+A_QUESTION: dict[str, Any] = {
+    "kind": "reply_required",
+    "confidence": 0.95,
+    "summary": "the login logic",
+    "due_at": None,
+}
+
+
+async def say(client: AsyncClient, session: dict[str, Any], conversation_id: str, body: str) -> str:
+    response = await client.post(
+        f"/v1/conversations/{conversation_id}/messages",
+        json={"type": "text", "body": body},
+        headers=auth_headers(session),
+    )
+    assert response.status_code == 201, response.text
+    return str(response.json()["id"])
+
+
+async def run_engine(message_id: str, llm: FakeLlm) -> MessageIntent | None:
+    """The worker's job, without the worker."""
+    async with session_scope() as db:
+        message = await db.get(Message, message_id)
+        assert message is not None
+        service = AssistService(db, llm, ReminderService(db, get_settings(), llm))
+        await service.close_watches(
+            conversation_id=message.conversation_id, sender_id=message.sender_id or ""
+        )
+        return await service.read_message(message_id)
+
+
+async def reminders_for(user_id: str) -> list[Reminder]:
+    async with session_scope() as db:
+        return list(
+            await db.scalars(
+                select(Reminder).where(Reminder.user_id == user_id).order_by(Reminder.due_at)
+            )
+        )
+
+
+class TestQuestionsCreateAWatch:
+    async def test_the_person_asked_is_the_person_nudged(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(
+            client, mohan, conversation["id"], "Abhi, have you completed the login logic?"
+        )
+        await run_engine(message_id, FakeLlm(A_QUESTION))
+
+        # Abhi owes the answer, so Abhi is reminded — not Mohan, who asked.
+        for_abhi = await reminders_for(abhi["user"]["id"])
+        for_mohan = await reminders_for(mohan["user"]["id"])
+
+        assert len(for_abhi) == 1
+        assert for_abhi[0].type == "reply_required"
+        assert "Mohan is waiting" in for_abhi[0].title
+        assert "login logic" in for_abhi[0].title
+        assert for_mohan == []
+
+    async def test_the_reminder_points_back_at_the_message(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(client, mohan, conversation["id"], "did you finish the login logic")
+        await run_engine(message_id, FakeLlm(A_QUESTION))
+
+        for_abhi = await reminders_for(abhi["user"]["id"])
+        assert for_abhi[0].source_message_id == message_id
+
+
+class TestAReplyClosesTheWatch:
+    async def test_answering_cancels_the_nudge(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The property the whole design turns on. A person chased about a
+        thing they already answered turns the feature off."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        asked = await say(client, mohan, conversation["id"], "have you completed the login logic?")
+        await run_engine(asked, FakeLlm(A_QUESTION))
+
+        # Abhi says something. Anything.
+        replied = await say(second_device, abhi, conversation["id"], "yes, pushed it this morning")
+        await run_engine(
+            replied, FakeLlm({"kind": "none", "confidence": 0.9, "summary": "", "due_at": None})
+        )
+
+        async with session_scope() as db:
+            watch = (await db.scalars(select(ReplyWatch))).one()
+            assert watch.status == "answered"
+            assert watch.answered_at is not None
+
+        nudge = (await reminders_for(abhi["user"]["id"]))[0]
+        # Cancelled, not completed: nobody did the thing it described, the
+        # reason for it stopped existing.
+        assert nudge.status == "cancelled"
+
+    async def test_the_asker_talking_again_does_not_close_it(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Mohan following up with "any update?" must not settle his own
+        question."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        asked = await say(client, mohan, conversation["id"], "have you completed the login logic?")
+        await run_engine(asked, FakeLlm(A_QUESTION))
+
+        again = await say(client, mohan, conversation["id"], "just checking in on this")
+        await run_engine(
+            again, FakeLlm({"kind": "none", "confidence": 0.9, "summary": "", "due_at": None})
+        )
+
+        async with session_scope() as db:
+            watch = (await db.scalars(select(ReplyWatch))).one()
+            assert watch.status == "open"
+
+
+class TestPromisesRemindBothInOrder:
+    async def test_the_promiser_is_nudged_before_and_the_waiter_after(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The sequencing is the product idea: a chance to keep the promise
+        first, a reason to chase it only after."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
+        message_id = await say(
+            client, mohan, conversation["id"], "I'll complete the application by tomorrow 11 AM"
+        )
+        await run_engine(message_id, FakeLlm(a_promise(due)))
+
+        mine = await reminders_for(mohan["user"]["id"])
+        theirs = await reminders_for(abhi["user"]["id"])
+
+        assert len(mine) == 1
+        assert mine[0].type == "promise"
+        assert "You said you would" in mine[0].title
+        assert mine[0].due_at < due
+
+        assert len(theirs) == 1
+        assert theirs[0].type == "follow_up"
+        assert "Mohan said" in theirs[0].title
+        assert "Worth following up" in theirs[0].title
+        assert theirs[0].due_at > due
+
+    async def test_both_halves_name_the_same_message(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """What makes them one commitment rather than two loose rows."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+        await run_engine(message_id, FakeLlm(a_promise(due)))
+
+        both = (await reminders_for(mohan["user"]["id"])) + (
+            await reminders_for(abhi["user"]["id"])
+        )
+        assert {r.source_message_id for r in both} == {message_id}
+
+    async def test_a_deadline_already_past_creates_nothing(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        past = dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+        intent = await run_engine(message_id, FakeLlm(a_promise(past)))
+
+        # Still recorded — the reading happened — but nothing scheduled.
+        assert intent is not None
+        assert await reminders_for(mohan["user"]["id"]) == []
+        assert await reminders_for(abhi["user"]["id"]) == []
+
+
+class TestTheCheapRefusals:
+    async def test_a_message_is_never_read_twice(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """A retried job must not pay for the call again, nor turn one
+        sentence into two promises."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
+        llm = FakeLlm(a_promise(due))
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+
+        await run_engine(message_id, llm)
+        await run_engine(message_id, llm)
+        await run_engine(message_id, llm)
+
+        assert llm.calls == 1
+        assert len(await reminders_for(abhi["user"]["id"])) == 1
+
+    async def test_ordinary_chat_never_reaches_the_model(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        llm = FakeLlm(A_QUESTION)
+        message_id = await say(client, mohan, conversation["id"], "sounds good to me")
+        intent = await run_engine(message_id, llm)
+
+        assert llm.calls == 0
+        # Recorded anyway: examined-and-empty is a different thing from
+        # never-examined, and only the record can tell them apart.
+        assert intent is not None
+        assert intent.kind == "none"
+
+    async def test_an_unsure_model_creates_nothing(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
+        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
+        intent = await run_engine(message_id, FakeLlm(a_promise(due, confidence=0.4)))
+
+        assert intent is not None
+        assert intent.kind == "none"
+        assert intent.confidence == pytest.approx(0.4)
+        assert await reminders_for(abhi["user"]["id"]) == []
+
+    async def test_a_model_inventing_a_promise_is_overruled(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The gate saw a question and no time. A model calling that a
+        promise has invented a deadline, which is the one thing it was told
+        never to do."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
+        message_id = await say(
+            client, mohan, conversation["id"], "have you finished the login logic?"
+        )
+        intent = await run_engine(message_id, FakeLlm(a_promise(due)))
+
+        assert intent is not None
+        assert intent.kind == "none"
+        assert await reminders_for(abhi["user"]["id"]) == []
+
+
+class TestGroupsAreNotReadUnlessAsked:
+    async def test_a_group_is_left_alone_by_default(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """A group is where a casual aside becomes a tracked commitment in
+        front of other people. That is asked for, not assumed."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        await register(second_device, email="abhi@example.com", display_name="Abhi")
+        created = await client.post(
+            "/v1/groups", json={"title": "Design"}, headers=auth_headers(mohan)
+        )
+        assert created.status_code == 201, created.text
+        conversation_id = created.json()["id"]
+
+        llm = FakeLlm(A_QUESTION)
+        message_id = await say(client, mohan, conversation_id, "have you finished the login logic?")
+        intent = await run_engine(message_id, llm)
+
+        assert intent is None
+        assert llm.calls == 0
+
+    async def test_a_group_switched_on_is_read(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        await register(second_device, email="abhi@example.com", display_name="Abhi")
+        created = await client.post(
+            "/v1/groups", json={"title": "Design"}, headers=auth_headers(mohan)
+        )
+        conversation_id = created.json()["id"]
+
+        async with session_scope() as db:
+            conversation = await db.get(Conversation, conversation_id)
+            assert conversation is not None
+            conversation.assist_enabled = True
+
+        llm = FakeLlm(A_QUESTION)
+        message_id = await say(client, mohan, conversation_id, "have you finished the login logic?")
+        intent = await run_engine(message_id, llm)
+
+        assert intent is not None
+        assert llm.calls == 1
+        # Read, but nobody is nudged: the question was asked of the room and
+        # guessing who owes the answer would chase the wrong person.
+        async with session_scope() as db:
+            assert list(await db.scalars(select(ReplyWatch))) == []

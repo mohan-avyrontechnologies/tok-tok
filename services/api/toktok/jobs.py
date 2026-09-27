@@ -26,6 +26,9 @@ GENERATE_THUMBNAIL = "generate_thumbnail"
 # than awaited in the handler: the sender should not wait on Google to find out
 # their message was accepted, and a push that fails must not fail the send.
 PUSH_MESSAGE = "push_message"
+# Reading a message for things somebody will need reminding of. Separate
+# from the push so a model call can never delay a notification.
+READ_FOR_COMMITMENTS = "read_for_commitments"
 
 
 async def enqueue(task: str, *args: Any) -> str | None:

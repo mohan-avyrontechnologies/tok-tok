@@ -322,6 +322,10 @@ class ReminderService:
         # `Message.type` and `Conversation.type`, but a parameter by that name
         # shadows the builtin inside this function.
         reminder_type: str = "personal",
+        # The message this came out of, when a chat created it rather than a
+        # person asking. Both halves of a promise carry the same id, which
+        # is what makes them one commitment rather than two loose rows.
+        source_message_id: str | None = None,
         source: str = "text",
         source_transcript: str | None = None,
         language: str | None = None,
@@ -361,6 +365,7 @@ class ReminderService:
             timezone=zone_name,
             status="pending",
             type=reminder_type,
+            source_message_id=source_message_id,
             freq=recurrence.freq if recurrence else None,
             interval=recurrence.interval if recurrence else 1,
             by_weekday=list(recurrence.by_weekday) if recurrence else [],
