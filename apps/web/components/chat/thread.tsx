@@ -1,9 +1,16 @@
-'use client';
+"use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
-import { api, errorMessage } from '@/lib/api';
-import { useAuth } from '@/lib/auth';
+import { api, errorMessage } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import {
   formatDayLabel,
   formatTime,
@@ -12,14 +19,14 @@ import {
   readBy,
   type ConversationSummary,
   type PendingMessage,
-} from '@/lib/chat';
-import { AttachmentView } from '@/components/chat/attachments';
-import { Composer, type OutgoingFile } from '@/components/chat/composer';
-import { useI18n, useT } from '@/lib/i18n';
-import { MessageLanguageActions } from '@/components/chat/message-language';
-import { useSocket, useSocketEvent } from '@/lib/socket';
-import { renderSystemMessage } from '@/lib/system-messages';
-import { newId } from '@/lib/ulid';
+} from "@/lib/chat";
+import { AttachmentView } from "@/components/chat/attachments";
+import { Composer, type OutgoingFile } from "@/components/chat/composer";
+import { useI18n, useT } from "@/lib/i18n";
+import { MessageLanguageActions } from "@/components/chat/message-language";
+import { useSocket, useSocketEvent } from "@/lib/socket";
+import { renderSystemMessage } from "@/lib/system-messages";
+import { newId } from "@/lib/ulid";
 
 const TYPING_IDLE_MS = 2500;
 
@@ -50,7 +57,7 @@ export function Thread({
   const bottom = useRef<HTMLDivElement>(null);
   const typingSentAt = useRef(0);
   const conversationId = conversation.id;
-  const viewerId = user?.id ?? '';
+  const viewerId = user?.id ?? "";
 
   const members = useMemo(
     () => Object.fromEntries(conversation.members.map((m) => [m.user_id, m])),
@@ -67,12 +74,17 @@ export function Thread({
 
     void (async () => {
       const { data, error: failure } = await api.GET(
-        '/v1/conversations/{conversation_id}/messages',
-        { params: { path: { conversation_id: conversationId }, query: { limit: 100 } } },
+        "/v1/conversations/{conversation_id}/messages",
+        {
+          params: {
+            path: { conversation_id: conversationId },
+            query: { limit: 100 },
+          },
+        },
       );
       if (cancelled) return;
       if (failure || !data) {
-        setError(errorMessage(failure, 'Could not load this conversation.'));
+        setError(errorMessage(failure, "Could not load this conversation."));
         setLoading(false);
         return;
       }
@@ -86,18 +98,20 @@ export function Thread({
   }, [conversationId, epoch]);
 
   // --- live delivery ---------------------------------------------------
-  useSocketEvent('message:new', (payload) => {
+  useSocketEvent("message:new", (payload) => {
     if (payload.conversation_id !== conversationId) return;
-    setMessages((current) => mergeMessages(current, [payload as PendingMessage]));
+    setMessages((current) =>
+      mergeMessages(current, [payload as PendingMessage]),
+    );
     onActivity();
     // The sender stopped typing by definition once the message arrived.
     setTypingUsers((current) => {
-      const { [payload.sender_id ?? '']: _removed, ...rest } = current;
+      const { [payload.sender_id ?? ""]: _removed, ...rest } = current;
       return rest;
     });
   });
 
-  useSocketEvent('message:updated', (payload) => {
+  useSocketEvent("message:updated", (payload) => {
     if (payload.conversation_id !== conversationId) return;
     setMessages((current) =>
       current.map((m) =>
@@ -113,12 +127,19 @@ export function Thread({
     );
   });
 
-  useSocketEvent('typing:start', (payload) => {
-    if (payload.conversation_id !== conversationId || payload.user_id === viewerId) return;
-    setTypingUsers((current) => ({ ...current, [payload.user_id]: Date.now() }));
+  useSocketEvent("typing:start", (payload) => {
+    if (
+      payload.conversation_id !== conversationId ||
+      payload.user_id === viewerId
+    )
+      return;
+    setTypingUsers((current) => ({
+      ...current,
+      [payload.user_id]: Date.now(),
+    }));
   });
 
-  useSocketEvent('typing:stop', (payload) => {
+  useSocketEvent("typing:stop", (payload) => {
     if (payload.conversation_id !== conversationId) return;
     setTypingUsers((current) => {
       const { [payload.user_id]: _removed, ...rest } = current;
@@ -133,7 +154,9 @@ export function Thread({
     const timer = setInterval(() => {
       const cutoff = Date.now() - TYPING_IDLE_MS * 2;
       setTypingUsers((current) =>
-        Object.fromEntries(Object.entries(current).filter(([, at]) => at > cutoff)),
+        Object.fromEntries(
+          Object.entries(current).filter(([, at]) => at > cutoff),
+        ),
       );
     }, 1000);
     return () => clearInterval(timer);
@@ -142,12 +165,15 @@ export function Thread({
   // --- read receipts ---------------------------------------------------
   const lastSeq = highestSeq(messages);
   useEffect(() => {
-    if (lastSeq === 0 || state !== 'connected') return;
-    void emit('message:read', { conversation_id: conversationId, last_read_seq: lastSeq });
+    if (lastSeq === 0 || state !== "connected") return;
+    void emit("message:read", {
+      conversation_id: conversationId,
+      last_read_seq: lastSeq,
+    });
   }, [lastSeq, conversationId, emit, state]);
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length]);
 
   // --- sending ---------------------------------------------------------
@@ -159,7 +185,7 @@ export function Thread({
         conversation_id: conversationId,
         sender_id: viewerId,
         seq: 0,
-        type: 'text',
+        type: "text",
         body,
         reply_to_id: null,
         created_at: new Date().toISOString(),
@@ -171,17 +197,19 @@ export function Thread({
 
       // The same id over the socket or over HTTP: send is idempotent, so a
       // retry down either path cannot produce a second message.
-      const ack = await emit('message:send', {
+      const ack = await emit("message:send", {
         id,
         conversation_id: conversationId,
-        type: 'text',
+        type: "text",
         body,
         attachment_ids: [],
       });
 
       if (ack.ok && ack.data) {
         setMessages((current) =>
-          mergeMessages(current, [{ ...(ack.data as PendingMessage), pending: false }]),
+          mergeMessages(current, [
+            { ...(ack.data as PendingMessage), pending: false },
+          ]),
         );
         onActivity();
         return;
@@ -190,22 +218,28 @@ export function Thread({
       // Socket unavailable or the ack was lost — fall back to HTTP with the
       // same id.
       const { data, error: failure } = await api.POST(
-        '/v1/conversations/{conversation_id}/messages',
+        "/v1/conversations/{conversation_id}/messages",
         {
           params: { path: { conversation_id: conversationId } },
-          body: { id, body, type: 'text' },
+          body: { id, body, type: "text" },
         },
       );
 
       if (failure || !data) {
         setMessages((current) =>
-          current.map((m) => (m.id === id ? { ...m, pending: false, failed: true } : m)),
+          current.map((m) =>
+            m.id === id ? { ...m, pending: false, failed: true } : m,
+          ),
         );
-        setError(errorMessage(failure, ack.message ?? 'That message did not send.'));
+        setError(
+          errorMessage(failure, ack.message ?? "That message did not send."),
+        );
         return;
       }
 
-      setMessages((current) => mergeMessages(current, [{ ...data, pending: false }]));
+      setMessages((current) =>
+        mergeMessages(current, [{ ...data, pending: false }]),
+      );
       onActivity();
     },
     [conversationId, emit, onActivity, viewerId],
@@ -216,16 +250,20 @@ export function Thread({
       const id = newId();
       // Only a recording — which carries duration and peaks — is a voice
       // message. Everything else is a file.
-      const messageType = outgoing.kind === 'image' ? 'image' : outgoing.voice ? 'voice' : 'file';
+      const messageType =
+        outgoing.kind === "image" ? "image" : outgoing.voice ? "voice" : "file";
 
       // No optimistic bubble for files: the upload has already finished by the
       // time this runs, so the wait is over and a placeholder would flash.
-      const ack = await emit('message:send', {
+      const ack = await emit("message:send", {
         id,
         conversation_id: conversationId,
         type: messageType,
         attachments: [
-          { storage_key: storageKey, original_filename: outgoing.filename ?? null },
+          {
+            storage_key: storageKey,
+            original_filename: outgoing.filename ?? null,
+          },
         ],
         voice: outgoing.voice
           ? {
@@ -237,7 +275,9 @@ export function Thread({
 
       if (ack.ok && ack.data) {
         setMessages((current) =>
-          mergeMessages(current, [{ ...(ack.data as PendingMessage), pending: false }]),
+          mergeMessages(current, [
+            { ...(ack.data as PendingMessage), pending: false },
+          ]),
         );
         onActivity();
         return;
@@ -245,26 +285,36 @@ export function Thread({
 
       // Same id down the HTTP path, so a retry cannot post the file twice.
       const { data, error: failure } = await api.POST(
-        '/v1/conversations/{conversation_id}/messages',
+        "/v1/conversations/{conversation_id}/messages",
         {
           params: { path: { conversation_id: conversationId } },
           body: {
             id,
             type: messageType,
             attachments: [
-              { storage_key: storageKey, original_filename: outgoing.filename ?? null },
+              {
+                storage_key: storageKey,
+                original_filename: outgoing.filename ?? null,
+              },
             ],
             voice: outgoing.voice
-              ? { duration_ms: outgoing.voice.durationMs, waveform_peaks: outgoing.voice.peaks }
+              ? {
+                  duration_ms: outgoing.voice.durationMs,
+                  waveform_peaks: outgoing.voice.peaks,
+                }
               : null,
           } as never,
         },
       );
 
       if (failure || !data) {
-        throw new Error(errorMessage(failure, ack.message ?? 'That file did not send.'));
+        throw new Error(
+          errorMessage(failure, ack.message ?? "That file did not send."),
+        );
       }
-      setMessages((current) => mergeMessages(current, [{ ...data, pending: false }]));
+      setMessages((current) =>
+        mergeMessages(current, [{ ...data, pending: false }]),
+      );
       onActivity();
     },
     [conversationId, emit, onActivity],
@@ -275,7 +325,7 @@ export function Thread({
     // Throttled: one ping per idle window, not one per keystroke.
     if (value && now - typingSentAt.current > TYPING_IDLE_MS) {
       typingSentAt.current = now;
-      void emit('typing:ping', { conversation_id: conversationId });
+      void emit("typing:ping", { conversation_id: conversationId });
     }
   }
 
@@ -294,44 +344,59 @@ export function Thread({
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex max-w-[46rem] flex-col gap-1">
           {loading && <ThreadSkeleton />}
-          {!loading && messages.length === 0 && <EmptyThread name={conversation.title} />}
+          {!loading && messages.length === 0 && (
+            <EmptyThread name={conversation.title} />
+          )}
 
           {messages.map((message, index) => {
             const previous = messages[index - 1];
             const showDay =
               !previous ||
-              formatDayLabel(previous.created_at) !== formatDayLabel(message.created_at);
-            if (message.type === 'system') {
+              formatDayLabel(previous.created_at) !==
+                formatDayLabel(message.created_at);
+            if (message.type === "system") {
               const text = renderSystemMessage(
                 message,
-                (id) => members[id ?? '']?.display_name ?? 'Someone',
+                (id) => members[id ?? ""]?.display_name ?? "Someone",
                 language,
               );
               return (
                 <div key={message.id} className="flex flex-col">
-                  {showDay && <DayDivider label={formatDayLabel(message.created_at)} />}
+                  {showDay && (
+                    <DayDivider label={formatDayLabel(message.created_at)} />
+                  )}
                   {text && (
-                    <p className="py-1.5 text-center text-[12.5px] text-ink-soft">{text}</p>
+                    <p className="py-1.5 text-center text-[12.5px] text-ink-soft">
+                      {text}
+                    </p>
                   )}
                 </div>
               );
             }
 
             const mine = message.sender_id === viewerId;
-            const seenBy = mine && !message.pending ? readBy(conversation.members, viewerId, message.seq) : [];
+            const seenBy =
+              mine && !message.pending
+                ? readBy(conversation.members, viewerId, message.seq)
+                : [];
 
             return (
               <div key={message.id} className="flex flex-col">
-                {showDay && <DayDivider label={formatDayLabel(message.created_at)} />}
+                {showDay && (
+                  <DayDivider label={formatDayLabel(message.created_at)} />
+                )}
                 <Bubble
                   message={message}
                   mine={mine}
-                  senderName={members[message.sender_id ?? '']?.display_name}
+                  senderName={members[message.sender_id ?? ""]?.display_name}
                   seenCount={seenBy.length}
-                  onRetry={() => void send(message.body ?? '', message.id)}
+                  onRetry={() => void send(message.body ?? "", message.id)}
                   translation={translations[message.id] ?? null}
                   onTranslated={(text) =>
-                    setTranslations((current) => ({ ...current, [message.id]: text }))
+                    setTranslations((current) => ({
+                      ...current,
+                      [message.id]: text,
+                    }))
                   }
                   onClearTranslation={() =>
                     setTranslations((current) => {
@@ -349,7 +414,7 @@ export function Thread({
 
       <Composer
         conversationId={conversationId}
-        placeholder={`Message ${conversation.title ?? ''}`}
+        placeholder={`Message ${conversation.title ?? ""}`}
         onSendText={(body) => send(body)}
         onSendFile={sendFile}
         onTyping={handleDraftChange}
@@ -382,7 +447,7 @@ function ThreadHeader({
   const t = useT();
   return (
     <header className="flex items-center gap-3 border-b border-rule bg-surface px-4 py-3 sm:px-8">
-      <Avatar name={conversation.title ?? '?'} url={conversation.avatar_url} />
+      <Avatar name={conversation.title ?? "?"} url={conversation.avatar_url} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-semibold tracking-tight text-ink">
           {conversation.title}
@@ -396,18 +461,21 @@ function ThreadHeader({
                 : `${typingNames.length} people are typing`}
             </span>
           )}
-          {typingNames.length === 0 && conversation.type === 'group' && (
-            <span>{t('chat.memberCount', { count: conversation.members.length })}</span>
+          {typingNames.length === 0 && conversation.type === "group" && (
+            <span>
+              {t("chat.memberCount", { count: conversation.members.length })}
+            </span>
           )}
         </span>
       </div>
-      {conversation.type === 'group' && onOpenGroup && (
+      <AssistSwitch conversation={conversation} />
+      {conversation.type === "group" && onOpenGroup && (
         <button
           type="button"
           onClick={onOpenGroup}
           className="shrink-0 rounded-lg border border-rule px-2.5 py-1.5 text-[12.5px] font-medium text-ink-mid transition-colors hover:border-accent hover:text-ink"
         >
-          {t('chat.members')}
+          {t("chat.members")}
         </button>
       )}
     </header>
@@ -450,50 +518,78 @@ function Bubble({
   const t = useT();
   if (message.deleted_at) {
     return (
-      <div className={`flex ${mine ? 'justify-end' : 'justify-start'} py-0.5`}>
+      <div className={`flex ${mine ? "justify-end" : "justify-start"} py-0.5`}>
         <span className="rounded-bubble border border-dashed border-rule px-3.5 py-2 text-[14px] italic text-ink-soft">
-          {t('chat.deleted')}
+          {t("chat.deleted")}
         </span>
       </div>
     );
   }
 
   return (
-    <div className={`flex ${mine ? 'justify-end' : 'justify-start'} py-0.5`}>
+    <div className={`flex ${mine ? "justify-end" : "justify-start"} py-0.5`}>
       <div
         className={[
-          'tt-bubble max-w-[min(34rem,78%)] rounded-bubble px-3.5 py-2 text-[15px] leading-relaxed',
+          "tt-bubble max-w-[min(34rem,78%)] rounded-bubble px-3.5 py-2 text-[15px] leading-relaxed",
           mine
-            ? 'bg-bubble-self text-ink'
-            : 'border border-rule bg-bubble-other text-ink',
-          message.failed ? 'border border-danger' : '',
-        ].join(' ')}
+            ? "bg-bubble-self text-ink"
+            : "border border-rule bg-bubble-other text-ink",
+          message.failed ? "border border-danger" : "",
+        ].join(" ")}
       >
         {!mine && senderName && (
-          <p className="mb-0.5 text-[12.5px] font-semibold text-accent-ink">{senderName}</p>
+          <p className="mb-0.5 text-[12.5px] font-semibold text-accent-ink">
+            {senderName}
+          </p>
         )}
         {message.attachments?.map((attachment) => (
           <div key={attachment.id} className="mb-1.5">
-            <AttachmentView attachment={attachment} voice={message.voice} mine={mine} />
+            <AttachmentView
+              attachment={attachment}
+              voice={message.voice}
+              mine={mine}
+            />
           </div>
         ))}
         {message.body && (
-          <p className="whitespace-pre-wrap break-words">{translation ?? message.body}</p>
+          <p className="whitespace-pre-wrap break-words">
+            {translation ?? message.body}
+          </p>
         )}
         {/* Offered on other people's messages only: translating your own
             words back to yourself is not a thing anyone needs. */}
-        {!mine && !message.pending && (message.body || message.voice?.transcript) && (
-          <MessageLanguageActions
-            messageId={message.id}
-            translation={translation}
-            onTranslated={(text) => onTranslated(text)}
-            onClear={onClearTranslation}
-          />
+        {!mine &&
+          !message.pending &&
+          (message.body || message.voice?.transcript) && (
+            <MessageLanguageActions
+              messageId={message.id}
+              translation={translation}
+              onTranslated={(text) => onTranslated(text)}
+              onClear={onClearTranslation}
+            />
+          )}
+        {/* What Tok-Tok noticed, on the message that caused it.
+            Visible to both people on purpose: a promise tracked on one
+            person's screen and invisible on the other's is the
+            surveillance version of this feature. */}
+        {message.assist && (
+          <p className="mt-1.5 flex items-center gap-1.5 border-t border-rule-soft pt-1.5 text-[11px] text-ink-soft">
+            <span aria-hidden className="text-accent">
+              {message.assist.kind === "promise" ? "◷" : "↩"}
+            </span>
+            <span>
+              {message.assist.kind === "promise"
+                ? `Tracking this promise about ${message.assist.summary}`
+                : `Waiting on a reply about ${message.assist.summary}`}
+            </span>
+          </p>
         )}
         <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-ink-soft">
           {message.edited_at && <span>edited</span>}
           <span>{formatTime(message.created_at)}</span>
-          {mine && <Status message={message} seenCount={seenCount} onRetry={onRetry} />}
+          {mine && (
+            <Status message={message} seenCount={seenCount} onRetry={onRetry} />
+          )}
         </p>
       </div>
     </div>
@@ -523,8 +619,11 @@ function Status({
   if (message.pending) return <span aria-label="Sending">·</span>;
   // Ticks: one for delivered to the server, two once someone has read it.
   return (
-    <span aria-label={seenCount > 0 ? 'Read' : 'Sent'} className={seenCount > 0 ? 'text-accent-ink' : ''}>
-      {seenCount > 0 ? '✓✓' : '✓'}
+    <span
+      aria-label={seenCount > 0 ? "Read" : "Sent"}
+      className={seenCount > 0 ? "text-accent-ink" : ""}
+    >
+      {seenCount > 0 ? "✓✓" : "✓"}
     </span>
   );
 }
@@ -532,14 +631,20 @@ function Status({
 function Avatar({ name, url }: { name: string; url?: string | null }) {
   if (url) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={url} alt="" className="size-9 shrink-0 rounded-full object-cover" />;
+    return (
+      <img
+        src={url}
+        alt=""
+        className="size-9 shrink-0 rounded-full object-cover"
+      />
+    );
   }
   return (
     <span
       aria-hidden
       className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-wash text-sm font-semibold text-accent-ink"
     >
-      {name.trim().charAt(0).toUpperCase() || '?'}
+      {name.trim().charAt(0).toUpperCase() || "?"}
     </span>
   );
 }
@@ -548,9 +653,12 @@ function EmptyThread({ name }: { name: string | null }) {
   const t = useT();
   return (
     <div className="flex flex-col items-center gap-2 py-16 text-center">
-      <p className="text-[17px] font-semibold text-ink">{t('chat.noMessages')}</p>
+      <p className="text-[17px] font-semibold text-ink">
+        {t("chat.noMessages")}
+      </p>
       <p className="max-w-[32ch] text-[14.5px] text-ink-soft">
-        Say hello to {name ?? 'them'}. Everything you send here is delivered instantly.
+        Say hello to {name ?? "them"}. Everything you send here is delivered
+        instantly.
       </p>
     </div>
   );
@@ -562,10 +670,71 @@ function ThreadSkeleton() {
       {[70, 45, 60, 35].map((width, i) => (
         <div
           key={i}
-          className={`h-9 animate-pulse rounded-bubble bg-surface-raised ${i % 2 ? 'self-end' : 'self-start'}`}
+          className={`h-9 animate-pulse rounded-bubble bg-surface-raised ${i % 2 ? "self-end" : "self-start"}`}
           style={{ width: `${width}%` }}
         />
       ))}
     </div>
+  );
+}
+
+/**
+ * Whether Tok-Tok reads this conversation for commitments.
+ *
+ * In the header rather than behind a settings page: it decides what happens
+ * to these messages, and a setting that does that should be visible from
+ * the conversation it applies to.
+ *
+ * Optimistic, because the server's answer only confirms what was asked for
+ * and a switch that waits a round trip to move reads as a click that did
+ * not register. The response is still applied — it is authoritative for the
+ * case where the stored value resolves to something other than expected.
+ */
+function AssistSwitch({ conversation }: { conversation: ConversationSummary }) {
+  const [on, setOn] = useState(Boolean(conversation.assist_enabled));
+
+  // Re-seeded when the conversation changes: the component is reused
+  // across threads and would otherwise show the previous one's state.
+  useEffect(() => {
+    setOn(Boolean(conversation.assist_enabled));
+  }, [conversation.id, conversation.assist_enabled]);
+
+  const toggle = useCallback(async () => {
+    const next = !on;
+    setOn(next);
+    try {
+      const { data } = await api.PUT(
+        "/v1/conversations/{conversation_id}/assist",
+        {
+          params: { path: { conversation_id: conversation.id } },
+          body: { enabled: next },
+        },
+      );
+      setOn(data ? Boolean(data.assist_enabled) : !next);
+    } catch {
+      setOn(!next);
+    }
+  }, [conversation.id, on]);
+
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => void toggle()}
+      title={
+        on
+          ? "Tok-Tok is reading this chat for reminders"
+          : "Tok-Tok is not reading this chat"
+      }
+      className={[
+        "shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors",
+        on
+          ? "border-accent bg-accent-wash text-accent"
+          : "border-rule text-ink-soft hover:text-ink-mid",
+      ].join(" ")}
+    >
+      {on ? "Assist on" : "Assist off"}
+    </button>
   );
 }

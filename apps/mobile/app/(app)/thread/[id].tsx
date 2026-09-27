@@ -62,6 +62,30 @@ export default function Thread() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [peerTyping, setPeerTyping] = useState(false);
+  const [assistOn, setAssistOn] = useState(false);
+
+  /**
+   * Flip the switch, showing the new state immediately.
+   *
+   * Optimistic because the server's answer only confirms what was asked
+   * for, and a toggle that waits a round trip to move reads as a tap that
+   * did not register. The response is still applied — it is authoritative
+   * for the case where `null` resolved to something other than expected.
+   */
+  const toggleAssist = useCallback(async () => {
+    const next = !assistOn;
+    setAssistOn(next);
+    try {
+      const result = await api.PUT('/v1/conversations/{conversation_id}/assist', {
+        params: { path: { conversation_id: id } },
+        body: { enabled: next },
+      });
+      if (result.data) setAssistOn(Boolean(result.data.assist_enabled));
+      else setAssistOn(!next);
+    } catch {
+      setAssistOn(!next);
+    }
+  }, [assistOn, id]);
   const [online, setOnline] = useState<boolean | undefined>(undefined);
   const [speaking, setSpeaking] = useState(false);
 
@@ -82,7 +106,14 @@ export default function Thread() {
           params: { path: { conversation_id: id }, query: { limit: 40 } },
         }),
       ]);
-      if (details.data) setConversation(details.data as ConversationSummary);
+      if (details.data) {
+        const summary = details.data as ConversationSummary;
+        setConversation(summary);
+        // The server resolves the three-valued column into a yes or a no,
+        // so this is what is actually happening rather than what was
+        // stored — a direct chat with NULL reads as on.
+        setAssistOn(Boolean(summary.assist_enabled));
+      }
       if (page.data) {
         setMessages((current) => mergeMessages(current, page.data.messages as PendingMessage[]));
         setHasMore(page.data.has_more);
@@ -314,6 +345,43 @@ export default function Thread() {
                 <Text style={[typeScale.caption, { color: theme.color.presence }]}>Online</Text>
               ) : null}
             </View>
+
+            {/* Whether Tok-Tok reads this conversation for commitments.
+                In the header rather than behind a menu: it decides what
+                happens to these messages, and a setting that does that
+                should be visible from the conversation it applies to. */}
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityState={{ checked: assistOn }}
+              accessibilityLabel={
+                assistOn
+                  ? 'Tok-Tok is reading this chat for reminders. Turn off.'
+                  : 'Tok-Tok is not reading this chat. Turn on.'
+              }
+              onPress={() => void toggleAssist()}
+              hitSlop={10}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: assistOn ? theme.color.accent : theme.color.rule,
+                backgroundColor: assistOn ? theme.color.accentWash : 'transparent',
+              }}
+            >
+              <Text
+                style={[
+                  typeScale.caption,
+                  {
+                    fontSize: 10,
+                    color: assistOn ? theme.color.accent : theme.color.inkSoft,
+                    fontWeight: '600',
+                  },
+                ]}
+              >
+                {assistOn ? 'Assist on' : 'Assist off'}
+              </Text>
+            </Pressable>
           </>
         )}
       </View>
@@ -422,6 +490,37 @@ function Bubble({
               {deleted ? 'This message was deleted' : (message.body ?? '')}
             </Text>
 
+            {/* What Tok-Tok noticed, on the message that caused it.
+                Visible to both people on purpose: a promise tracked on one
+                person's phone and invisible on the other's is the
+                surveillance version of this feature. */}
+            {message.assist && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  marginTop: 6,
+                  paddingTop: 6,
+                  borderTopWidth: 1,
+                  borderTopColor: theme.color.ruleSoft,
+                }}
+              >
+                <Text style={{ fontSize: 11, color: theme.color.accent }}>
+                  {message.assist.kind === 'promise' ? '\u25F7' : '\u21A9'}
+                </Text>
+                <Text
+                  style={[
+                    typeScale.caption,
+                    { color: theme.color.inkSoft, fontSize: 11, flexShrink: 1 },
+                  ]}
+                >
+                  {message.assist.kind === 'promise'
+                    ? `Tracking this promise about ${message.assist.summary}`
+                    : `Waiting on a reply about ${message.assist.summary}`}
+                </Text>
+              </View>
+            )}
             <View
               style={{
                 flexDirection: 'row',
