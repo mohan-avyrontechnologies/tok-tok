@@ -322,3 +322,65 @@ class TestRenaming:
         )
 
         assert renamed.json()["title"] == "Migration standup"
+
+
+class TestSplittingATranscript:
+    """The shapes a diarised transcript actually arrives in.
+
+    The first of these is the exact text Gemini returned in production, and
+    it is here because the original pattern did not match it: the timestamp
+    comes back as "[ 00:04 ]" with spaces inside the brackets, and a pattern
+    demanding the digits immediately after "[" matched none of it.
+
+    The failure was quiet by design — every line fell to the unlabelled
+    fallback — so the transcript was perfect and the speakers had silently
+    vanished. It read as the model failing to diarise when the model had
+    done it flawlessly.
+    """
+
+    def test_the_format_production_returns(self) -> None:
+        from toktok.modules.recordings.service import _as_segments
+
+        segments = _as_segments(
+            "[ 00:00 ] Speaker 1: Right. Where are we with the database migration?\n"
+            "[ 00:04 ] Speaker 2: It is blocked on the index rebuild.\n"
+            "[ 00:09 ] Speaker 1: Good. Can you send the slide deck?"
+        )
+
+        assert [s["speaker"] for s in segments] == ["Speaker 1", "Speaker 2", "Speaker 1"]
+        assert [s["start"] for s in segments] == ["00:00", "00:04", "00:09"]
+        assert segments[1]["text"].startswith("It is blocked")
+
+    def test_the_format_without_brackets(self) -> None:
+        from toktok.modules.recordings.service import _as_segments
+
+        segments = _as_segments("00:12 Speaker 2: Yes, tomorrow morning.")
+
+        assert segments[0]["speaker"] == "Speaker 2"
+        assert segments[0]["start"] == "00:12"
+
+    def test_the_speaker_first_format(self) -> None:
+        from toktok.modules.recordings.service import _as_segments
+
+        segments = _as_segments("Speaker 1 [00:30]: One more thing.")
+
+        assert segments[0]["speaker"] == "Speaker 1"
+        assert segments[0]["start"] == "00:30"
+
+    def test_an_hour_long_timestamp(self) -> None:
+        """A long meeting rolls past sixty minutes."""
+        from toktok.modules.recordings.service import _as_segments
+
+        segments = _as_segments("[ 01:05:20 ] Speaker 1: Still here.")
+
+        assert segments[0]["start"] == "01:05:20"
+
+    def test_a_line_that_matches_nothing_keeps_its_words(self) -> None:
+        """Losing a sentence to a regex is worse than an unlabelled one."""
+        from toktok.modules.recordings.service import _as_segments
+
+        segments = _as_segments("An aside with no speaker or time at all.")
+
+        assert len(segments) == 1
+        assert segments[0]["speaker"] == ""
+        assert segments[0]["text"] == "An aside with no speaker or time at all."

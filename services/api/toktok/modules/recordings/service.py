@@ -349,8 +349,16 @@ def _as_segments(transcript: str) -> list[dict[str, str]]:
     """
     import re
 
-    pattern = re.compile(r"^\s*\[?(\d{1,2}:\d{2})\]?\s*(Speaker\s*\d+)\s*:\s*(.*)$", re.IGNORECASE)
-    alt = re.compile(r"^\s*(Speaker\s*\d+)\s*\[?(\d{1,2}:\d{2})\]?\s*:\s*(.*)$", re.IGNORECASE)
+    # `\s*` inside the brackets is not decoration: production returns
+    # "[ 00:04 ] Speaker 2: ..." with spaces around the timestamp, and a
+    # pattern that demanded the digits immediately after the bracket matched
+    # none of it. Every line fell to the unlabelled fallback, so the
+    # transcript was right and the speakers had vanished — which looked like
+    # the model failing to diarise when it had done so perfectly.
+    stamp = r"\[?\s*(\d{1,2}:(?:\d{2}:)?\d{2})\s*\]?"
+    speaker = r"(Speaker\s*\d+)"
+    pattern = re.compile(rf"^\s*{stamp}\s*{speaker}\s*:\s*(.*)$", re.IGNORECASE)
+    alt = re.compile(rf"^\s*{speaker}\s*{stamp}\s*:\s*(.*)$", re.IGNORECASE)
 
     segments: list[dict[str, str]] = []
     for line in transcript.splitlines():
