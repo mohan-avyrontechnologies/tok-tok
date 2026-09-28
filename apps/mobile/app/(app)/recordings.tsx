@@ -259,9 +259,14 @@ function Recorder({
             {formatDuration(flow.elapsedMs)}
           </Text>
           <Text style={[typeScale.caption, { color: theme.color.inkMid, flex: 1 }]}>
-            Recording. You can leave this screen.
+            {flow.notice ? 'Recording. Keep the app open.' : 'Recording. You can lock the screen.'}
           </Text>
         </View>
+        {/* A caveat, not a failure, so it is not painted in the danger colour
+            the card already uses for the recording indicator. */}
+        {flow.notice && (
+          <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>{flow.notice}</Text>
+        )}
         <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
           <Button label="Stop" onPress={() => void flow.stop(language)} style={{ flex: 1 }} />
           <Button label="Discard" variant="ghost" onPress={() => flow.cancel()} />

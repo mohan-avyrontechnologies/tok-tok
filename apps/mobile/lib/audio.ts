@@ -17,16 +17,28 @@
  * microphone has a matching release: finishing, cancelling, and failing.
  */
 
-import { setAudioModeAsync } from 'expo-audio';
+import { Platform } from 'react-native';
+import { requestNotificationPermissionsAsync, setAudioModeAsync } from 'expo-audio';
 
 /**
  * Put the session into recording mode.
  *
  * `playsInSilentMode` is for iOS, where a device on the silent switch
  * otherwise records nothing audible back.
+ *
+ * @param inBackground Whether the recording should survive the app being
+ *   hidden. A meeting wants this — somebody puts the phone down for twenty
+ *   minutes and the microphone has to stay open. A voice message does not: it
+ *   lasts seconds, ends with the sender watching, and on Android the only way
+ *   to grant it would be to post an ongoing notification about a recording
+ *   that is already over.
  */
-export async function holdMicrophone(): Promise<void> {
-  await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+export async function holdMicrophone({ inBackground = false } = {}): Promise<void> {
+  await setAudioModeAsync({
+    allowsRecording: true,
+    playsInSilentMode: true,
+    allowsBackgroundRecording: inBackground,
+  });
 }
 
 /**
@@ -40,12 +52,47 @@ export async function holdMicrophone(): Promise<void> {
  * `playsInSilentMode` stays on so playing a received voice note still works
  * on a phone that is on silent — that is a separate concern from holding the
  * microphone, and turning it off here would break it.
+ *
+ * `allowsBackgroundRecording` goes back to false with it. Left on, the next
+ * recording of any kind inherits a foreground service it never asked for,
+ * which on Android means a voice message posts a notification.
  */
 export async function releaseMicrophone(): Promise<void> {
   try {
-    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    await setAudioModeAsync({
+      allowsRecording: false,
+      playsInSilentMode: true,
+      allowsBackgroundRecording: false,
+    });
   } catch {
     // Nothing useful to do. The session is the platform's to manage and the
     // next recording sets the mode it needs regardless.
+  }
+}
+
+/**
+ * Whether Android will let a recording keep the microphone while hidden.
+ *
+ * Background recording runs in a foreground service, and a foreground service
+ * must post a notification — so this is a notification permission question
+ * wearing a microphone costume. `expo-audio` throws from
+ * `prepareToRecordAsync` when the permission is missing, which is too late to
+ * do anything but fail, so it is asked here first.
+ *
+ * Answers `true` off Android without asking anything. The function
+ * `requestNotificationPermissionsAsync` is Android-only and throws elsewhere,
+ * and iOS gates background audio on a build capability rather than a runtime
+ * grant — so there is no question to put to an iPhone.
+ *
+ * Never throws. A permission check that fails is a permission not granted,
+ * and the caller's job either way is to record without the background half.
+ */
+export async function canRecordWhileHidden(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  try {
+    const { granted } = await requestNotificationPermissionsAsync();
+    return granted;
+  } catch {
+    return false;
   }
 }

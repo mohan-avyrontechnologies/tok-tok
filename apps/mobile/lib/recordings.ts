@@ -16,14 +16,27 @@
  * preparing, release it on every path out, and never touch the recorder in
  * an unmount cleanup — `useAudioRecorder` frees the native object in its
  * own effect, which React runs first.
+ *
+ * One thing it does that `voice.ts` does not: ask for the microphone *in the
+ * background*. A meeting is recorded by putting the phone down, and a phone
+ * put down locks its screen — at which point Android stops giving audio to an
+ * app that is merely running and gives it only to one running a foreground
+ * service. `expo-audio` has that service; it is off unless asked for, and
+ * asking for it needs notification permission, so the asking happens in
+ * `recording-session.ts` before the recorder is touched.
+ *
+ * The same sleep is why the duration is subtracted from two instants rather
+ * than counted by the ticker below. See `recording-session.ts`.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
 import { RecordingPresets, useAudioRecorder, type AudioRecorder } from 'expo-audio';
 
 import { api, errorMessage, UNREACHABLE } from './api';
-import { holdMicrophone, releaseMicrophone } from './audio';
+import { canRecordWhileHidden, holdMicrophone, releaseMicrophone } from './audio';
+import { elapsedMs as elapsedFrom, planBackgroundRecording } from './recording-session';
 
 export interface ActionItem {
   what: string;
@@ -70,9 +83,16 @@ export function useRecordings() {
   const [stage, setStage] = useState<Stage>('idle');
   const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // Kept apart from `error`: a recording that works but cannot survive the
+  // lock screen has not failed, and the screen paints `error` in red.
+  const [notice, setNotice] = useState<string | null>(null);
 
   const ticker = useRef<ReturnType<typeof setInterval> | null>(null);
   const polls = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
+  // When it began, as a wall-clock instant. The ticker below moves the number
+  // on screen; this is what the duration is actually computed from, because a
+  // phone that slept for twenty minutes fired no ticks at all.
+  const startedAt = useRef<number | null>(null);
 
   const stopTicker = useCallback(() => {
     if (ticker.current) clearInterval(ticker.current);
@@ -145,16 +165,31 @@ export function useRecordings() {
   // --- recording ------------------------------------------------------------
   const start = useCallback(async () => {
     setError(null);
+    setNotice(null);
+    // Asked before the recorder is touched. `prepareToRecordAsync` throws
+    // outright when background recording is requested without notification
+    // permission, and a meeting that does not record at all is a far worse
+    // answer than one that records only while the app is open.
+    const plan = planBackgroundRecording({
+      platform: Platform.OS,
+      notificationsGranted: await canRecordWhileHidden(),
+    });
     try {
-      await holdMicrophone();
+      await holdMicrophone({ inBackground: plan.inBackground });
       await recorder.prepareToRecordAsync();
       recorder.record();
-      setStage('recording');
-      setElapsedMs(0);
 
       const began = Date.now();
-      ticker.current = setInterval(() => setElapsedMs(Date.now() - began), 250);
+      startedAt.current = began;
+      setStage('recording');
+      setElapsedMs(0);
+      setNotice(plan.warning);
+
+      // Only the label on screen. A tick that the operating system never let
+      // run costs a stale second here and nothing else.
+      ticker.current = setInterval(() => setElapsedMs(elapsedFrom(began, Date.now())), 250);
     } catch {
+      startedAt.current = null;
       await releaseMicrophone();
       setStage('idle');
       setError('Could not start recording. Check the microphone permission.');
@@ -163,16 +198,26 @@ export function useRecordings() {
 
   const cancel = useCallback(() => {
     stopTicker();
+    startedAt.current = null;
     if (recorder.isRecording) void recorder.stop();
     void releaseMicrophone();
     setStage('idle');
     setElapsedMs(0);
+    setNotice(null);
   }, [recorder, stopTicker]);
 
   const stop = useCallback(
     async (language: string) => {
       stopTicker();
-      const durationMs = elapsedMs;
+      // From the clock, not from `elapsedMs`. That state is updated by an
+      // interval React Native throttles in the background and stops once the
+      // device sleeps, so on the journey this whole change exists for —
+      // start, lock, wait, unlock, stop — it is frozen at the moment the
+      // screen went dark. The recording is twenty minutes long; the state
+      // says forty seconds.
+      const began = startedAt.current;
+      const durationMs = began === null ? elapsedMs : elapsedFrom(began, Date.now());
+      startedAt.current = null;
       setStage('saving');
 
       let uri: string | null = null;
@@ -311,6 +356,7 @@ export function useRecordings() {
     elapsedMs,
     error,
     setError,
+    notice,
     start,
     stop,
     cancel,

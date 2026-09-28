@@ -80,7 +80,11 @@ class FakeLlm:
 
 
 async def a_recording(
-    client: AsyncClient, session: dict[str, Any], *, kind: str = "meeting"
+    client: AsyncClient,
+    session: dict[str, Any],
+    *,
+    kind: str = "meeting",
+    duration_ms: int | None = 21_000,
 ) -> dict[str, Any]:
     """Start one, put the audio in storage, and attach it."""
     started = await client.post(
@@ -106,7 +110,7 @@ async def a_recording(
 
     attached = await client.post(
         f"/v1/recordings/{ticket['recording']['id']}/attach",
-        json={"duration_ms": 21_000},
+        json={"duration_ms": duration_ms},
         headers=auth_headers(session),
     )
     assert attached.status_code == 200, attached.text
@@ -168,6 +172,72 @@ class TestTheHappyPath:
         deck = next(a for a in body["action_items"] if a["what"] == "Send the deck")
 
         assert deck["due"] is None
+
+
+class TestALongRecording:
+    """The server half of a meeting somebody put the phone down for.
+
+    The Android client used to derive `duration_ms` from a `setInterval`,
+    which the operating system throttles in the background and stops once
+    the device sleeps — so a meeting recorded through a locked screen
+    arrived claiming to be however long it had been before the screen went
+    dark. The client now subtracts two instants instead.
+
+    These pin the other end of that: a duration measured in tens of minutes
+    is stored and read back unchanged, and nothing in the pipeline quietly
+    treats a long recording as a suspicious one.
+    """
+
+    async def test_a_twenty_minute_recording_keeps_its_duration(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client)
+        twenty_minutes = 20 * 60 * 1000 + 5_000
+
+        started = await a_recording(client, session, duration_ms=twenty_minutes)
+        assert started["duration_ms"] == twenty_minutes
+
+        await transcribe(started["id"], FakeLlm())
+
+        full = await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        body = full.json()
+        # Still there after the worker has been over it: `transcribe` writes
+        # several fields on the same row, and a duration overwritten there
+        # would look like the client's bug all over again.
+        assert body["duration_ms"] == twenty_minutes
+        assert body["status"] == "ready"
+
+    async def test_a_duration_the_audio_does_not_support_is_still_kept(
+        self, client: AsyncClient
+    ) -> None:
+        """Two kilobytes claiming to be an hour is accepted, deliberately.
+
+        The temptation is to cross-check duration against size and reject the
+        mismatch. It would be wrong: an hour of near-silence compresses to
+        very little, and silence is exactly what a phone face-down on a table
+        records for most of a meeting. Refusing it would refuse the real case
+        to catch a lie that costs nothing.
+        """
+        session = await register(client)
+        an_hour = 60 * 60 * 1000
+
+        started = await a_recording(client, session, duration_ms=an_hour)
+
+        assert started["status"] == "transcribing"
+        assert started["duration_ms"] == an_hour
+
+    async def test_a_recording_with_no_duration_is_allowed(self, client: AsyncClient) -> None:
+        """The clock can be unknown without the audio being unusable.
+
+        A recording restored after the app died mid-session has audio and no
+        idea how long it ran. The transcript does not need the number.
+        """
+        session = await register(client)
+
+        started = await a_recording(client, session, duration_ms=None)
+
+        assert started["status"] == "transcribing"
+        assert started["duration_ms"] is None
 
 
 class TestHalfFailures:
