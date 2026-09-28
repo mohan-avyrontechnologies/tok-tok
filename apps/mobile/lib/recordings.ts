@@ -162,6 +162,140 @@ export function useRecordings() {
     }
   }, [recordings, watch]);
 
+  // --- putting one on the server --------------------------------------------
+  /**
+   * The three steps, for a recording from anywhere.
+   *
+   * Used by both the recorder and by a file shared in from the phone's dialer,
+   * because they differ only in where the bytes came from. Everything after
+   * that — presign, upload straight to storage, attach — is identical, and two
+   * copies of it would be two things to keep in step.
+   *
+   * Returns the created recording, or a sentence to show. A string rather than
+   * a thrown error because every one of these failures is expected and has its
+   * own message; throwing would make the caller catch to do the same thing.
+   */
+  const send = useCallback(
+    async ({
+      uri,
+      kind,
+      language,
+      mimeType,
+      durationMs,
+      title,
+    }: {
+      uri: string;
+      kind: 'meeting' | 'call';
+      language: string;
+      mimeType: string;
+      durationMs: number | null;
+      title?: string;
+    }): Promise<Recording | string> => {
+      let bytes: Uint8Array;
+      try {
+        bytes = await new File(uri).bytes();
+      } catch {
+        // A shared file the app cannot open: the sending app handed over a URI
+        // it did not grant us, or it has already been cleaned up.
+        return 'That file could not be read. Try sharing it again.';
+      }
+      if (bytes.byteLength === 0) return 'That recording came back empty.';
+
+      // 1. Somewhere to put it. The size is measured here rather than taken
+      // from whoever supplied the file, because the presigned upload is capped
+      // at exactly this number.
+      const started = await api.POST('/v1/recordings', {
+        body: {
+          kind,
+          language,
+          mime_type: mimeType,
+          size_bytes: bytes.byteLength,
+          ...(title ? { title } : {}),
+        },
+      });
+      if (started.error || !started.data) {
+        return errorMessage(started.error, 'That recording could not be saved.');
+      }
+      const ticket = started.data;
+
+      // 2. Straight into storage, never through the API. The same shape voice
+      // uses: Expo's fetch builds the multipart body itself and its converter
+      // accepts only a string, a Blob, or an object exposing `bytes()` — the
+      // classic `{ uri, name, type }` descriptor throws.
+      const form = new FormData();
+      for (const [key, value] of Object.entries(ticket.fields)) form.append(key, value);
+      form.append('file', {
+        name: kind === 'call' ? 'call.m4a' : 'meeting.m4a',
+        type: mimeType,
+        bytes: () => Promise.resolve(bytes),
+      } as unknown as Blob);
+
+      const upload = await fetch(ticket.upload_url, { method: 'POST', body: form });
+      if (!upload.ok) return 'The recording did not upload. Try again.';
+
+      // 3. Tell the server it landed, which is what queues the reading.
+      const attached = await api.POST('/v1/recordings/{recording_id}/attach', {
+        params: { path: { recording_id: ticket.recording.id } },
+        body: { duration_ms: durationMs },
+      });
+      if (attached.error || !attached.data) {
+        return errorMessage(attached.error, 'That recording could not be read.');
+      }
+      return attached.data as Recording;
+    },
+    [],
+  );
+
+  /**
+   * Import a file shared in from another app, as a call.
+   *
+   * The audio was recorded by the phone's own dialer. Tok-Tok's part starts
+   * here, with a file somebody chose to hand over — so there is no recorder to
+   * drive, no microphone to hold, and nothing to release.
+   */
+  const importShared = useCallback(
+    async ({
+      uri,
+      mimeType,
+      language,
+      title,
+    }: {
+      uri: string;
+      mimeType: string;
+      language: string;
+      title?: string;
+    }): Promise<Recording | string> => {
+      setError(null);
+      setStage('saving');
+      try {
+        const recording = await send({
+          uri,
+          kind: 'call',
+          language,
+          mimeType,
+          // Unknown, and not worth guessing. The share sheet rarely reports a
+          // duration for audio, and a wrong number is worse than a blank one:
+          // the transcript carries the real timestamps either way.
+          durationMs: null,
+          title,
+        });
+        if (typeof recording === 'string') {
+          setError(recording);
+          return recording;
+        }
+        setRecordings((current) => [recording, ...current]);
+        watch(recording.id);
+        return recording;
+      } catch {
+        setError(UNREACHABLE);
+        return UNREACHABLE;
+      } finally {
+        setStage('idle');
+      }
+    },
+    [send, watch],
+  );
+
   // --- recording ------------------------------------------------------------
   const start = useCallback(async () => {
     setError(null);
@@ -239,56 +373,18 @@ export function useRecordings() {
       }
 
       try {
-        const file = new File(uri);
-        const bytes = await file.bytes();
-
-        // 1. Somewhere to put it.
-        const started = await api.POST('/v1/recordings', {
-          body: {
-            kind: 'meeting',
-            language,
-            mime_type: RECORDING_MIME,
-            size_bytes: bytes.byteLength,
-          },
+        const recording = await send({
+          uri,
+          kind: 'meeting',
+          language,
+          mimeType: RECORDING_MIME,
+          durationMs,
         });
-        if (started.error || !started.data) {
-          setError(errorMessage(started.error, 'That recording could not be saved.'));
+        if (typeof recording === 'string') {
+          setError(recording);
           setStage('idle');
           return;
         }
-        const ticket = started.data;
-
-        // 2. Straight into storage, never through the API. The same shape
-        // voice uses: Expo's fetch builds the multipart body itself and its
-        // converter accepts only a string, a Blob, or an object exposing
-        // `bytes()` — the classic `{ uri, name, type }` descriptor throws.
-        const form = new FormData();
-        for (const [key, value] of Object.entries(ticket.fields)) form.append(key, value);
-        form.append('file', {
-          name: 'meeting.m4a',
-          type: RECORDING_MIME,
-          bytes: () => Promise.resolve(bytes),
-        } as unknown as Blob);
-
-        const upload = await fetch(ticket.upload_url, { method: 'POST', body: form });
-        if (!upload.ok) {
-          setError('The recording did not upload. Try again.');
-          setStage('idle');
-          return;
-        }
-
-        // 3. Tell the server it landed, which is what queues the reading.
-        const attached = await api.POST('/v1/recordings/{recording_id}/attach', {
-          params: { path: { recording_id: ticket.recording.id } },
-          body: { duration_ms: durationMs },
-        });
-        if (attached.error || !attached.data) {
-          setError(errorMessage(attached.error, 'That recording could not be read.'));
-          setStage('idle');
-          return;
-        }
-
-        const recording = attached.data as Recording;
         setRecordings((current) => [recording, ...current]);
         watch(recording.id);
         setStage('idle');
@@ -298,8 +394,9 @@ export function useRecordings() {
         setStage('idle');
       }
     },
-    [elapsedMs, recorder, stopTicker, watch],
+    [elapsedMs, recorder, send, stopTicker, watch],
   );
+
 
   // --- one of them ----------------------------------------------------------
   const open = useCallback(async (id: string): Promise<Recording | null> => {
@@ -360,6 +457,7 @@ export function useRecordings() {
     start,
     stop,
     cancel,
+    importShared,
     open,
     playbackUrl,
     rename,

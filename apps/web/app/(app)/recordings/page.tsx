@@ -12,9 +12,11 @@
  * opened. Opening is state rather than a route because returning to the
  * list is the common move.
  *
- * Calls have no recorder and say why. Recording a phone call is restricted
- * by Android and not permitted at all on iOS, and somebody planning around
- * that should learn it here rather than after waiting for it.
+ * Calls have no recorder and say why. No app may record a cellular call on
+ * Android, and iOS does not allow it at all — so calls arrive by being shared
+ * into the Android app from whatever the phone's own dialer recorded, and the
+ * empty state here says so. Somebody planning around that should learn it
+ * here rather than after waiting for a feature that is not coming.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -93,8 +95,8 @@ export default function RecordingsPage() {
 
       {filter === 'Calls' && visible.length === 0 ? (
         <Empty
-          title="Call recording is not available yet"
-          hint="Recording a phone call is restricted by Android and not permitted at all on iOS. The transcript and follow-up parts are built and will work for any audio we are allowed to capture."
+          title="Calls come in from your phone"
+          hint="Android does not let any app record a cellular call, so Tok-Tok does not try. Record it with your phone's own dialer, then share the recording into Tok-Tok on Android — it appears here with the same transcript, speakers, summary and action items as a meeting."
         />
       ) : flow.loading ? (
         <p className="text-sm text-ink-soft">Loading…</p>

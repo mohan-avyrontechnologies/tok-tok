@@ -10,10 +10,11 @@
 import { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Notifications from 'expo-notifications';
+import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 
 import * as alarms from '@/lib/alarms';
 import { AlertsProvider } from '@/lib/alerts';
@@ -35,8 +36,10 @@ alarms.presentEvenWhenOpen();
 function RootNavigator() {
   const { status } = useAuth();
   const segments = useSegments();
+  const pathname = usePathname();
   const router = useRouter();
   const theme = useTheme();
+  const { hasShareIntent } = useShareIntentContext();
 
   // Where a tapped notification lands. Registered once, and deliberately
   // outside the auth effect: a notification can arrive at any moment, and a
@@ -76,10 +79,25 @@ function RootNavigator() {
     const inAuthGroup = segments[0] === '(auth)';
     if (status === 'anonymous' && !inAuthGroup) {
       router.replace('/(auth)/sign-in');
-    } else if (status === 'authenticated' && inAuthGroup) {
-      router.replace('/(app)/chats');
+      return;
     }
-  }, [status, segments, router]);
+    if (status === 'authenticated' && inAuthGroup) {
+      router.replace('/(app)/chats');
+      return;
+    }
+
+    // A call recording shared in from the phone's dialer. Checked after the
+    // two redirects above rather than before them, which is what makes it
+    // survive a cold start that has to sign somebody in first: the intent is
+    // held by the provider, so when `status` finally turns authenticated this
+    // effect runs again and lands on the import screen instead of chats.
+    // `pathname` rather than a segment index: typed routes give `segments` a
+    // tuple whose length TypeScript already knows, and indexing past it is a
+    // compile error rather than the `undefined` the check wants.
+    if (status === 'authenticated' && hasShareIntent && pathname !== '/import-call') {
+      router.replace('/(app)/import-call');
+    }
+  }, [status, segments, pathname, router, hasShareIntent]);
 
   return (
     <>
@@ -102,19 +120,30 @@ function RootNavigator() {
 
 export default function RootLayout() {
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <SafeAreaProvider>
-        <AuthProvider>
-          <SocketProvider>
-            {/* Inside the socket, because that is where its news comes from,
-                and inside auth, because it needs to know whose messages are
-                whose. */}
-            <AlertsProvider>
-              <RootNavigator />
-            </AlertsProvider>
-          </SocketProvider>
-        </AuthProvider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+    // Outermost, because the share intent is what the app was launched *for*
+    // and the navigator has to read it while deciding the very first screen.
+    <ShareIntentProvider
+      options={{
+        // The file stays put until Import or Discard is tapped. Clearing it on
+        // background would throw the recording away for the sake of somebody
+        // glancing at a notification, and it is the only copy we were handed.
+        resetOnBackground: false,
+      }}
+    >
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <SafeAreaProvider>
+          <AuthProvider>
+            <SocketProvider>
+              {/* Inside the socket, because that is where its news comes from,
+                  and inside auth, because it needs to know whose messages are
+                  whose. */}
+              <AlertsProvider>
+                <RootNavigator />
+              </AlertsProvider>
+            </SocketProvider>
+          </AuthProvider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    </ShareIntentProvider>
   );
 }

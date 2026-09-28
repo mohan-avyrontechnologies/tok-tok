@@ -13,10 +13,15 @@
  * hiding behind a sheet. Somebody recording a meeting puts the phone down
  * and picks it up twenty minutes later, and the first thing they need to
  * see is that it is still going and how long it has been.
+ *
+ * Calls have no recorder here and never will: Android gives no app the
+ * cellular call audio. They arrive instead through the share sheet, from a
+ * recording the phone's own dialer made — see `import-call.tsx`.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
 import { useAudioPlayer } from 'expo-audio';
 
 import { Button, EmptyState, Screen } from '@/components/ui';
@@ -43,10 +48,17 @@ export default function RecordingsScreen() {
   const [open, setOpen] = useState<Recording | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    void flow.refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // On focus rather than on mount. A call imported from the share sheet is
+  // created by the import screen's own copy of this hook, so this list only
+  // learns about it by asking — and `router.replace` back to a screen that was
+  // already mounted runs no mount effect. Refreshing on focus also picks up
+  // anything that finished transcribing while the person was elsewhere.
+  useFocusEffect(
+    useCallback(() => {
+      void flow.refresh();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []),
+  );
 
   const show = useCallback(
     async (id: string) => {
@@ -136,8 +148,8 @@ export default function RecordingsScreen() {
         {filter === 'Calls' && visible.length === 0 ? (
           <View style={{ minHeight: 300 }}>
             <EmptyState
-              title="Call recording is not available yet"
-              detail="Recording a phone call is restricted by Android and not permitted at all on iOS. The transcript and follow-up parts are built and will work for any audio we are allowed to capture."
+              title="Bring a call in from your phone"
+              detail="Android does not let any app record a cellular call, so Tok-Tok does not try. Record it with your phone's own dialer, then open the recording, tap Share and choose Tok-Tok — it gets the same transcript, speakers, summary and action items as a meeting."
             />
           </View>
         ) : flow.loading ? (

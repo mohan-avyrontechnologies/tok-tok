@@ -3,14 +3,14 @@
     "name": "Tok-Tok",
     "slug": "toktok",
     "version": "0.1.0",
-    "runtimeVersion": "2",
+    "runtimeVersion": "3",
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.toktok.app",
-      "versionCode": 14,
+      "versionCode": 15,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",
@@ -48,6 +48,13 @@
         {
           "microphonePermission": "Tok-Tok uses the microphone so you can speak a message and have it delivered to whoever you name.",
           "enableBackgroundRecording": true
+        }
+      ],
+      [
+        "expo-share-intent",
+        {
+          "androidIntentFilters": ["audio/*"],
+          "disableIOS": true
         }
       ]
     ],

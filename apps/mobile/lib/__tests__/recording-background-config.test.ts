@@ -25,6 +25,7 @@ import { join } from 'node:path';
 
 interface ExpoConfig {
   runtimeVersion: string;
+  scheme?: string;
   android: { versionCode: number; permissions: string[] };
   plugins: (string | [string, Record<string, unknown>])[];
 }
@@ -66,6 +67,31 @@ describe('android permissions', () => {
   });
 });
 
+describe('the expo-share-intent plugin', () => {
+  it('registers Tok-Tok for shared audio and nothing else', () => {
+    // This is what puts Tok-Tok in the share sheet when somebody taps Share on
+    // a call recording their phone's dialer made. Widen it to "*/*" and the app
+    // starts offering itself for every PDF and screenshot on the device, which
+    // is both useless and the kind of overreach a reviewer notices.
+    expect(pluginOptions('expo-share-intent')).toMatchObject({
+      androidIntentFilters: ['audio/*'],
+    });
+  });
+
+  it('leaves iOS alone', () => {
+    // iOS sharing needs an app group, a share-extension target and a second
+    // bundle identifier. None of that is wanted for an Android-only feature,
+    // and switching it on silently adds all three to the build.
+    expect(pluginOptions('expo-share-intent')).toMatchObject({ disableIOS: true });
+  });
+
+  it('keeps the scheme the plugin refuses to run without', () => {
+    // The compatibility check throws at config time without one, which is a
+    // failed build rather than a broken app — but only if it stays set.
+    expect(config.scheme).toEqual(expect.any(String));
+  });
+});
+
 describe('the native version markers', () => {
   it('has a runtimeVersion past the builds with no recording service', () => {
     // An over-the-air update reaching a build without the service would load
@@ -77,5 +103,12 @@ describe('the native version markers', () => {
 
   it('has a versionCode past the last build without it', () => {
     expect(config.android.versionCode).toBeGreaterThan(13);
+  });
+
+  it('moved again for the share-intent native change', () => {
+    // A new intent filter and a new native module. An update reaching a build
+    // without them would render an import screen nothing can ever open.
+    expect(Number(config.runtimeVersion)).toBeGreaterThan(2);
+    expect(config.android.versionCode).toBeGreaterThan(14);
   });
 });

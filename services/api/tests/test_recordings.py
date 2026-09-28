@@ -240,6 +240,114 @@ class TestALongRecording:
         assert started["duration_ms"] is None
 
 
+class TestAnImportedCall:
+    """A call recording shared in from the phone's own dialer.
+
+    Android does not let an ordinary app near cellular call audio, so the
+    phone's dialer records it and the person shares the file into Tok-Tok.
+    That arrives at exactly the same three endpoints a meeting uses — the
+    only difference in the whole pipeline is the word "call" — and these
+    exist because that was true by construction and not by test.
+
+    `duration_ms` is null on purpose: a share sheet does not report how long
+    an audio file is, and inventing a number would put a wrong one on screen
+    beside a transcript carrying the real timestamps.
+    """
+
+    async def test_a_shared_call_gets_the_same_treatment_as_a_meeting(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client)
+
+        started = await a_recording(client, session, kind="call", duration_ms=None)
+        assert started["kind"] == "call"
+        assert started["status"] == "transcribing"
+
+        await transcribe(started["id"], FakeLlm())
+
+        full = await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
+        body = full.json()
+
+        # Everything a meeting gets: the transcript, the speakers told apart,
+        # what it was about, what mattered, and what somebody agreed to do.
+        assert body["status"] == "ready"
+        assert body["kind"] == "call"
+        assert "migration" in body["transcript"]
+        assert {segment["speaker"] for segment in body["segments"]} == {
+            "Speaker 1",
+            "Speaker 2",
+        }
+        assert body["summary"]
+        assert body["key_points"]
+        assert len(body["action_items"]) == 2
+        assert body["duration_ms"] is None
+
+    async def test_an_imported_call_keeps_the_name_it_was_given(
+        self, client: AsyncClient
+    ) -> None:
+        """The filename carried who and when; the import passes it through.
+
+        A call named "Meeting - 29 Nov, 2:14 pm" by the server's own default
+        would throw away the one piece of context the phone supplied.
+        """
+        session = await register(client)
+
+        started = await client.post(
+            "/v1/recordings",
+            json={
+                "kind": "call",
+                "title": "Priya 251129 143512",
+                "language": "en-IN",
+                "mime_type": "audio/mp4",
+                "size_bytes": len(AUDIO),
+            },
+            headers=auth_headers(session),
+        )
+
+        assert started.status_code == 201, started.text
+        assert started.json()["recording"]["title"] == "Priya 251129 143512"
+
+    async def test_calls_can_be_listed_apart_from_meetings(
+        self, client: AsyncClient
+    ) -> None:
+        """What the Calls filter on both clients actually asks for."""
+        session = await register(client)
+        meeting = await a_recording(client, session, kind="meeting")
+        call = await a_recording(client, session, kind="call")
+
+        listed = await client.get("/v1/recordings?kind=call", headers=auth_headers(session))
+
+        ids = [row["id"] for row in listed.json()["recordings"]]
+        assert ids == [call["id"]]
+        assert meeting["id"] not in ids
+
+    async def test_a_format_the_transcriber_cannot_read_is_refused_at_the_door(
+        self, client: AsyncClient
+    ) -> None:
+        """AMR, which is what several OEM dialers actually save.
+
+        The client refuses this before uploading so the person gets a sentence
+        about their recorder rather than a failed transcription. This is the
+        backstop under that, and the reason the client's copy of the allowlist
+        is a convenience rather than the gate.
+        """
+        session = await register(client)
+
+        started = await client.post(
+            "/v1/recordings",
+            json={
+                "kind": "call",
+                "language": "en-IN",
+                "mime_type": "audio/amr",
+                "size_bytes": len(AUDIO),
+            },
+            headers=auth_headers(session),
+        )
+
+        assert started.status_code == 422, started.text
+        assert "audio/amr" in started.text
+
+
 class TestHalfFailures:
     async def test_a_failed_summary_keeps_the_transcript(self, client: AsyncClient) -> None:
         """The reason the two calls are separate. A meeting with a
