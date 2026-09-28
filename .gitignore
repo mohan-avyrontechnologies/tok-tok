@@ -37,3 +37,16 @@ Thumbs.db
 # Claude Code local overrides. The skills under .claude/skills are shared;
 # this file is one person's permission grants.
 .claude/settings.local.json
+
+# --- probe and scratch output ---
+# Things a debugging session leaves in the repo root. All three of these were
+# committed by accident once: `out.txt` was a mangled dev-server error dump,
+# and `reg.json` and `token.txt` held real production access tokens for a
+# probe account. Short-lived tokens, so nothing was at risk by the time it was
+# noticed — but a token in a commit is a token in the history for ever, and
+# the fix is to make the root a place they cannot land.
+#
+# Probe scripts belong in a scratch directory outside the repo.
+/out.txt
+/token.txt
+/reg.json
