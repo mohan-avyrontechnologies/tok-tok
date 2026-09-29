@@ -13,8 +13,6 @@ import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import expo.modules.kotlin.records.Field
-import expo.modules.kotlin.records.Record
 import java.io.File
 
 /**
@@ -87,11 +85,11 @@ class CallCaptureModule : Module() {
     }
 
     AsyncFunction("start") {
-      val verdict = availability()
-      if (!verdict.available) {
+      val answer = availability()
+      if (answer["available"] != true) {
         // Refused rather than degraded. Every caller of this is asking for
         // the call, and there is nothing else here to give them.
-        throw CallCaptureUnavailableException(verdict.reason)
+        throw CallCaptureUnavailableException(answer["reason"] as? String ?: "not_privileged")
       }
       beginRecording()
     }
@@ -112,7 +110,16 @@ class CallCaptureModule : Module() {
 
   // -- can we -------------------------------------------------------------
 
-  private fun availability(): Availability {
+  /**
+   * Returned as a map rather than a `Record`.
+   *
+   * Records are the documented shape for arguments *into* a module and every
+   * example in the installed SDK uses them that way. Nothing here needs them
+   * to work as a return value as well, and a map is what the other function
+   * on this module already hands back — so this is one fewer thing that can
+   * turn out not to be supported on the first build.
+   */
+  private fun availability(): Map<String, Any> {
     val privileged = ContextCompat.checkSelfPermission(
       context,
       Manifest.permission.CAPTURE_AUDIO_OUTPUT,
@@ -123,19 +130,22 @@ class CallCaptureModule : Module() {
     // device that will never be able to do this should not be told to get on
     // a call and try again.
     if (!privileged) {
-      return Availability(available = false, reason = "not_privileged", everPossible = false)
+      return verdict(available = false, reason = "not_privileged", everPossible = false)
     }
 
     if (recorder != null) {
-      return Availability(available = false, reason = "busy", everPossible = true)
+      return verdict(available = false, reason = "busy", everPossible = true)
     }
 
     if (!isCallActive()) {
-      return Availability(available = false, reason = "no_active_call", everPossible = true)
+      return verdict(available = false, reason = "no_active_call", everPossible = true)
     }
 
-    return Availability(available = true, reason = "ok", everPossible = true)
+    return verdict(available = true, reason = "ok", everPossible = true)
   }
+
+  private fun verdict(available: Boolean, reason: String, everPossible: Boolean) =
+    mapOf("available" to available, "reason" to reason, "everPossible" to everPossible)
 
   /**
    * Whether a telephony call is up.
@@ -170,6 +180,15 @@ class CallCaptureModule : Module() {
       created.setAudioChannels(1)
       created.setAudioEncodingBitRate(64_000)
       created.setOutputFile(target.absolutePath)
+      // The recorder can die mid-call — the modem drops the source, or the
+      // platform reclaims it. Without this the capture stops and the app goes
+      // on showing a running timer over a file that stopped growing.
+      created.setOnErrorListener { _, what, _ ->
+        sendEvent(
+          "onCaptureFailed",
+          mapOf("reason" to "recorder_error", "message" to "Recording stopped unexpectedly ($what)."),
+        )
+      }
       created.prepare()
       created.start()
     } catch (e: Exception) {
@@ -253,12 +272,6 @@ class CallCaptureModule : Module() {
     callWatch = null
   }
 }
-
-class Availability(
-  @Field val available: Boolean = false,
-  @Field val reason: String = "not_privileged",
-  @Field val everPossible: Boolean = false,
-) : Record
 
 class CallCaptureUnavailableException(reason: String, cause: Throwable? = null) :
   CodedException("ERR_CALL_CAPTURE_UNAVAILABLE", "Call capture is unavailable: $reason", cause)
