@@ -40,6 +40,7 @@ import {
 } from 'expo-audio';
 
 import { api, errorMessage, UNREACHABLE } from './api';
+import * as callCapture from 'call-capture';
 import { canRecordWhileHidden, holdMicrophone, releaseMicrophone } from './audio';
 import {
   elapsedMs as elapsedFrom,
@@ -112,6 +113,9 @@ export function useRecordings() {
   // on screen; this is what the duration is actually computed from, because a
   // phone that slept for twenty minutes fired no ticks at all.
   const startedAt = useRef<number | null>(null);
+  // Read by the call-ended listener, which must not re-subscribe every time
+  // somebody taps a different language.
+  const callLanguage = useRef<string>('en-IN');
 
   const silence = useRef<SilenceWatch>(NO_SILENCE);
 
@@ -342,6 +346,87 @@ export function useRecordings() {
     [send, watch],
   );
 
+  // --- the call this phone is on --------------------------------------------
+  /**
+   * Record the active cellular call.
+   *
+   * A separate path from `start` because it is a separate thing: this captures
+   * the telephony stream, both directions, and has no microphone underneath
+   * it. On a device that will not allow it the native module refuses and this
+   * surfaces the refusal rather than quietly recording a room.
+   *
+   * Everything after the audio exists is the shared path — `send` presigns,
+   * uploads straight to storage and attaches, so original-before-analysis,
+   * retry and playback all work here exactly as they do for a meeting.
+   */
+  const startCall = useCallback(async (): Promise<boolean> => {
+    setError(null);
+    setNotice(null);
+    try {
+      await callCapture.start();
+    } catch (failure) {
+      setError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : 'That call could not be recorded.',
+      );
+      return false;
+    }
+    const began = Date.now();
+    startedAt.current = began;
+    setStage('recording');
+    setElapsedMs(0);
+    ticker.current = setInterval(() => setElapsedMs(elapsedFrom(began, Date.now())), 250);
+    return true;
+  }, []);
+
+  const stopCall = useCallback(
+    async (language: string): Promise<Recording | string> => {
+      stopTicker();
+      startedAt.current = null;
+      setStage('saving');
+      try {
+        const captured = await callCapture.stop();
+        const recording = await send({
+          uri: captured.uri,
+          kind: 'call',
+          language,
+          mimeType: captured.mimeType,
+          durationMs: captured.durationMs,
+        });
+        if (typeof recording === 'string') {
+          setError(recording);
+          return recording;
+        }
+        setRecordings((current) => [recording, ...current]);
+        watch(recording.id);
+        return recording;
+      } catch (failure) {
+        const message =
+          failure instanceof Error && failure.message
+            ? failure.message
+            : 'That call recording could not be saved.';
+        setError(message);
+        return message;
+      } finally {
+        setStage('idle');
+        setElapsedMs(0);
+      }
+    },
+    [send, stopTicker, watch],
+  );
+
+  // A call recording usually ends because the call did. Closing it out here
+  // rather than waiting for somebody to press stop is the difference between
+  // a saved recording and one abandoned in a cache directory.
+  useEffect(() => {
+    const subscription = callCapture.addCallEndedListener(() => {
+      if (!callCapture.isRecording()) return;
+      void stopCall(callLanguage.current);
+    });
+    return () => subscription.remove();
+  }, [stopCall]);
+
   // --- recording ------------------------------------------------------------
   const start = useCallback(async () => {
     setError(null);
@@ -537,6 +622,9 @@ export function useRecordings() {
     cancel,
     importShared,
     retry,
+    startCall,
+    stopCall,
+    callLanguage,
     open,
     playbackUrl,
     rename,

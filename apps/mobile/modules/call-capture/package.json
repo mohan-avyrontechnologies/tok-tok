@@ -1,0 +1,7 @@
+{
+  "name": "call-capture",
+  "version": "0.1.0",
+  "description": "Capture the audio of an active cellular call, on devices whose platform grants it.",
+  "main": "index.ts",
+  "private": true
+}

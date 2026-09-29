@@ -25,6 +25,7 @@ import { useFocusEffect } from 'expo-router';
 import { useAudioPlayer } from 'expo-audio';
 
 import { Button, EmptyState, Screen } from '@/components/ui';
+import { callCaptureState, type CallCaptureState } from '@/lib/call-capture';
 import { formatDuration, useRecordings, type Recording } from '@/lib/recordings';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -106,8 +107,10 @@ export default function RecordingsScreen() {
       >
         <Text style={[typeScale.display, { color: theme.color.ink }]}>Recordings</Text>
 
-        {filter !== 'Calls' && (
+        {filter !== 'Calls' ? (
           <Recorder flow={flow} language={language} onLanguage={setLanguage} />
+        ) : (
+          <CallRecorder flow={flow} language={language} />
         )}
 
         <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
@@ -148,8 +151,8 @@ export default function RecordingsScreen() {
         {filter === 'Calls' && visible.length === 0 ? (
           <View style={{ minHeight: 300 }}>
             <EmptyState
-              title="Bring a call in from your phone"
-              detail="Android does not let any app record a cellular call, so Tok-Tok does not try. Record it with your phone's own dialer, then open the recording, tap Share and choose Tok-Tok — it gets the same transcript, speakers, summary and action items as a meeting."
+              title="No calls yet"
+              detail="Record a call directly where your phone allows it, or share a recording your dialer made — either way it comes back with a transcript, the speakers told apart, a summary and any action items."
             />
           </View>
         ) : flow.loading ? (
@@ -233,6 +236,96 @@ function StatusPill({ recording }: { recording: Recording }) {
     >
       {label}
     </Text>
+  );
+}
+
+/**
+ * Recording the call this phone is on.
+ *
+ * Shown in place of the meeting recorder on the Calls tab, and it is a
+ * different control rather than the same one relabelled because it records a
+ * different thing: the telephony stream, both directions, with no microphone
+ * underneath it.
+ *
+ * On almost every phone it will say it cannot. `CAPTURE_AUDIO_OUTPUT` is
+ * granted only to apps built into the system image, so the honest thing is to
+ * say that plainly and point at the share route, rather than offer a button
+ * that fails when pressed. The capability is re-read whenever the screen
+ * appears, because "you are not on a call" stops being true.
+ */
+function CallRecorder({
+  flow,
+  language,
+}: {
+  flow: ReturnType<typeof useRecordings>;
+  language: string;
+}) {
+  const theme = useTheme();
+  const [state, setState] = useState<CallCaptureState>(() => callCaptureState());
+
+  // Re-asked on focus and on a slow tick: the answer changes the moment a
+  // call starts or ends, and nothing notifies a React screen about that.
+  useFocusEffect(
+    useCallback(() => {
+      setState(callCaptureState());
+      const timer = setInterval(() => setState(callCaptureState()), 3000);
+      return () => clearInterval(timer);
+    }, []),
+  );
+
+  // Kept in a ref the hook can read when the call ends on its own, which is
+  // how a call recording usually finishes.
+  useEffect(() => {
+    flow.callLanguage.current = language;
+  }, [flow.callLanguage, language]);
+
+  if (flow.stage === 'saving') {
+    return <Button label="Saving…" onPress={() => {}} disabled />;
+  }
+
+  if (flow.stage === 'recording') {
+    return (
+      <View
+        style={{
+          gap: theme.space[3],
+          padding: theme.space[4],
+          borderRadius: theme.radius.lg,
+          borderWidth: 1,
+          borderColor: theme.color.danger,
+          backgroundColor: theme.color.dangerWash,
+        }}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[2] }}>
+          <View
+            style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: theme.color.danger }}
+          />
+          <Text style={[typeScale.title, { color: theme.color.ink }]}>
+            {formatDuration(flow.elapsedMs)}
+          </Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkMid, flex: 1 }]}>
+            Recording the call. Stops on its own when the call ends.
+          </Text>
+        </View>
+        <Button label="Stop" onPress={() => void flow.stopCall(language)} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ gap: theme.space[2] }}>
+      {state.offer && (
+        <Button
+          label="Record this call"
+          disabled={!state.enabled}
+          onPress={() => void flow.startCall()}
+        />
+      )}
+      {state.explanation && (
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          {state.explanation}
+        </Text>
+      )}
+    </View>
   );
 }
 

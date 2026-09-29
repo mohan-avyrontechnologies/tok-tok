@@ -1,0 +1,45 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools">
+
+  <!--
+    The permission this whole feature turns on.
+
+    `signature|privileged`, so on a normally installed build the package
+    manager simply does not grant it and `checkSelfPermission` answers DENIED
+    for the life of the install. Declaring it anyway is deliberate and is not
+    a request for something we cannot have: the declaration is what makes the
+    grant possible at all once the APK is placed in `/system/priv-app` with a
+    matching `privapp-permissions` entry. An undeclared permission cannot be
+    granted to a privileged app either.
+
+    `tools:ignore` because the linter flags it as un-grantable, which is true
+    and is the point.
+  -->
+  <uses-permission
+    android:name="android.permission.CAPTURE_AUDIO_OUTPUT"
+    tools:ignore="ProtectedPermissions" />
+
+  <!--
+    Reading the call state, so recording can stop when the call does.
+
+    Marked `maxSdkVersion` nowhere and requested at runtime nowhere: the
+    module prefers `AudioManager.getMode()`, which needs no permission at all
+    and is enough to know a telephony call is up. This is declared only so a
+    privileged install can use the more precise `TelephonyCallback` path. On
+    a stock install nothing asks for it and nothing depends on it.
+  -->
+  <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+
+  <application>
+    <!--
+      Recording has to survive the person going back to the call screen,
+      which is the first thing anybody does after pressing record. Android
+      gives audio to a backgrounded app only through a foreground service,
+      and from API 34 that service must declare its type.
+    -->
+    <service
+      android:name="com.toktok.callcapture.CallCaptureService"
+      android:exported="false"
+      android:foregroundServiceType="microphone" />
+  </application>
+</manifest>
