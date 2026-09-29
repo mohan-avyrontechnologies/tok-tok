@@ -132,6 +132,30 @@ async def attach_recording(
     return _out(recording, full=False)
 
 
+@router.post(
+    "/{recording_id}/retry",
+    response_model=RecordingOut,
+    summary="Read a recording again",
+)
+async def retry_recording(
+    recording_id: str,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> RecordingOut:
+    """Hand a recording back to the worker.
+
+    Covers two states that look different and are not: a reading that failed
+    for a reason belonging to the provider rather than the audio, and a
+    recording whose upload landed but whose `attach` never did. In both, the
+    bytes are in storage and nothing is going to read them.
+
+    Storage is what gets asked, not the status column — see the service.
+    """
+    recording = await service.retry(owner_id=user_id, recording_id=recording_id)
+    await enqueue(TRANSCRIBE_RECORDING, recording.id)
+    return _out(recording, full=False)
+
+
 @router.get("", response_model=RecordingListResponse, summary="Your recordings")
 async def list_recordings(
     service: ServiceDep,

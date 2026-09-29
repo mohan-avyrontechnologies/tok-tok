@@ -210,6 +210,60 @@ class RecordingService:
         await self.db.flush()
         return recording
 
+    async def retry(self, *, owner_id: str, recording_id: str) -> Recording:
+        """Hand a recording back to the worker.
+
+        One method for what look like two problems, because underneath they
+        are the same one: *the audio is in storage and the pipeline has
+        stopped caring about it.*
+
+        A `failed` recording got that way because a provider was busy, or a
+        key was wrong, or a model name had a typo — none of which is a
+        property of the audio. Re-reading costs one request and the bytes are
+        already here.
+
+        A `pending` recording is the stranger case and the reason this is not
+        simply "retry transcription". Upload and registration are two steps,
+        deliberately: the bytes go straight to storage so an hour of audio
+        never occupies a worker. Which means something can succeed at the
+        first and never reach the second — the app is killed, the network
+        drops, the token expires between them — and what is left is a
+        recording that physically exists, is playable, and that nothing will
+        ever read. Storage is the evidence either way, so this asks storage
+        rather than trusting the status column.
+
+        Deliberately allowed from `transcribing` too. A row stuck there is a
+        worker that died mid-job, and refusing would make that the one state
+        with no way out. The cost of a double run is a duplicated model call,
+        which is money; the cost of refusing is a recording nobody can ever
+        recover, which is the recording.
+        """
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+        if not recording.storage_key:
+            raise ValidationError("That recording has no audio to read.")
+
+        stored = await self.storage.head_object(storage_key=recording.storage_key)
+        if stored is None:
+            # Nothing to retry. Said plainly rather than queued and failed
+            # again a minute later, which is the same answer told slowly.
+            raise ValidationError(
+                "That recording never finished uploading, so there is nothing to read."
+            )
+        if stored.size_bytes <= 0 or stored.size_bytes > MAX_BYTES:
+            raise ValidationError("That recording is too long to transcribe.")
+
+        # Re-read from storage rather than keeping what the row claims: a
+        # `pending` row never had these confirmed in the first place.
+        recording.size_bytes = stored.size_bytes
+        recording.mime_type = stored.mime_type
+        recording.status = "transcribing"
+        # The old sentence described a run that is no longer the current one.
+        # Leaving it would put a stale failure beside a fresh attempt.
+        recording.error = None
+        await self.db.flush()
+        log.info("recordings.retry", recording_id=recording.id, kind=recording.kind)
+        return recording
+
     # -- reading it -------------------------------------------------------
     async def transcribe(self, recording_id: str) -> Recording:
         """Audio to transcript, then transcript to what happened.

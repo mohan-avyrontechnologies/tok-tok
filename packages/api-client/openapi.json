@@ -7624,6 +7624,54 @@
         ]
       }
     },
+    "/v1/recordings/{recording_id}/retry": {
+      "post": {
+        "description": "Hand a recording back to the worker.\n\nCovers two states that look different and are not: a reading that failed\nfor a reason belonging to the provider rather than the audio, and a\nrecording whose upload landed but whose `attach` never did. In both, the\nbytes are in storage and nothing is going to read them.\n\nStorage is what gets asked, not the status column — see the service.",
+        "operationId": "retry_recording_v1_recordings__recording_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a recording again",
+        "tags": [
+          "recordings"
+        ]
+      }
+    },
     "/v1/reminders": {
       "get": {
         "description": "Everything live, plus the same rows split by when they are due.\n\nThe split is server-side because \"today\" is a fact about the user's zone,\nand two clients deciding it independently is two chances to disagree\nabout which day a 11:30 PM reminder belongs to.\n\n`overdue` is separate from `today` so a reminder that rang last week and\nwas never acknowledged stops being presented as though it were due this\nafternoon. It is still live and still actionable — snooze or complete\nboth work on it — it is simply no longer pretending to be today.",

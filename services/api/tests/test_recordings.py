@@ -348,6 +348,163 @@ class TestAnImportedCall:
         assert "audio/amr" in started.text
 
 
+class TestReadingItAgain:
+    """The two states where audio exists and nothing will ever read it.
+
+    They look like different bugs and are the same one. A `failed` recording
+    failed for a reason belonging to the provider — busy, wrong model name,
+    a 5xx — none of which is a property of the bytes. A `pending` recording
+    is what upload-then-register leaves behind when only the first half
+    happens: the audio is in storage, playable, and no job was ever queued.
+
+    Both are answered by asking storage rather than believing the status.
+    """
+
+    async def test_a_failed_reading_can_be_run_again(self, client: AsyncClient) -> None:
+        session = await register(client)
+        started = await a_recording(client, session)
+
+        # Gemini was busy.
+        await transcribe(started["id"], FakeLlm(transcript=ProviderError("Gemini is busy.")))
+        failed = await client.get(
+            f"/v1/recordings/{started['id']}", headers=auth_headers(session)
+        )
+        assert failed.json()["status"] == "failed"
+
+        again = await client.post(
+            f"/v1/recordings/{started['id']}/retry", headers=auth_headers(session)
+        )
+        assert again.status_code == 200, again.text
+        assert again.json()["status"] == "transcribing"
+        # The old sentence described a run that is no longer the current one.
+        assert again.json()["error"] is None
+
+        await transcribe(started["id"], FakeLlm())
+
+        full = await client.get(
+            f"/v1/recordings/{started['id']}", headers=auth_headers(session)
+        )
+        body = full.json()
+        assert body["status"] == "ready"
+        assert "migration" in body["transcript"]
+        assert body["summary"]
+
+    async def test_a_recording_stranded_at_pending_is_rescued(
+        self, client: AsyncClient
+    ) -> None:
+        """Upload landed, attach never did.
+
+        The app was killed between the two, or the token expired, or the
+        network dropped. Storage has the bytes; the row says `pending` and
+        no job was ever queued. Without this the recording is unreachable
+        for ever while being perfectly intact.
+        """
+        session = await register(client)
+        started = await client.post(
+            "/v1/recordings",
+            json={
+                "kind": "meeting",
+                "language": "en-IN",
+                "mime_type": "audio/mp4",
+                "size_bytes": len(AUDIO),
+            },
+            headers=auth_headers(session),
+        )
+        ticket = started.json()
+        recording_id = ticket["recording"]["id"]
+
+        async with httpx.AsyncClient(timeout=30) as http:
+            upload = await http.post(
+                ticket["upload_url"],
+                data=ticket["fields"],
+                files={"file": ("meeting.m4a", AUDIO, "audio/mp4")},
+            )
+        assert upload.status_code in (200, 204)
+
+        # Deliberately no /attach — this is the crash.
+        stranded = await client.get(
+            f"/v1/recordings/{recording_id}", headers=auth_headers(session)
+        )
+        assert stranded.json()["status"] == "pending"
+
+        rescued = await client.post(
+            f"/v1/recordings/{recording_id}/retry", headers=auth_headers(session)
+        )
+        assert rescued.status_code == 200, rescued.text
+        assert rescued.json()["status"] == "transcribing"
+        # Confirmed from storage, which a pending row never had done for it.
+        assert rescued.json()["size_bytes"] == len(AUDIO)
+
+        await transcribe(recording_id, FakeLlm())
+
+        full = await client.get(
+            f"/v1/recordings/{recording_id}", headers=auth_headers(session)
+        )
+        assert full.json()["status"] == "ready"
+
+    async def test_a_recording_whose_upload_never_landed_is_refused(
+        self, client: AsyncClient
+    ) -> None:
+        """Told plainly, rather than queued and failed again a minute later.
+
+        Same answer, told slowly, having spent a worker to say it.
+        """
+        session = await register(client)
+        started = await client.post(
+            "/v1/recordings",
+            json={
+                "kind": "meeting",
+                "language": "en-IN",
+                "mime_type": "audio/mp4",
+                "size_bytes": len(AUDIO),
+            },
+            headers=auth_headers(session),
+        )
+        recording_id = started.json()["recording"]["id"]
+
+        refused = await client.post(
+            f"/v1/recordings/{recording_id}/retry", headers=auth_headers(session)
+        )
+
+        assert refused.status_code == 422, refused.text
+        assert "never finished uploading" in refused.text
+
+    async def test_a_stuck_transcribing_row_can_be_rescued(
+        self, client: AsyncClient
+    ) -> None:
+        """A worker that died mid-job.
+
+        Refusing here would make `transcribing` the one state with no way
+        out, which is the state a crashed worker leaves behind. A duplicated
+        model call costs money; an unrecoverable recording costs the
+        recording.
+        """
+        session = await register(client)
+        started = await a_recording(client, session)
+        assert started["status"] == "transcribing"
+
+        again = await client.post(
+            f"/v1/recordings/{started['id']}/retry", headers=auth_headers(session)
+        )
+
+        assert again.status_code == 200, again.text
+        assert again.json()["status"] == "transcribing"
+
+    async def test_somebody_else_cannot_retry_your_recording(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client)
+        started = await a_recording(client, session)
+        intruder = await register(client, email="intruder-retry@example.com")
+
+        answer = await client.post(
+            f"/v1/recordings/{started['id']}/retry", headers=auth_headers(intruder)
+        )
+
+        # Not 403: confirming a recording with this id exists is itself a leak.
+        assert answer.status_code == 404
+
+
 class TestHalfFailures:
     async def test_a_failed_summary_keeps_the_transcript(self, client: AsyncClient) -> None:
         """The reason the two calls are separate. A meeting with a

@@ -1,11 +1,19 @@
 /**
- * A call recording, shared in from the phone's own dialer.
+ * A recording made by some other app, shared in.
  *
  * Tok-Tok does not record cellular calls — Android does not let any ordinary
  * app near that audio, and the ways around it are either rooted firmware or a
- * banned use of the accessibility API. What it can do is read a recording the
- * phone's dialer already made, because that arrives as an ordinary file the
- * person chose to send.
+ * banned use of the accessibility API. Nor can it record a Zoom, Meet or
+ * Teams call: their audio is `USAGE_VOICE_COMMUNICATION`, which media
+ * projection excludes by design, and reaching for the microphone instead
+ * would take it *from* the call, since Android lets exactly one ordinary app
+ * capture at a time.
+ *
+ * What it can do is read a recording those apps already made, because that
+ * arrives as an ordinary file the person chose to send. Every one of them —
+ * the dialer, Zoom, Meet, Teams — can export one. That makes this screen the
+ * whole answer to "can Tok-Tok do my Zoom calls", and the reason it asks what
+ * the recording *was* rather than assuming.
  *
  * So this screen exists to be the moment of choosing. It is deliberately a
  * confirmation and not an automatic import:
@@ -57,6 +65,9 @@ export default function ImportCallScreen() {
 
   const [language, setLanguage] = useState<string>('en-IN');
   const [title, setTitle] = useState('');
+  // Defaulted to a call because the dialer is the common case, and because a
+  // meeting mis-filed as a call is a filter away from being found either way.
+  const [kind, setKind] = useState<'meeting' | 'call'>('call');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -92,6 +103,11 @@ export default function ImportCallScreen() {
       mimeType: verdict.mimeType,
       language,
       title: title.trim() || verdict.title,
+      kind,
+      // The player has already loaded the file to offer playback, so its
+      // duration is known here and free. Seconds to milliseconds, and null
+      // when the platform never reported one.
+      durationMs: status.duration ? Math.round(status.duration * 1000) : null,
     });
     setBusy(false);
     if (typeof result === 'string') {
@@ -101,7 +117,7 @@ export default function ImportCallScreen() {
       return;
     }
     leave();
-  }, [file, flow, language, leave, title, verdict]);
+  }, [file, flow, kind, language, leave, status.duration, title, verdict]);
 
   return (
     <Screen>
@@ -114,18 +130,19 @@ export default function ImportCallScreen() {
         }}
       >
         <View style={{ gap: theme.space[1] }}>
-          <Text style={[typeScale.display, { color: theme.color.ink }]}>Import a call</Text>
+          <Text style={[typeScale.display, { color: theme.color.ink }]}>Import a recording</Text>
           <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>
-            Your phone recorded this. Tok-Tok will transcribe it, tell the
-            speakers apart, and pull out what was agreed.
+            Something else recorded this — your dialer, Zoom, Meet. Tok-Tok
+            will transcribe it, tell the speakers apart, and pull out what was
+            agreed.
           </Text>
         </View>
 
         {!file ? (
           <View style={{ gap: theme.space[3] }}>
             <Text style={[typeScale.body, { color: theme.color.inkMid }]}>
-              Nothing was shared. Open a call recording in your phone&apos;s
-              dialer or Files app, tap Share, and choose Tok-Tok.
+              Nothing was shared. Open a recording — in your phone&apos;s dialer,
+              in Zoom or Meet, or in Files — tap Share, and choose Tok-Tok.
             </Text>
             <Button label="Back to recordings" variant="ghost" onPress={leave} />
           </View>
@@ -196,6 +213,24 @@ export default function ImportCallScreen() {
               editable={!busy}
             />
 
+            {/* Which it was. The share sheet cannot say — a dialer recording
+                and a Zoom export are the same kind of file — and the filter on
+                the Recordings list is the only thing that reads this. */}
+            <View style={{ gap: theme.space[2] }}>
+              <Text style={[typeScale.label, { color: theme.color.inkMid }]}>What was it?</Text>
+              <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+                {(['call', 'meeting'] as const).map((option) => (
+                  <Button
+                    key={option}
+                    label={option === 'call' ? 'A call' : 'A meeting'}
+                    variant={kind === option ? 'primary' : 'ghost'}
+                    onPress={() => setKind(option)}
+                    disabled={busy}
+                  />
+                ))}
+              </View>
+            </View>
+
             <View style={{ gap: theme.space[2] }}>
               <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Summary language</Text>
               <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
@@ -220,7 +255,7 @@ export default function ImportCallScreen() {
 
             <View style={{ gap: theme.space[2] }}>
               <Button
-                label={busy ? 'Importing…' : 'Import as a call'}
+                label={busy ? 'Importing…' : kind === 'call' ? 'Import as a call' : 'Import as a meeting'}
                 onPress={() => void onImport()}
                 loading={busy}
                 disabled={busy}

@@ -38,6 +38,16 @@ export async function holdMicrophone({ inBackground = false } = {}): Promise<voi
     allowsRecording: true,
     playsInSilentMode: true,
     allowsBackgroundRecording: inBackground,
+    // `doNotMix` rather than the default `mixWithOthers`, which does not
+    // deliver audio-focus loss at all — its own documentation says so. That
+    // silence was the problem: a call arriving mid-meeting took the
+    // microphone, the recorder carried on, and nothing was told.
+    //
+    // It asks for exclusive focus, so starting a recording now pauses other
+    // audio. For a meeting recorder that is the right trade — somebody
+    // recording a meeting is not also listening to something else — and it is
+    // what `setActiveForLockScreen` requires anyway.
+    interruptionMode: 'doNotMix',
   });
 }
 

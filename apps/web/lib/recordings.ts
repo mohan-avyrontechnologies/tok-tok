@@ -242,6 +242,34 @@ export function useRecordings() {
     });
   }, []);
 
+  /**
+   * Ask the server to read a recording again.
+   *
+   * Covers a reading that failed for the provider's reasons and a recording
+   * whose upload landed but whose registration never did. Both are audio in
+   * storage that nothing is going to read; the server works out which by
+   * asking storage rather than the status column.
+   */
+  const retry = useCallback(
+    async (id: string): Promise<boolean> => {
+      setError(null);
+      const { data, error: failure } = await api.POST(
+        '/v1/recordings/{recording_id}/retry',
+        { params: { path: { recording_id: id } } },
+      );
+      if (failure || !data) {
+        setError(errorMessage(failure, 'That recording could not be read again.'));
+        return false;
+      }
+      setRecordings((current) =>
+        current.map((r) => (r.id === id ? (data as Recording) : r)),
+      );
+      watch(id);
+      return true;
+    },
+    [watch],
+  );
+
   const remove = useCallback(async (id: string) => {
     setRecordings((current) => current.filter((r) => r.id !== id));
     await api.DELETE('/v1/recordings/{recording_id}', {
@@ -260,6 +288,7 @@ export function useRecordings() {
     start,
     stop,
     cancel,
+    retry,
     open,
     playbackUrl,
     rename,

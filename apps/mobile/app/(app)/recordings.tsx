@@ -320,6 +320,16 @@ function Recorder({
         })}
       </View>
       <Button label="Record a meeting" onPress={() => void flow.start()} />
+      {/* Said before, not after. Android lets exactly one ordinary app hold
+          the microphone, so starting a recording during a Zoom or Meet call
+          takes it *from* that call — and the other participants simply stop
+          hearing this person, with nothing on either screen to say why.
+          Recording the room instead is the honest alternative and is what
+          this sentence is steering somebody towards. */}
+      <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+        Records the room. If you are on a call, recording here takes the
+        microphone from it — put the call on speaker instead.
+      </Text>
     </View>
   );
 }
@@ -342,6 +352,7 @@ function Detail({
   // "nothing loaded yet" and it is replaced once the link comes back.
   const player = useAudioPlayer(audio ?? undefined);
   const [playing, setPlaying] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     void flow.playbackUrl(recording.id).then(setAudio);
@@ -407,17 +418,37 @@ function Detail({
             </Text>
           </View>
         )}
-        {recording.status === 'failed' && (
+        {/* Failed, or never registered. Both mean audio in storage that
+            nothing is going to read, and both are answered by the same
+            button — the server works out which by asking storage. The audio
+            is intact either way, which is what makes offering this honest
+            rather than hopeful. */}
+        {(recording.status === 'failed' || recording.status === 'pending') && (
           <View
             style={{
               padding: theme.space[3],
               borderRadius: theme.radius.md,
               backgroundColor: theme.color.dangerWash,
+              gap: theme.space[3],
             }}
           >
             <Text style={[typeScale.body, { color: theme.color.danger }]}>
-              {recording.error ?? 'That recording could not be read.'}
+              {recording.status === 'pending'
+                ? 'This never finished being sent for reading. The audio is here.'
+                : (recording.error ?? 'That recording could not be read.')}
             </Text>
+            <Button
+              label={retrying ? 'Trying…' : 'Try again'}
+              variant="ghost"
+              disabled={retrying}
+              onPress={() => {
+                setRetrying(true);
+                void flow.retry(recording.id).then((ok) => {
+                  setRetrying(false);
+                  if (ok) onReload();
+                });
+              }}
+            />
           </View>
         )}
 

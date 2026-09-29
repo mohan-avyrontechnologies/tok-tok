@@ -235,6 +235,7 @@ function Detail({
   onReload: (id: string) => Promise<void>;
 }) {
   const [audio, setAudio] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(recording.title);
 
@@ -306,10 +307,31 @@ function Detail({
           Being read. A long meeting takes a minute or two — this updates on its own.
         </p>
       )}
-      {recording.status === 'failed' && (
-        <p className="rounded-lg bg-danger-wash px-4 py-3 text-sm text-danger">
-          {recording.error ?? 'That recording could not be read.'}
-        </p>
+      {/* Failed, or never registered. Both mean audio sitting in storage
+          that nothing is going to read, and both are answered by the same
+          button — the server decides which by asking storage. */}
+      {(recording.status === 'failed' || recording.status === 'pending') && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg bg-danger-wash px-4 py-3">
+          <p className="flex-1 text-sm text-danger">
+            {recording.status === 'pending'
+              ? 'This never finished being sent for reading. The audio is here.'
+              : (recording.error ?? 'That recording could not be read.')}
+          </p>
+          <button
+            type="button"
+            disabled={retrying}
+            onClick={() => {
+              setRetrying(true);
+              void flow.retry(recording.id).then((ok) => {
+                setRetrying(false);
+                if (ok) void onReload(recording.id);
+              });
+            }}
+            className="rounded-md border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
+          >
+            {retrying ? 'Trying…' : 'Try again'}
+          </button>
+        </div>
       )}
 
       {recording.summary && (

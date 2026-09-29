@@ -86,3 +86,85 @@ export function planBackgroundRecording({
 export function elapsedMs(startedAt: number, now: number): number {
   return Math.max(0, now - startedAt);
 }
+
+/**
+ * Whether the microphone has stopped delivering anything.
+ *
+ * Android lets exactly one ordinary app capture audio at a time, and the app
+ * that loses **receives silence rather than an error**. So an incoming call
+ * mid-meeting — telephony always wins — leaves the recorder running, the
+ * timer counting, the screen saying "Recording", and the file filling with
+ * nothing. The person finds out at the transcript, after the meeting.
+ *
+ * There is no callback for this. `mixWithOthers`, which was the mode until
+ * now, explicitly does not deliver audio-focus loss; `doNotMix` does better
+ * but still cannot promise it. What can be observed is the signal itself, so
+ * that is what this watches.
+ *
+ * ## Why the threshold is so low
+ *
+ * Metering is dBFS. A quiet room is not quiet: a phone on a table in an empty
+ * office reads somewhere around -60 to -70 dB of room tone, breathing and
+ * mains hum. Digital silence — a muted input, which is what losing the
+ * microphone produces — reads at the platform floor, far below that.
+ *
+ * So the floor is set well under any real room. Getting this wrong in the
+ * generous direction costs a false warning on a genuinely silent recording;
+ * getting it wrong in the strict direction costs nothing but a missed
+ * warning. Neither stops the recording, which is the point: this reports, it
+ * never intervenes.
+ */
+
+/** dBFS below which the input is taken to be muted rather than quiet. */
+export const SILENCE_FLOOR_DB = -120;
+
+/**
+ * How long silence must last before it is worth mentioning.
+ *
+ * Long enough that a pause between speakers, a held breath or a lift of the
+ * phone never trips it.
+ */
+export const SILENCE_GRACE_MS = 15_000;
+
+export interface SilenceWatch {
+  /** When the current run of silence began, or `null` if there is sound. */
+  since: number | null;
+  /** Whether silence has now lasted long enough to be worth saying. */
+  lost: boolean;
+}
+
+export const NO_SILENCE: SilenceWatch = { since: null, lost: false };
+
+/**
+ * Fold one metering sample into the watch.
+ *
+ * @param watch The previous state.
+ * @param metering dBFS from the recorder, or `undefined` when the platform
+ *   declines to report it — which is not evidence of silence and is treated
+ *   as sound, because warning on a device that simply does not meter would
+ *   warn on every recording it ever made.
+ * @param now Wall clock, so a run of silence spanning a sleeping phone is
+ *   measured rather than counted in samples that never arrived.
+ */
+export function observeLevel(
+  watch: SilenceWatch,
+  metering: number | undefined,
+  now: number,
+): SilenceWatch {
+  if (metering === undefined || metering > SILENCE_FLOOR_DB) return NO_SILENCE;
+
+  const since = watch.since ?? now;
+  return { since, lost: now - since >= SILENCE_GRACE_MS };
+}
+
+/**
+ * What to tell somebody whose recording went quiet.
+ *
+ * Names the likeliest cause rather than the symptom. "No audio detected" is
+ * true and useless; a person who took a call halfway through knows exactly
+ * what to do with the sentence below, and a person in a genuinely silent room
+ * can ignore it.
+ */
+export const LOST_MICROPHONE =
+  'No sound is reaching the recording. Another app or a phone call may have ' +
+  'taken the microphone — Android only lets one app record at a time.';

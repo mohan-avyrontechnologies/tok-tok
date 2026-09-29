@@ -9,7 +9,15 @@
  * A implementation that counted ticks would fail every one of them.
  */
 
-import { elapsedMs, planBackgroundRecording } from '../recording-session';
+import {
+  elapsedMs,
+  LOST_MICROPHONE,
+  NO_SILENCE,
+  observeLevel,
+  planBackgroundRecording,
+  SILENCE_FLOOR_DB,
+  SILENCE_GRACE_MS,
+} from '../recording-session';
 
 const MINUTE = 60_000;
 
@@ -80,5 +88,85 @@ describe('planBackgroundRecording', () => {
     for (const platform of ['android', 'ios']) {
       expect(planBackgroundRecording({ platform, notificationsGranted: true }).warning).toBeNull();
     }
+  });
+});
+
+describe('observeLevel', () => {
+  const T = 1_000_000;
+
+  it('says nothing about a room that is merely quiet', () => {
+    // An empty office reads around -60 to -70 dB of room tone. That is a
+    // working microphone in a quiet room, and warning about it would warn
+    // on half the meetings anybody records.
+    let watch = NO_SILENCE;
+    for (let i = 0; i < 60; i += 1) {
+      watch = observeLevel(watch, -65, T + i * 1000);
+    }
+
+    expect(watch.lost).toBe(false);
+  });
+
+  it('notices the microphone being taken away', () => {
+    // Digital silence, which is what losing a capture contest produces.
+    let watch = observeLevel(NO_SILENCE, -160, T);
+    expect(watch.lost).toBe(false); // not yet — could be a pause
+
+    watch = observeLevel(watch, -160, T + SILENCE_GRACE_MS);
+
+    expect(watch.lost).toBe(true);
+  });
+
+  it('forgives a pause shorter than the grace period', () => {
+    // Nobody speaks continuously. A gap between speakers must not read as a
+    // lost microphone.
+    let watch = observeLevel(NO_SILENCE, -160, T);
+    watch = observeLevel(watch, -160, T + SILENCE_GRACE_MS - 1000);
+
+    expect(watch.lost).toBe(false);
+  });
+
+  it('starts the clock over when sound comes back', () => {
+    let watch = observeLevel(NO_SILENCE, -160, T);
+    watch = observeLevel(watch, -40, T + 5_000);
+
+    expect(watch).toEqual(NO_SILENCE);
+
+    // And a later silence is timed from then, not from the first one.
+    watch = observeLevel(watch, -160, T + 6_000);
+    expect(watch.lost).toBe(false);
+  });
+
+  it('measures the gap by the clock, not by how many samples arrived', () => {
+    // The phone slept. One sample before, one after, twenty minutes apart —
+    // and the microphone really has been silent throughout.
+    let watch = observeLevel(NO_SILENCE, -160, T);
+    watch = observeLevel(watch, -160, T + 20 * 60_000);
+
+    expect(watch.lost).toBe(true);
+  });
+
+  it('treats a platform that does not meter as sound, not as silence', () => {
+    // `metering` is optional. A device that never reports it would otherwise
+    // be told it had lost the microphone on every recording it ever made.
+    let watch = NO_SILENCE;
+    for (let i = 0; i < 60; i += 1) {
+      watch = observeLevel(watch, undefined, T + i * 1000);
+    }
+
+    expect(watch.lost).toBe(false);
+  });
+
+  it('puts the threshold below any real room and above the floor', () => {
+    expect(observeLevel(NO_SILENCE, SILENCE_FLOOR_DB - 1, T).since).toBe(T);
+    expect(observeLevel(NO_SILENCE, SILENCE_FLOOR_DB + 1, T)).toEqual(NO_SILENCE);
+  });
+});
+
+describe('the sentence shown when the microphone is lost', () => {
+  it('names the cause rather than the symptom', () => {
+    // "No audio detected" is true and useless. Somebody who took a call
+    // halfway through knows what to do with this one.
+    expect(LOST_MICROPHONE).toMatch(/one app record at a time/i);
+    expect(LOST_MICROPHONE).toMatch(/call/i);
   });
 });

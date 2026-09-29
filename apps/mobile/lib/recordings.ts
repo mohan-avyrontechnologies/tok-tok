@@ -32,11 +32,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
-import { RecordingPresets, useAudioRecorder, type AudioRecorder } from 'expo-audio';
+import {
+  RecordingPresets,
+  useAudioRecorder,
+  useAudioRecorderState,
+  type AudioRecorder,
+} from 'expo-audio';
 
 import { api, errorMessage, UNREACHABLE } from './api';
 import { canRecordWhileHidden, holdMicrophone, releaseMicrophone } from './audio';
-import { elapsedMs as elapsedFrom, planBackgroundRecording } from './recording-session';
+import {
+  elapsedMs as elapsedFrom,
+  LOST_MICROPHONE,
+  NO_SILENCE,
+  observeLevel,
+  planBackgroundRecording,
+  type SilenceWatch,
+} from './recording-session';
 
 export interface ActionItem {
   what: string;
@@ -76,7 +88,14 @@ const POLL_LIMIT = 150;
 const RECORDING_MIME = 'audio/mp4';
 
 export function useRecordings() {
-  const recorder: AudioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  // Metering is not on in the preset and is the only way to notice the
+  // microphone going silent — Android hands the loser of a capture contest
+  // silence rather than an error, so the signal is the only witness.
+  const recorder: AudioRecorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
+  const recorderState = useAudioRecorderState(recorder, 1000);
 
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +112,23 @@ export function useRecordings() {
   // on screen; this is what the duration is actually computed from, because a
   // phone that slept for twenty minutes fired no ticks at all.
   const startedAt = useRef<number | null>(null);
+
+  const silence = useRef<SilenceWatch>(NO_SILENCE);
+
+  // Watched only while recording, and only ever reported. A recording that
+  // has gone silent is still a recording, and stopping it on the app's own
+  // judgement would throw away the half that did work.
+  useEffect(() => {
+    if (stage !== 'recording') {
+      silence.current = NO_SILENCE;
+      return;
+    }
+    silence.current = observeLevel(silence.current, recorderState.metering, Date.now());
+    if (silence.current.lost) setNotice(LOST_MICROPHONE);
+    // `mediaServicesDidReset` is the platform saying outright that the audio
+    // stack was torn out from under us, which needs no grace period.
+    if (recorderState.mediaServicesDidReset) setNotice(LOST_MICROPHONE);
+  }, [stage, recorderState.metering, recorderState.mediaServicesDidReset]);
 
   const stopTicker = useCallback(() => {
     if (ticker.current) clearInterval(ticker.current);
@@ -259,24 +295,34 @@ export function useRecordings() {
       mimeType,
       language,
       title,
+      kind,
+      durationMs,
     }: {
       uri: string;
       mimeType: string;
       language: string;
       title?: string;
+      /**
+       * What this recording was. A dialer's call recording and a Zoom or Meet
+       * export arrive through exactly the same share sheet and are the same
+       * kind of file; only the person knows which it was.
+       */
+      kind: 'meeting' | 'call';
+      /** Read off the audio itself, when the player managed to. */
+      durationMs: number | null;
     }): Promise<Recording | string> => {
       setError(null);
       setStage('saving');
       try {
         const recording = await send({
           uri,
-          kind: 'call',
+          kind,
           language,
           mimeType,
-          // Unknown, and not worth guessing. The share sheet rarely reports a
-          // duration for audio, and a wrong number is worse than a blank one:
-          // the transcript carries the real timestamps either way.
-          durationMs: null,
+          // The share sheet does not report a duration for audio, so this is
+          // read off the file by the player on the import screen. Null when
+          // it could not be — a blank is honest, a guess is not.
+          durationMs,
           title,
         });
         if (typeof recording === 'string') {
@@ -300,6 +346,7 @@ export function useRecordings() {
   const start = useCallback(async () => {
     setError(null);
     setNotice(null);
+    silence.current = NO_SILENCE;
     // Asked before the recorder is touched. `prepareToRecordAsync` throws
     // outright when background recording is requested without notification
     // permission, and a meeting that does not record at all is a far worse
@@ -421,6 +468,37 @@ export function useRecordings() {
     }
   }, []);
 
+  /**
+   * Ask the server to read a recording again.
+   *
+   * Covers a reading that failed for the provider's reasons and a recording
+   * whose upload landed but whose registration never did — both are audio
+   * sitting in storage that nothing is going to read. The server decides
+   * which, by asking storage rather than the status column.
+   */
+  const retry = useCallback(
+    async (id: string): Promise<boolean> => {
+      setError(null);
+      try {
+        const result = await api.POST('/v1/recordings/{recording_id}/retry', {
+          params: { path: { recording_id: id } },
+        });
+        if (result.error || !result.data) {
+          setError(errorMessage(result.error, 'That recording could not be read again.'));
+          return false;
+        }
+        const recording = result.data as Recording;
+        setRecordings((current) => current.map((r) => (r.id === id ? recording : r)));
+        watch(id);
+        return true;
+      } catch {
+        setError(UNREACHABLE);
+        return false;
+      }
+    },
+    [watch],
+  );
+
   const rename = useCallback(async (id: string, title: string) => {
     // Renamed on screen first: the person typed it, and waiting on a round
     // trip to see their own words reads as the edit not saving.
@@ -458,6 +536,7 @@ export function useRecordings() {
     stop,
     cancel,
     importShared,
+    retry,
     open,
     playbackUrl,
     rename,

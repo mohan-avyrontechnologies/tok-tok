@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import AsyncClient
@@ -268,13 +269,30 @@ class TestManaging:
 
         session = await register(client)
         stale = await make_reminder(client, session, title="Rang last week", in_minutes=1)
-        await make_reminder(client, session, title="Due later today", in_minutes=30)
+        todays = await make_reminder(client, session, title="Due later today", in_minutes=30)
+
+        # Both pinned to instants rather than left as offsets from `now`.
+        #
+        # "in 30 minutes" is *tomorrow* when the suite runs at 23:45, which is
+        # how this test failed for the last half hour of every day — the bucket
+        # was right and the fixture was wrong. Midday in the queried zone is
+        # inside today whatever the clock says, and `today` is a calendar-date
+        # bucket rather than a future-only one (see `_bucket` in the service),
+        # so where inside the day it sits does not matter to what is asserted.
+        zone = ZoneInfo("Asia/Kolkata")
+        local_today = dt.datetime.now(dt.UTC).astimezone(zone).date()
+        midday = dt.datetime.combine(local_today, dt.time(12, 0), tzinfo=zone)
 
         async with session_scope() as db:
             await db.execute(
                 update(Reminder)
                 .where(Reminder.id == stale["id"])
                 .values(due_at=dt.datetime.now(dt.UTC) - dt.timedelta(days=7))
+            )
+            await db.execute(
+                update(Reminder)
+                .where(Reminder.id == todays["id"])
+                .values(due_at=midday.astimezone(dt.UTC))
             )
         await sweep_due_reminders(worker_ctx)
 
