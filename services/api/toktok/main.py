@@ -50,6 +50,11 @@ def create_app(
         init_engine(settings)
         app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
         app.state.sio = sio if sio is not None else create_sio(settings)
+        # Read by `client_fingerprint` in api/rate_limit.py. Held on the app
+        # rather than reached for through `get_settings()` there, because a
+        # dependency that runs on every unauthenticated request should not
+        # also be the thing that decides what the configuration is.
+        app.state.trust_proxy_headers = settings.trust_proxy_headers
 
         # Optionally host the queue here too. Started after the engine and
         # Redis exist, because its jobs use both.
@@ -62,6 +67,9 @@ def create_app(
             env=settings.env,
             version=VERSION,
             embedded_worker=settings.run_worker_in_api,
+            # Logged because getting it wrong is silent either way, and this
+            # line is the only place the answer is ever stated out loud.
+            trust_proxy_headers=settings.trust_proxy_headers,
         )
         try:
             yield

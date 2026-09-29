@@ -74,6 +74,26 @@ class Settings(BaseSettings):
     s3_public_url: str | None = "http://localhost:9000"
     s3_presign_ttl_seconds: int = 900
 
+    # --- behind a proxy ---
+    # Whether `X-Forwarded-For` may be believed.
+    #
+    # Off by default, and the default is the safe one in both directions. A
+    # service reached directly must not trust the header — anyone could send
+    # it and choose which rate-limit bucket to spend. A service behind a
+    # proxy must trust it, because without it every request carries the
+    # proxy's address and the per-client limits in `api/rate_limit.py`
+    # collapse into one bucket shared by everybody.
+    #
+    # That second failure is the quiet one. Nothing errors; the limits simply
+    # start applying to the platform rather than to a person, and the first
+    # symptom is legitimate users being told to slow down. At the configured
+    # refresh limit — sixty in five minutes, and every app foreground spends
+    # one — that arrives with only a handful of people using it.
+    #
+    # So: true wherever something terminates TLS in front of this (Render,
+    # any load balancer, any CDN), false when the socket is the client.
+    trust_proxy_headers: bool = False
+
     # --- auth ---
     jwt_secret: str = DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"

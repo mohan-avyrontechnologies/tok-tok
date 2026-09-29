@@ -45,10 +45,61 @@ export function openSessionGate(): void {
   openGate();
 }
 
+/**
+ * When the access token stops being accepted, as a wall-clock instant.
+ *
+ * `null` means unknown, which is treated as "do not second-guess it" rather
+ * than as expired — a token with no known expiry is what a signed-in session
+ * restored from an older build looks like, and refusing to send it would sign
+ * that person out for nothing.
+ */
+let expiresAt: number | null = null;
+
+/**
+ * How long before the stated expiry a token stops being reused.
+ *
+ * Covers the round trip and any clock skew between phone and server. Thirty
+ * seconds out of a fifteen-minute life.
+ */
+const EXPIRY_MARGIN_MS = 30_000;
+
+/**
+ * What to call when the token has aged out. Registered by `AuthProvider`.
+ *
+ * A function rather than an import because the refresh lives in the provider,
+ * where the session state it has to update also lives — and a module that the
+ * provider imports cannot import the provider back.
+ */
+let refresher: (() => Promise<boolean>) | null = null;
+
+export function setTokenRefresher(fn: (() => Promise<boolean>) | null): void {
+  refresher = fn;
+}
+
 export async function getAccessToken(): Promise<string | null> {
   // The check keeps the common case synchronous in spirit: after launch this
   // never awaits anything.
   if (!gateOpen) await gate;
+
+  // Renew on the way out, not on a timer.
+  //
+  // `AuthProvider` also schedules a `setTimeout` for shortly before expiry,
+  // and that is the right thing while the app is awake. It is not enough:
+  // React Native throttles timers in the background and the operating system
+  // stops them outright once the device sleeps. A phone face-down through a
+  // twenty-minute meeting fires nothing, wakes with a token that died ten
+  // minutes ago, and spends it on the first request — which is the upload of
+  // the recording it just spent twenty minutes making.
+  //
+  // The refresh is single-flight in the provider, so twenty requests waking
+  // together produce one refresh and all twenty wait on it.
+  if (refresher && expiresAt !== null && Date.now() >= expiresAt - EXPIRY_MARGIN_MS) {
+    // Deliberately not checking the result. A failed refresh has already
+    // cleared the session, so `accessToken` is null and the request goes out
+    // unauthenticated to be answered with the 401 that is now the truth.
+    await refresher();
+  }
+
   return accessToken;
 }
 
@@ -57,8 +108,15 @@ export function peekAccessToken(): string | null {
   return accessToken;
 }
 
-export function setAccessToken(token: string | null): void {
+/**
+ * @param token The access token, or `null` when signing out.
+ * @param expiresInSeconds Its lifetime as the server stated it. Omitted, the
+ *   expiry becomes unknown and the token is used until something rejects it.
+ */
+export function setAccessToken(token: string | null, expiresInSeconds?: number): void {
   accessToken = token;
+  expiresAt =
+    token && expiresInSeconds ? Date.now() + expiresInSeconds * 1000 : null;
 }
 
 export async function getRefreshToken(): Promise<string | null> {

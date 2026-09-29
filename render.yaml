@@ -100,6 +100,16 @@ services:
         value: firebase
       - key: TOKTOK_FIREBASE_CREDENTIALS
         sync: false
+      # --- behind Render's proxy ---
+      # Render terminates TLS in front of this, so every request arrives from
+      # the same internal address and `X-Forwarded-For` is the only thing that
+      # says who the caller was. Without this the per-client limits in
+      # api/rate_limit.py key on the proxy and become one bucket shared by the
+      # whole platform — sixty refreshes per five minutes for everybody, spent
+      # one per app foreground. Nothing errors; people just start being told
+      # to slow down. Leave it false anywhere the socket is the client.
+      - key: TOKTOK_TRUST_PROXY_HEADERS
+        value: "true"
       # --- speech ---
       # Leave the driver on `stub` and this key unset, and the stack runs
       # keyless: transcription returns placeholder text rather than failing.
@@ -108,6 +118,32 @@ services:
       - key: TOKTOK_ASR_DRIVER
         value: stub
       - key: TOKTOK_SARVAM_API_KEY
+        sync: false
+      # --- the models ---
+      # These were live in the dashboard and absent from this file, which is
+      # the worst of both: production worked, and nothing that rebuilt from
+      # this blueprint would. A re-sync, or a second environment, would come
+      # up with `llm_driver` at its default — and the default is `stub`, which
+      # does not fail. It returns placeholder transcripts and invented
+      # summaries that look exactly like real ones.
+      #
+      # That is the third time a silent fallback has cost this project a
+      # deploy cycle, so the driver is declared here as a value rather than
+      # left to a default, and the keys are asked for by name.
+      #
+      # `google` covers both halves of a recording: Gemini reads the audio
+      # into a diarised transcript, then reads that transcript for the
+      # summary, the key points and the action items. It is also what backs
+      # embeddings and image reading.
+      - key: TOKTOK_LLM_DRIVER
+        value: google
+      - key: TOKTOK_GOOGLE_API_KEY
+        sync: false
+      # Claude, for intent extraction — the sentences the rule-based router
+      # declines. Optional: without it the router falls back to the explicit
+      # phrases it recognises in English, Hindi and Telugu, which is a smaller
+      # feature rather than a broken one.
+      - key: TOKTOK_ANTHROPIC_API_KEY
         sync: false
 
   # --- Worker: reminder sweeps and anything else queued --------------------
@@ -185,6 +221,51 @@ services:
         value: firebase
       - key: TOKTOK_FIREBASE_CREDENTIALS
         sync: false
+      # --- the models ---
+      # The worker is what actually runs `transcribe_recording`, so it needs
+      # these as much as the API does — and needed them all along. Left off,
+      # the day somebody enables this block is the day recordings start coming
+      # back with placeholder transcripts and nothing in any log to say why.
+      #
+      # Copied from the API rather than asked for twice: one key, one place to
+      # rotate it, and no chance of the two drifting apart.
+      - key: TOKTOK_LLM_DRIVER
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_LLM_DRIVER
+      - key: TOKTOK_GOOGLE_API_KEY
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_GOOGLE_API_KEY
+      - key: TOKTOK_ANTHROPIC_API_KEY
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_ANTHROPIC_API_KEY
+      # Storage, for the same reason: the worker reads the audio back out of
+      # the bucket before it can transcribe anything.
+      - key: TOKTOK_S3_ENDPOINT_URL
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_S3_ENDPOINT_URL
+      - key: TOKTOK_S3_BUCKET
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_S3_BUCKET
+      - key: TOKTOK_S3_ACCESS_KEY
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_S3_ACCESS_KEY
+      - key: TOKTOK_S3_SECRET_KEY
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_S3_SECRET_KEY
 
   # --- Web ------------------------------------------------------------------
   - type: web

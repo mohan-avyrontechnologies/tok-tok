@@ -34,6 +34,7 @@ import {
   getStoredUser,
   openSessionGate,
   setAccessToken,
+  setTokenRefresher,
   setRefreshToken,
   setStoredUser,
 } from './session';
@@ -95,7 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applySession = useCallback(
     async (session: AuthSession) => {
-      setAccessToken(session.access_token);
+      setAccessToken(session.access_token, session.expires_in);
       // Refresh tokens rotate: each refresh returns a new one and retires the
       // old. Persisting it is what makes the next cold start silent.
       if (session.refresh_token) await setRefreshToken(session.refresh_token);
@@ -170,6 +171,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession, clearSession]);
 
   refreshRef.current = refresh;
+
+  // Let `getAccessToken` renew a token that aged out while the device slept.
+  //
+  // The timer above handles a phone somebody is holding. This handles the one
+  // that was face-down for twenty minutes, where no timer ran at all and the
+  // first thing to happen on waking is a request carrying a dead token.
+  //
+  // Registered through a ref so the identity handed over never changes: the
+  // effect runs once, and `refreshRef.current` is whatever the latest render
+  // produced.
+  useEffect(() => {
+    setTokenRefresher(() => refreshRef.current());
+    return () => setTokenRefresher(null);
+  }, []);
 
   // Restore on launch, without making anybody watch it happen.
   //

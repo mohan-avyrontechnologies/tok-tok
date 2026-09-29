@@ -496,10 +496,22 @@ Telugu text with an English voice produces something nobody can follow.
 
 ## What is not built yet
 
-Speech recognition, synthesis, translation and document understanding all run
-through stub adapters, so the stack runs with no vendor keys. The stub
-translator *marks* text rather than silently returning it unchanged — an
-untranslated message that looks translated is worse than one that admits it.
+*Accurate as of the recordings work. This section has been wrong before —
+it claimed `admin` and `documents` were empty routers long after they were
+1,440 and 679 lines — so it is written against measured sizes rather than
+against the plan.*
+
+### Runs on stubs unless configured
+
+Every provider defaults to a stub adapter so the stack runs with no vendor
+keys at all. The stubs do not fail; they return placeholder output. That is
+the right behaviour for a keyless checkout and a trap in a deployed one, which
+is why `render.yaml` now names `TOKTOK_LLM_DRIVER` explicitly rather than
+letting it default.
+
+The stub translator *marks* text rather than silently returning it unchanged —
+an untranslated message that looks translated is worse than one that admits
+it.
 
 Intent extraction falls back to a deliberately conservative rule-based parser
 that recognises explicit routing phrases in English, Hindi and Telugu and
@@ -507,10 +519,49 @@ declines otherwise. It reads both word orders — "send this to X" puts the
 message first, "tell X that …" puts it last — and treats the danda (`।`) as a
 full stop, because that is how a sentence ends in Devanagari and Telugu.
 
-Four of the fourteen module packages — `admin`, `audit`, `documents` and
-`realtime` — still contain only a router and a docstring naming the phase that
-fills them in. `notifications` now carries the device registry that push is
-addressed through; the in-app notification centre and quiet hours are still to
-come.
+### Genuinely empty
+
+Two module packages still contain only a router and a docstring:
+
+- **`audit`** (11 lines). The `audit_log` table exists and nothing writes to
+  or reads from it.
+- **`realtime`** (12 lines). Socket.IO itself works — see
+  `toktok/realtime/server.py`; this is only the HTTP-facing surface.
+
+### Shells that say so
+
+Three web routes are linked from the rail and are honest placeholders, each
+explaining what it will be rather than pretending:
+
+- **`/search`** — there is no cross-section search endpoint. Wiring the box to
+  `/v1/conversations` and calling it done would be a small lie told on every
+  visit.
+- **`/notifications`** — the events exist, the reminder sweep emits them and
+  push delivers them, but nothing stores them as a readable history.
+- **`/settings`** — deliberately thin. Everything configurable lives on the
+  profile page already; quiet hours and notification preferences land here
+  when they exist.
+
+Android links to none of the three, which is arguably the more honest
+treatment of an unbuilt feature.
+
+### Parity gaps between the two clients
+
+- **Web has no push.** No service worker, no Firebase. Messages arriving while
+  the tab is closed go unnoticed. Android has both, plus local alarms that
+  ring with no server and no network involved.
+- **Android has no admin.** There is no admin code in `apps/mobile` at all;
+  the panel is web-only.
+- **Call import is Android-only** by construction — it is an Android share
+  target, and there is nothing to port.
+
+### Known limits rather than omissions
+
+- A recording is capped at about an hour (18 MB), which is what Gemini accepts
+  as inline bytes. Longer needs the Files API.
+- AMR is refused rather than transcoded. Several OEM dialers record calls in
+  it and Gemini cannot read it; converting would mean shipping ffmpeg.
+- The worker runs inside the API process (`TOKTOK_RUN_WORKER_IN_API`), because
+  Render has no free instance type for a background worker.
 
 See the delivery plan for the full phase breakdown.
