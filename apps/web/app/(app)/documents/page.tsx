@@ -23,15 +23,35 @@ import { Empty, SectionPage } from '@/components/nav/section-page';
 import { Button } from '@/components/ui/button';
 import { api, errorMessage } from '@/lib/api';
 
+interface DocumentDetail {
+  label: string;
+  value: string;
+  kind: 'person' | 'organisation' | 'date' | 'amount' | 'identifier' | 'contact' | 'other';
+}
+
 interface Document {
   id: string;
   filename: string;
   summary: string | null;
+  key_points: string[];
+  details: DocumentDetail[];
+  details_partial: boolean;
   page_count: number | null;
   chunk_count: number;
   status: string;
   error: string | null;
 }
+
+/** What each kind is called on screen. Nouns, not codes. */
+const KIND_LABEL: Record<DocumentDetail['kind'], string> = {
+  person: 'Person',
+  organisation: 'Organisation',
+  date: 'Date',
+  amount: 'Amount',
+  identifier: 'Reference',
+  contact: 'Contact',
+  other: 'Detail',
+};
 
 interface Answer {
   found: boolean;
@@ -159,6 +179,56 @@ export default function DocumentsPage() {
             .filter(Boolean)
             .join(' · ')}
         </p>
+
+        {open.key_points.length > 0 && (
+          <section className="flex flex-col gap-2">
+            <h2 className="text-xs uppercase tracking-wide text-ink-soft">What matters</h2>
+            <ul className="flex flex-col gap-1.5">
+              {open.key_points.map((point) => (
+                <li key={point} className="flex gap-2 text-sm text-ink-mid">
+                  <span aria-hidden className="text-ink-soft">
+                    •
+                  </span>
+                  <span>{point}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {open.details.length > 0 && (
+          <section className="flex flex-col gap-2">
+            <h2 className="text-xs uppercase tracking-wide text-ink-soft">Details</h2>
+            <dl className="divide-y divide-rule rounded-lg border border-rule">
+              {open.details.map((detail) => (
+                <div
+                  key={`${detail.label}:${detail.value}`}
+                  className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5"
+                >
+                  <dt className="min-w-40 text-sm text-ink-soft">
+                    {detail.label}
+                    <span className="ml-2 text-xs text-ink-soft/70">
+                      {KIND_LABEL[detail.kind]}
+                    </span>
+                  </dt>
+                  {/* Monospaced and selectable: these get retyped into forms,
+                      and a proportional font makes 1 and l the same glyph. */}
+                  <dd className="flex-1 select-all font-mono text-sm text-ink">{detail.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        )}
+
+        {/* Said only when it is true, and said plainly. Without it an empty
+            Details list means "this document states none" while sometimes
+            meaning "we stopped reading before we reached them". */}
+        {open.details_partial && (
+          <p className="text-xs text-ink-soft">
+            This document is long — details were read from the earlier part of it.
+            Ask a question below to search the whole of it.
+          </p>
+        )}
 
         {!answerable && (
           <p className="rounded-lg bg-danger-wash px-4 py-3 text-sm text-danger">

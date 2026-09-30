@@ -1285,6 +1285,39 @@
         "title": "DeviceOut",
         "type": "object"
       },
+      "DocumentDetail": {
+        "description": "One specific value the document states.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "person",
+              "organisation",
+              "date",
+              "amount",
+              "identifier",
+              "contact",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "kind"
+        ],
+        "title": "DocumentDetail",
+        "type": "object"
+      },
       "DocumentListResponse": {
         "properties": {
           "documents": {
@@ -1312,6 +1345,19 @@
             "title": "Created At",
             "type": "string"
           },
+          "details": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DocumentDetail"
+            },
+            "title": "Details",
+            "type": "array"
+          },
+          "details_partial": {
+            "default": false,
+            "title": "Details Partial",
+            "type": "boolean"
+          },
           "error": {
             "anyOf": [
               {
@@ -1330,6 +1376,14 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "key_points": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Key Points",
+            "type": "array"
           },
           "page_count": {
             "anyOf": [

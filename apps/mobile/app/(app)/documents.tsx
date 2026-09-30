@@ -99,6 +99,73 @@ export default function DocumentsScreen() {
             </Text>
           </View>
 
+          {open.key_points.length > 0 ? (
+            <View style={{ gap: theme.space[2] }}>
+              <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>What matters</Text>
+              {open.key_points.map((point) => (
+                <View key={point} style={{ flexDirection: 'row', gap: theme.space[2] }}>
+                  <Text style={[typeScale.body, { color: theme.color.inkSoft }]}>•</Text>
+                  <Text style={[typeScale.body, { color: theme.color.inkMid, flex: 1 }]}>
+                    {point}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {open.details.length > 0 ? (
+            <View style={{ gap: theme.space[2] }}>
+              <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>Details</Text>
+              <View
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.color.rule,
+                  borderRadius: theme.radius.lg,
+                  overflow: 'hidden',
+                }}
+              >
+                {open.details.map((detail, index) => (
+                  <View
+                    key={`${detail.label}:${detail.value}`}
+                    style={{
+                      padding: theme.space[3],
+                      gap: theme.space[1],
+                      borderTopWidth: index === 0 ? 0 : 1,
+                      borderTopColor: theme.color.rule,
+                      backgroundColor: theme.color.surface,
+                    }}
+                  >
+                    <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                      {detail.label}
+                    </Text>
+                    {/* Selectable, because the whole point of pulling an
+                        account number out of a document is to paste it
+                        somewhere. Monospaced so 1 and l are distinguishable. */}
+                    <Text
+                      selectable
+                      style={[
+                        typeScale.body,
+                        { color: theme.color.ink, fontFamily: 'monospace' },
+                      ]}
+                    >
+                      {detail.value}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {/* Only when true. Otherwise an empty Details list would say "this
+              document states none of these" while sometimes meaning "we
+              stopped reading before we reached them". */}
+          {open.details_partial ? (
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+              This document is long — details were read from the earlier part of
+              it. Ask a question to search all of it.
+            </Text>
+          ) : null}
+
           {!answerable ? (
             <View
               style={{

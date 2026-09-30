@@ -3,16 +3,36 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class DocumentDetail(BaseModel):
+    """One specific value the document states."""
+
+    # As the document names it — "Account number", "Policy holder", "Due date".
+    label: str
+    # Copied exactly, never reformatted: somebody is going to retype this into
+    # a form, and a tidied account number is a wrong one.
+    value: str
+    kind: Literal["person", "organisation", "date", "amount", "identifier", "contact", "other"]
 
 
 class DocumentOut(BaseModel):
     id: str
     filename: str
-    # Two or three sentences saying what the document is. None when the
-    # summary call failed — the document is still answerable without it.
+    # Three or four sentences: what the document is and what it says. None
+    # when the extraction call failed — the document is still answerable.
     summary: str | None
+    # What would matter a week later.
+    key_points: list[str] = []
+    # The specific values it states: names, dates, amounts, account numbers.
+    details: list[DocumentDetail] = []
+    # Whether the document ran past the extraction budget. When true, an empty
+    # `details` means "not found in the part that was read" rather than "this
+    # document has none" — a distinction somebody acts on.
+    details_partial: bool = False
     page_count: int | None
     chunk_count: int
     status: str

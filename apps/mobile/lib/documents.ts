@@ -18,10 +18,30 @@ import { File } from 'expo-file-system';
 import { api, errorMessage, UNREACHABLE } from './api';
 import { newId } from './ulid';
 
+export type DetailKind =
+  | 'person'
+  | 'organisation'
+  | 'date'
+  | 'amount'
+  | 'identifier'
+  | 'contact'
+  | 'other';
+
+/** One specific value the document states, copied exactly as printed. */
+export interface DocumentDetail {
+  label: string;
+  value: string;
+  kind: DetailKind;
+}
+
 export interface DocumentSummary {
   id: string;
   filename: string;
   summary: string | null;
+  key_points: string[];
+  details: DocumentDetail[];
+  /** True when the document ran past what the extraction read. */
+  details_partial: boolean;
   page_count: number | null;
   chunk_count: number;
   status: string;

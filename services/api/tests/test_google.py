@@ -169,7 +169,7 @@ class TestNullableTranslation:
 
     @pytest.mark.parametrize(
         "name",
-        ["REMINDER_SCHEMA", "INTENT_SCHEMA", "ANSWER_SCHEMA", "SUMMARY_SCHEMA"],
+        ["REMINDER_SCHEMA", "INTENT_SCHEMA", "ANSWER_SCHEMA", "FACTS_SCHEMA"],
     )
     def test_every_shipped_schema_survives_the_sdk(self, name: str) -> None:
         """The test that would have caught this, and the one that keeps
@@ -183,13 +183,13 @@ class TestNullableTranslation:
 
         from toktok.core.intent import INTENT_SCHEMA
         from toktok.core.reminders import REMINDER_SCHEMA
-        from toktok.modules.documents.service import ANSWER_SCHEMA, SUMMARY_SCHEMA
+        from toktok.modules.documents.service import ANSWER_SCHEMA, FACTS_SCHEMA
 
         schemas = {
             "REMINDER_SCHEMA": REMINDER_SCHEMA,
             "INTENT_SCHEMA": INTENT_SCHEMA,
             "ANSWER_SCHEMA": ANSWER_SCHEMA,
-            "SUMMARY_SCHEMA": SUMMARY_SCHEMA,
+            "FACTS_SCHEMA": FACTS_SCHEMA,
         }
         converted = _transformers.t_schema(None, _closed(dict(schemas[name])))
         assert converted is not None

@@ -431,6 +431,22 @@ class Document(Base, TimestampMixin):
     # Written once, when the text is first read. Shown on the card so the
     # list says what each document is rather than only what it is called.
     summary: Mapped[str | None] = mapped_column(Text)
+    # What would matter a week later, and the specific values the document
+    # states — names, dates, amounts, account and reference numbers.
+    #
+    # JSONB beside the row rather than tables of their own: nothing queries a
+    # detail on its own, nothing joins them across documents, and they are
+    # only ever read *with* the document they came from. Two tables that
+    # always have to be joined back together are two tables too many.
+    key_points: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    details: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    # Whether the document was longer than the extraction budget.
+    #
+    # The difference between "this document states no account number" and "we
+    # stopped reading before we reached one". Without it an empty `details`
+    # says the first while sometimes meaning the second, which is the kind of
+    # quiet wrongness somebody acts on.
+    details_partial: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     page_count: Mapped[int | None] = mapped_column(Integer)
     extracted_text: Mapped[str | None] = mapped_column(Text)
     ocr_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

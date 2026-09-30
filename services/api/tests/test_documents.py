@@ -21,6 +21,9 @@ from toktok.core.errors import ValidationError
 from toktok.modules.documents.service import (
     CHUNK_CHARS,
     CHUNK_OVERLAP,
+    DETAIL_KINDS,
+    FACTS_SCHEMA,
+    _clean_details,
     chunk,
     extract_text,
     image_mime,
@@ -188,3 +191,120 @@ class TestImagesTakeTheOtherRoute:
     def test_the_refusal_for_a_real_unsupported_type_still_lists_images(self) -> None:
         with pytest.raises(ValidationError, match="image"):
             extract_text("spreadsheet.xlsx", b"not a spreadsheet either")
+
+
+class TestCleaningExtractedDetails:
+    """What the model returns, before it reaches a person.
+
+    These are the values somebody retypes into a form — an account number, a
+    policy holder, a due date. The cost of a wrong one is not a bad answer, it
+    is a payment sent to the wrong place, so what arrives is checked rather
+    than trusted.
+    """
+
+    def test_a_plain_detail_survives_intact(self) -> None:
+        assert _clean_details(
+            [{"label": "Account number", "value": "1234 5678 9012", "kind": "identifier"}]
+        ) == [{"label": "Account number", "value": "1234 5678 9012", "kind": "identifier"}]
+
+    def test_spacing_inside_a_value_is_never_tidied(self) -> None:
+        """The spaces are part of the number as printed.
+
+        Somebody is going to compare this against a bank statement character
+        by character, and a helpfully normalised account number is a wrong
+        one.
+        """
+        detail = _clean_details(
+            [{"label": "IBAN", "value": "GB29 NWBK 6016 1331 9268 19", "kind": "identifier"}]
+        )
+
+        assert detail[0]["value"] == "GB29 NWBK 6016 1331 9268 19"
+
+    def test_a_label_with_no_value_is_dropped(self) -> None:
+        """A field the model went looking for and did not find.
+
+        Shown, it reads as an account number the document has and we rendered
+        badly — which is worse than not listing it.
+        """
+        assert _clean_details([{"label": "Account number", "value": "", "kind": "identifier"}]) == []
+
+    def test_a_value_with_no_label_is_dropped(self) -> None:
+        # A number with nothing saying what it is cannot be acted on.
+        assert _clean_details([{"label": "", "value": "48211", "kind": "identifier"}]) == []
+
+    def test_an_unknown_kind_becomes_other_rather_than_vanishing(self) -> None:
+        """The value is still right; only the category is in doubt.
+
+        Discarding a real account number because the model invented a kind
+        would lose the thing somebody came for.
+        """
+        detail = _clean_details(
+            [{"label": "Reference", "value": "XY-99", "kind": "invoice_reference"}]
+        )
+
+        assert detail == [{"label": "Reference", "value": "XY-99", "kind": "other"}]
+
+    def test_the_same_fact_printed_twice_is_listed_once(self) -> None:
+        # A number in a header and again in a footer is one fact.
+        assert len(
+            _clean_details(
+                [
+                    {"label": "Invoice", "value": "INV-1", "kind": "identifier"},
+                    {"label": "invoice", "value": "inv-1", "kind": "identifier"},
+                ]
+            )
+        ) == 1
+
+    def test_two_different_values_under_one_label_both_survive(self) -> None:
+        # A contract with two signatories has two names under "Signatory".
+        assert len(
+            _clean_details(
+                [
+                    {"label": "Signatory", "value": "A Patel", "kind": "person"},
+                    {"label": "Signatory", "value": "R Kumar", "kind": "person"},
+                ]
+            )
+        ) == 2
+
+    def test_junk_in_place_of_a_list_produces_nothing(self) -> None:
+        # Structured output is validated, but this runs on whatever arrives.
+        for junk in (None, "details", 7, {"label": "x"}):
+            assert _clean_details(junk) == []
+
+    def test_a_non_dict_entry_is_skipped_without_losing_the_rest(self) -> None:
+        assert len(
+            _clean_details(
+                ["nonsense", {"label": "Due", "value": "3 Mar 2026", "kind": "date"}]
+            )
+        ) == 1
+
+    def test_absurdly_long_values_are_bounded(self) -> None:
+        # A model that pastes a page into one field must not put a page into
+        # a row somebody scrolls past.
+        detail = _clean_details(
+            [{"label": "L" * 500, "value": "V" * 2000, "kind": "other"}]
+        )
+
+        assert len(detail[0]["label"]) <= 120
+        assert len(detail[0]["value"]) <= 400
+
+
+class TestTheExtractionSchema:
+    def test_every_kind_the_cleaner_accepts_is_offered_to_the_model(self) -> None:
+        """The two lists have to agree.
+
+        A kind in the schema but not the cleaner gets silently rewritten to
+        `other`; a kind in the cleaner but not the schema is never produced.
+        Either way the disagreement is invisible until somebody notices the
+        icons are all the same.
+        """
+        offered = FACTS_SCHEMA["properties"]["details"]["items"]["properties"]["kind"]["enum"]
+
+        assert sorted(offered) == sorted(DETAIL_KINDS)
+
+    def test_the_schema_asks_for_all_three_outputs(self) -> None:
+        assert set(FACTS_SCHEMA["required"]) == {"summary", "key_points", "details"}
+
+    def test_a_detail_cannot_come_back_half_formed(self) -> None:
+        item = FACTS_SCHEMA["properties"]["details"]["items"]
+        assert set(item["required"]) == {"label", "value", "kind"}

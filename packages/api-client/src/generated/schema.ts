@@ -1874,6 +1874,21 @@ export interface components {
             /** Platform */
             platform: string;
         };
+        /**
+         * DocumentDetail
+         * @description One specific value the document states.
+         */
+        DocumentDetail: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "person" | "organisation" | "date" | "amount" | "identifier" | "contact" | "other";
+            /** Label */
+            label: string;
+            /** Value */
+            value: string;
+        };
         /** DocumentListResponse */
         DocumentListResponse: {
             /** Documents */
@@ -1888,12 +1903,27 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Details
+             * @default []
+             */
+            details: components["schemas"]["DocumentDetail"][];
+            /**
+             * Details Partial
+             * @default false
+             */
+            details_partial: boolean;
             /** Error */
             error: string | null;
             /** Filename */
             filename: string;
             /** Id */
             id: string;
+            /**
+             * Key Points
+             * @default []
+             */
+            key_points: string[];
             /** Page Count */
             page_count: number | null;
             /** Status */

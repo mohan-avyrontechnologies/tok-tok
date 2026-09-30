@@ -63,17 +63,76 @@ TOP_K = 6
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 400
 
-SUMMARY_SCHEMA: dict[str, Any] = {
+# How much of a document the extraction reads.
+#
+# The summary used to be built from the opening four chunks, which is right
+# for "what is this" and wrong for "what is the account number" — the number
+# is as likely to be on page three as page one. So this reads the whole
+# document up to a budget.
+#
+# Beyond the budget it stops, and says so rather than going quiet: `details`
+# coming back empty has to mean "this document does not contain any" and not
+# "we stopped reading before we got there". A four-hundred-page contract is
+# allowed; pretending we read all of it is not.
+EXTRACT_CHARS = 48_000
+
+# The kinds a detail can be. Deliberately short: a taxonomy with thirty
+# entries produces thirty ways to label the same thing, and a reader scanning
+# for an account number does not care whether the model called it a
+# "reference" or a "policy number".
+DETAIL_KINDS = ("person", "organisation", "date", "amount", "identifier", "contact", "other")
+
+FACTS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "summary": {
             "type": "string",
             "description": (
-                "Two or three sentences saying what this document is and what it covers."
+                "What this document is and what it actually says, in three or "
+                "four sentences. Written for somebody who has not read it."
             ),
         },
+        "key_points": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "The things that would matter a week later, one per entry. "
+                "Obligations, decisions, conditions, deadlines. Not a "
+                "retelling of the table of contents."
+            ),
+        },
+        "details": {
+            "type": "array",
+            "description": (
+                "Specific data written in the document: names, organisations, "
+                "dates, amounts, account and reference numbers, phone numbers "
+                "and email addresses. Only what is actually printed."
+            ),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {
+                        "type": "string",
+                        "description": (
+                            "What this value is, as the document names it — "
+                            "'Account number', 'Policy holder', 'Due date'."
+                        ),
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "The value, copied exactly. Never reformatted.",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": list(DETAIL_KINDS),
+                        "description": "Which sort of thing it is.",
+                    },
+                },
+                "required": ["label", "value", "kind"],
+            },
+        },
     },
-    "required": ["summary"],
+    "required": ["summary", "key_points", "details"],
 }
 
 ANSWER_SCHEMA: dict[str, Any] = {
@@ -96,10 +155,18 @@ ANSWER_SCHEMA: dict[str, Any] = {
     "required": ["found", "answer", "quotes"],
 }
 
-_SUMMARY_SYSTEM = (
-    "You summarise documents. Say what the document is and what it covers, in "
-    "two or three plain sentences. Do not editorialise and do not speculate "
-    "about anything the text does not contain."
+_FACTS_SYSTEM = (
+    "You read a document and report what is in it.\n\n"
+    "Copy values exactly as they are printed. An account number with spaces "
+    "in it keeps the spaces; a date written '3 Mar 2026' stays in those "
+    "words. Reformatting a number is how a digit gets lost, and somebody "
+    "will type what you return into a form.\n\n"
+    "Report only what the document contains. Do not infer a person's role "
+    "that is not stated, do not compute a total that is not printed, and do "
+    "not guess what an unlabelled number refers to — an empty list is a "
+    "correct answer for a document that has none of these, and is far better "
+    "than a plausible invention somebody then relies on.\n\n"
+    "Do not editorialise."
 )
 
 _ANSWER_SYSTEM = (
@@ -340,34 +407,62 @@ class DocumentService:
         # indexed a document reported "0 passages indexed" back to the phone.
         await self.db.flush()
 
-        document.summary = await self._summarise(pieces)
+        await self._read_for_facts(document, text)
         document.status = "ready"
         log.info("documents.ingested", document_id=document.id, chunks=len(pieces), pages=pages)
         return document
 
-    async def _summarise(self, pieces: list[str]) -> str | None:
-        """Two or three sentences, from the front of the document.
+    async def _read_for_facts(self, document: Document, text: str) -> None:
+        """One call for what this is, what matters in it, and what it states.
 
-        The opening chunks rather than the whole text: a title page, an
-        abstract or a first clause say what a document *is* far more reliably
-        than an average over three hundred pages, and this costs one short
-        call instead of a long one.
+        One rather than three. The model is already holding the document;
+        asking it three times for three views of the same text costs three
+        times as much and invites three slightly different readings of it.
+
+        Reads the whole document up to `EXTRACT_CHARS`. The summary this
+        replaces read only the opening four chunks, which answers "what is
+        this" perfectly well and cannot answer "what is the account number"
+        at all — that number is as likely to be on page three as page one.
+
+        A failure here leaves the document fully answerable. Everything the
+        extraction produces is a convenience over text that is already
+        chunked, embedded and searchable, so losing an upload because one
+        call timed out would be the wrong trade — the same reasoning the
+        recordings pipeline uses to keep a transcript whose summary failed.
         """
-        opening = "\n\n".join(pieces[:4])[: CHUNK_CHARS * 4]
+        body = text.strip()
+        if not body:
+            return
+
+        document.details_partial = len(body) > EXTRACT_CHARS
         try:
             result = await self.llm.extract(
-                system=_SUMMARY_SYSTEM,
-                prompt=opening,
-                schema=SUMMARY_SCHEMA,
-                max_tokens=400,
+                system=_FACTS_SYSTEM,
+                prompt=body[:EXTRACT_CHARS],
+                schema=FACTS_SCHEMA,
+                max_tokens=2048,
             )
         except Exception as exc:
-            # A document without a summary is still fully answerable. Losing
-            # the upload over a subtitle would be the wrong trade.
-            log.info("documents.summary_skipped", error=type(exc).__name__)
-            return None
-        summary = str(result.data.get("summary") or "").strip()
-        return summary or None
+            log.info("documents.facts_skipped", error=type(exc).__name__)
+            # Cleared rather than left set: `details_partial` true beside an
+            # empty `details` would read as "we stopped early", when in fact
+            # we never started.
+            document.details_partial = False
+            return
+
+        data = result.data
+        document.summary = str(data.get("summary") or "").strip() or None
+        document.key_points = [
+            point for raw in (data.get("key_points") or []) if (point := str(raw).strip())
+        ]
+        document.details = _clean_details(data.get("details"))
+        log.info(
+            "documents.facts",
+            document_id=document.id,
+            points=len(document.key_points),
+            details=len(document.details),
+            partial=document.details_partial,
+        )
 
     async def ask(self, *, owner_id: str, document_id: str, question: str) -> Answer:
         """Answer from this document, or say that it does not say."""
@@ -474,3 +569,48 @@ class DocumentService:
                 .where(DocumentChunk.document_id == document_id)
             )
         ) or 0
+
+
+def _clean_details(raw: object) -> list[dict[str, str]]:
+    """Keep only details that are actually usable, and a `kind` we recognise.
+
+    Three things are thrown away here, each for its own reason.
+
+    A detail with no value is not a detail. Models occasionally emit a label
+    for a field they went looking for and did not find — "Account number" with
+    an empty string beside it — and showing that on screen reads as an account
+    number the document has, rendered badly.
+
+    An unrecognised `kind` becomes `other` rather than being dropped. The
+    value is still correct and still worth showing; only the icon beside it is
+    in doubt, and discarding a real account number because the model called it
+    a "reference" would lose the thing somebody came for.
+
+    Duplicates go. The same number printed in a header and a footer is one
+    fact, and a list that repeats itself reads as a longer document rather
+    than a repetitive one.
+    """
+    if not isinstance(raw, list):
+        return []
+
+    cleaned: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        value = str(item.get("value") or "").strip()
+        if not label or not value:
+            continue
+
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind not in DETAIL_KINDS:
+            kind = "other"
+
+        key = (label.casefold(), value.casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append({"label": label[:120], "value": value[:400], "kind": kind})
+
+    return cleaned
