@@ -105,6 +105,14 @@ describe('the native version markers', () => {
     expect(config.android.versionCode).toBeGreaterThan(13);
   });
 
+  it('moved again for expo-speech, which is a new native module', () => {
+    // Reading a summary aloud is on-device speech, so it is native code. An
+    // over-the-air update carrying the Read aloud button to a build without
+    // it would render a control that throws on the first press.
+    expect(Number(config.runtimeVersion)).toBeGreaterThan(4);
+    expect(config.android.versionCode).toBeGreaterThan(16);
+  });
+
   it('moved again for the share-intent native change', () => {
     // A new intent filter and a new native module. An update reaching a build
     // without them would render an import screen nothing can ever open.

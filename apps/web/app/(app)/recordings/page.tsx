@@ -19,7 +19,7 @@
  * here rather than after waiting for a feature that is not coming.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Empty, SectionPage } from '@/components/nav/section-page';
 import { Button } from '@/components/ui/button';
@@ -236,6 +236,120 @@ function Detail({
 }) {
   const [audio, setAudio] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const player = useRef<HTMLAudioElement | null>(null);
+
+  // Which language the written half is being shown in. Starts as the one it
+  // was read in, which always exists and never needs fetching.
+  const [shown, setShown] = useState(recording.language);
+  const [translating, setTranslating] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+
+  /**
+   * The summary, points and actions as they should appear right now.
+   *
+   * Falls back to the original whenever a translation has not arrived, so the
+   * screen is never empty while one is being fetched — a person switching
+   * language should see the old words replaced, not a blank.
+   */
+  const reading = useMemo(() => {
+    const translated = recording.translations?.[shown];
+    return {
+      summary: translated?.summary ?? recording.summary ?? '',
+      key_points: translated?.key_points ?? recording.key_points ?? [],
+      action_items: translated?.action_items ?? recording.action_items ?? [],
+    };
+  }, [recording, shown]);
+
+  const chooseLanguage = useCallback(
+    async (tag: string) => {
+      setShown(tag);
+      // Already have it, or it is the original — nothing to fetch.
+      if (tag === recording.language || recording.translations?.[tag]) return;
+      setTranslating(true);
+      await flow.translate(recording.id, tag);
+      setTranslating(false);
+    },
+    [flow, recording.id, recording.language, recording.translations],
+  );
+
+  /**
+   * Read it aloud, using the voices the browser already has.
+   *
+   * No server and no vendor: `speechSynthesis` ships with the browser. The
+   * cost is that which languages exist is the device's business — Hindi is
+   * usually there, Telugu often is not, and a desktop browser carries fewer
+   * voices than a phone. So this looks for a matching voice and says plainly
+   * when there is not one, rather than reading Telugu text aloud in an
+   * English voice, which is worse than silence.
+   */
+  const speak = useCallback(() => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+
+    const text = [reading.summary, ...reading.key_points].filter(Boolean).join('. ');
+    if (!text) return;
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = shown;
+    // Match on the base language: a device with "hi-IN" and one with plain
+    // "hi" should both count as having Hindi.
+    const base = shown.split('-')[0];
+    const voice = window.speechSynthesis
+      .getVoices()
+      .find((v) => v.lang === shown) ??
+      window.speechSynthesis.getVoices().find((v) => v.lang.split('-')[0] === base);
+    if (voice) utterance.voice = voice;
+
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  }, [reading, shown, speaking]);
+
+  /** Whether this browser has any voice for the chosen language. */
+  const hasVoice = useMemo(() => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return false;
+    const base = shown.split('-')[0];
+    return window.speechSynthesis.getVoices().some((v) => v.lang.split('-')[0] === base);
+  }, [shown]);
+
+  /**
+   * Make the browser work out how long a browser-recorded file is.
+   *
+   * `MediaRecorder` writes a WebM meant for streaming: the Segment is marked
+   * unknown-size and no Duration is written, because at the moment it starts
+   * writing it genuinely does not know how long the recording will be. The
+   * file is completely valid and every byte plays — it simply never says how
+   * many bytes there are.
+   *
+   * `<audio>` believes the container, so it reports a duration of `Infinity`,
+   * renders 0:00 / 0:00, and refuses to seek. The recording looks broken and
+   * is not.
+   *
+   * Seeking far past the end forces the browser to scan to the real end and
+   * replace `Infinity` with the true length; it then fires `durationchange`
+   * and we put the playhead back. It is a known trick rather than an elegant
+   * one, and the alternative is rewriting the container server-side on every
+   * upload to fix a number we already know.
+   */
+  const teachItTheLength = useCallback(() => {
+    const element = player.current;
+    if (!element || Number.isFinite(element.duration)) return;
+
+    const settle = () => {
+      if (!Number.isFinite(element.duration)) return;
+      element.removeEventListener('durationchange', settle);
+      // Back to the start, without the seek counting as the person scrubbing.
+      element.currentTime = 0;
+    };
+    element.addEventListener('durationchange', settle);
+    element.currentTime = 1e101;
+  }, []);
+
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(recording.title);
 
@@ -299,8 +413,26 @@ function Detail({
         // Native controls rather than a bespoke player: scrubbing, speed and
         // keyboard access all come free and all work better than a first
         // attempt at rebuilding them.
-        <audio src={audio} controls className="w-full" preload="none" />
+        //
+        // `preload="metadata"`, not "none": with "none" the element knows
+        // nothing until somebody presses play, so it renders 0:00 / 0:00 over
+        // a full-width progress bar and reads as a broken recording before
+        // anybody has touched it.
+        <audio
+          ref={player}
+          src={audio}
+          controls
+          className="w-full"
+          preload="metadata"
+          onLoadedMetadata={teachItTheLength}
+        />
       )}
+      {/* The length we measured when it was recorded, which is the one number
+          here that is always right. The element's own clock is unreliable on
+          a browser-recorded file — see `teachItTheLength`. */}
+      {recording.duration_ms ? (
+        <p className="text-xs text-ink-soft">{formatDuration(recording.duration_ms)} long</p>
+      ) : null}
 
       {recording.status === 'transcribing' && (
         <p className="rounded-lg bg-accent-wash px-4 py-3 text-sm text-accent">
@@ -334,29 +466,68 @@ function Detail({
         </div>
       )}
 
-      {recording.summary && (
-        <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-semibold text-ink">Summary</h2>
-          <p className="text-sm text-ink-mid">{recording.summary}</p>
+      {/* Language, and reading it aloud. Placed above the written half
+          because it changes everything below it. */}
+      {recording.status === 'ready' && recording.summary && (
+        <section className="flex flex-wrap items-center gap-2">
+          {LANGUAGES.map((option) => (
+            <button
+              key={option.code}
+              type="button"
+              onClick={() => void chooseLanguage(option.code)}
+              disabled={translating}
+              className={`rounded-full border px-3 py-1 text-sm disabled:opacity-50 ${
+                shown === option.code
+                  ? 'border-accent bg-accent-wash text-accent'
+                  : 'border-rule text-ink-soft hover:text-ink'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={speak}
+            disabled={translating || !hasVoice}
+            title={hasVoice ? undefined : 'This browser has no voice for that language'}
+            className="rounded-full border border-rule px-3 py-1 text-sm text-ink-soft hover:text-ink disabled:opacity-50"
+          >
+            {speaking ? 'Stop' : 'Read aloud'}
+          </button>
+          {translating && <span className="text-xs text-ink-soft">Translating…</span>}
+          {/* Said rather than left as a dead button somebody keeps pressing.
+              Whether a voice exists is the device's business, not ours. */}
+          {!hasVoice && !translating && (
+            <span className="text-xs text-ink-soft">
+              No {LANGUAGES.find((l) => l.code === shown)?.label} voice on this device.
+            </span>
+          )}
         </section>
       )}
 
-      {!!recording.key_points?.length && (
+      {reading.summary && (
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-semibold text-ink">Summary</h2>
+          <p className="text-sm text-ink-mid">{reading.summary}</p>
+        </section>
+      )}
+
+      {!!reading.key_points.length && (
         <section className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold text-ink">Important points</h2>
           <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-ink-mid">
-            {recording.key_points.map((point, index) => (
+            {reading.key_points.map((point, index) => (
               <li key={index}>{point}</li>
             ))}
           </ul>
         </section>
       )}
 
-      {!!recording.action_items?.length && (
+      {!!reading.action_items.length && (
         <section className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold text-ink">Action items</h2>
           <ul className="flex flex-col gap-2">
-            {recording.action_items.map((item, index) => (
+            {reading.action_items.map((item, index) => (
               <li key={index} className="rounded-lg border border-rule bg-surface p-3">
                 <p className="text-sm text-ink">{item.what}</p>
                 <p className="mt-0.5 text-xs text-ink-soft">

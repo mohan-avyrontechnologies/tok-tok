@@ -63,6 +63,13 @@ export interface Segment {
   text: string;
 }
 
+/** Summary, points and actions — the parts that can be translated. */
+export interface Reading {
+  summary: string;
+  key_points: string[];
+  action_items: ActionItem[];
+}
+
 export interface Recording {
   id: string;
   kind: 'meeting' | 'call';
@@ -78,6 +85,11 @@ export interface Recording {
   segments?: Segment[];
   key_points?: string[];
   action_items?: ActionItem[];
+  /**
+   * The same reading in other languages, keyed by BCP-47 tag. A language that
+   * has never been asked for is simply absent.
+   */
+  translations?: Record<string, Reading>;
 }
 
 export type Stage = 'idle' | 'recording' | 'saving';
@@ -584,6 +596,36 @@ export function useRecordings() {
     [watch],
   );
 
+  /**
+   * Ask for this reading in another language.
+   *
+   * Cached on the server per language, so returning to one costs nothing. The
+   * transcript is deliberately not translated — it is the record of what was
+   * said, in the words it was said in.
+   */
+  const translate = useCallback(
+    async (id: string, language: string): Promise<boolean> => {
+      setError(null);
+      try {
+        const result = await api.POST('/v1/recordings/{recording_id}/translate', {
+          params: { path: { recording_id: id } },
+          body: { language },
+        });
+        if (result.error || !result.data) {
+          setError(errorMessage(result.error, 'That could not be translated.'));
+          return false;
+        }
+        const recording = result.data as Recording;
+        setRecordings((current) => current.map((r) => (r.id === id ? recording : r)));
+        return true;
+      } catch {
+        setError(UNREACHABLE);
+        return false;
+      }
+    },
+    [],
+  );
+
   const rename = useCallback(async (id: string, title: string) => {
     // Renamed on screen first: the person typed it, and waiting on a round
     // trip to see their own words reads as the edit not saving.
@@ -622,6 +664,7 @@ export function useRecordings() {
     cancel,
     importShared,
     retry,
+    translate,
     startCall,
     stopCall,
     callLanguage,

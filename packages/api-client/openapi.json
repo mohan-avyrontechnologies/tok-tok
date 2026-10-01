@@ -2437,6 +2437,12 @@
               }
             ],
             "title": "Transcript"
+          },
+          "translations": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Translations",
+            "type": "object"
           }
         },
         "required": [
@@ -3590,6 +3596,22 @@
           "stub"
         ],
         "title": "TranscriptOut",
+        "type": "object"
+      },
+      "TranslateRecordingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "language": {
+            "maxLength": 16,
+            "minLength": 2,
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "language"
+        ],
+        "title": "TranslateRecordingRequest",
         "type": "object"
       },
       "TranslateRequest": {
@@ -7721,6 +7743,64 @@
           }
         ],
         "summary": "Read a recording again",
+        "tags": [
+          "recordings"
+        ]
+      }
+    },
+    "/v1/recordings/{recording_id}/translate": {
+      "post": {
+        "description": "The summary, points and actions in another language.\n\nThe transcript is not translated — it is the record of what was said, in\nthe words it was said in.\n\nCached per language on the recording, so switching back and forth costs\none model call per language rather than one per look.",
+        "operationId": "translate_recording_v1_recordings__recording_id__translate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRecordingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read it in another language",
         "tags": [
           "recordings"
         ]

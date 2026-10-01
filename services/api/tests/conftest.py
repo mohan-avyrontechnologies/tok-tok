@@ -250,8 +250,18 @@ async def client(clean_state: None) -> AsyncIterator[AsyncClient]:
 
     ``LifespanManager`` runs startup and shutdown so the database engine and
     Redis client exist, exactly as they would in production.
+
+    With one deliberate difference: no embedded worker. Tests that need a job
+    to have run call the task directly, which is both faster and the only way
+    to assert on its result — a queue consumer racing the assertions would
+    make them flaky and prove nothing about the job either way.
+
+    Honoured whatever `TOKTOK_RUN_WORKER_IN_API` says, so a developer whose
+    `.env` turns the worker on for local use does not thereby start one inside
+    every test.
     """
-    app = create_app(sio=sio)
+    settings = get_settings().model_copy(update={"run_worker_in_api": False})
+    app = create_app(settings=settings, sio=sio)
     async with LifespanManager(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http:

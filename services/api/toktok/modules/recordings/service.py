@@ -22,6 +22,7 @@ occupying a worker is a worker not serving anybody else.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import Any
 
 from sqlalchemy import select
@@ -115,6 +116,29 @@ SUMMARY_SCHEMA: dict[str, Any] = {
     },
     "required": ["summary", "key_points", "action_items"],
 }
+
+
+def _translate_system(language: str) -> str:
+    """Translate a reading that has already been made.
+
+    Deliberately not "summarise again in another language": the summary was
+    judged once and a second judgement would quietly disagree with the first,
+    so the same meeting would say different things depending on which language
+    somebody happened to be reading it in.
+
+    Names stay as they are. Transliterating a person into another script makes
+    them unsearchable and occasionally makes them somebody else.
+    """
+    return (
+        "You translate a meeting summary that has already been written.\n\n"
+        f"Translate every string into {language}. Keep the same number of key "
+        "points and the same number of action items, in the same order — you "
+        "are translating a document, not rewriting one.\n\n"
+        "Leave people's names, company names and product names in their "
+        "original form. Leave dates and amounts as they are written. If a "
+        "field is null, it stays null — an unstated deadline must not become "
+        "a translated guess at one."
+    )
 
 
 def _summary_system(language: str) -> str:
@@ -338,6 +362,63 @@ class RecordingService:
             points=len(recording.key_points),
             actions=len(recording.action_items),
         )
+        return recording
+
+    async def translate(self, *, owner_id: str, recording_id: str, language: str) -> Recording:
+        """The same reading, in another language.
+
+        Only the short parts — summary, key points, action items. The
+        transcript stays in the words it was spoken in, because that is what a
+        transcript is for; a translated one is a different document and
+        pretending otherwise is how a quote gets attributed to somebody who
+        never said it.
+
+        Cached on the row. A person comparing two languages flips between them
+        several times, and each flip would otherwise be a model call.
+        """
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+        if recording.status != "ready" or not recording.summary:
+            raise ValidationError("That recording has not been read yet.")
+
+        # Asking for the language it is already in is not an error, and not a
+        # model call either.
+        if language == recording.language or language in recording.translations:
+            return recording
+
+        payload = {
+            "summary": recording.summary,
+            "key_points": recording.key_points,
+            "action_items": recording.action_items,
+        }
+        try:
+            result = await self.llm.extract(
+                system=_translate_system(language),
+                prompt=json.dumps(payload, ensure_ascii=False),
+                schema=SUMMARY_SCHEMA,
+                max_tokens=2048,
+            )
+        except ProviderError as exc:
+            raise ValidationError(str(exc)) from exc
+        except Exception as exc:
+            raise ValidationError(
+                f"That could not be translated ({type(exc).__name__})."
+            ) from exc
+
+        data = result.data
+        # Reassigned rather than mutated: SQLAlchemy does not see an in-place
+        # change to a JSONB dict, and the write would be silently dropped.
+        recording.translations = {
+            **recording.translations,
+            language: {
+                "summary": str(data.get("summary") or "").strip(),
+                "key_points": [str(p) for p in (data.get("key_points") or []) if str(p).strip()],
+                "action_items": [
+                    item for item in (data.get("action_items") or []) if isinstance(item, dict)
+                ],
+            },
+        }
+        await self.db.flush()
+        log.info("recordings.translated", recording_id=recording.id, language=language)
         return recording
 
     # -- the rest ---------------------------------------------------------

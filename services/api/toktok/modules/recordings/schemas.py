@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -45,6 +45,9 @@ class RecordingOut(BaseModel):
     summary: str | None = None
     segments: list[Segment] = []
     key_points: list[str] = []
+    # The same reading in other languages, keyed by BCP-47 tag. Absent
+    # languages simply have not been asked for yet.
+    translations: dict[str, Any] = {}
     action_items: list[ActionItem] = []
 
 
@@ -79,6 +82,14 @@ class AttachRecordingRequest(BaseModel):
     # What the recorder measured. Storage knows the byte count but not how
     # long anybody spoke for.
     duration_ms: int | None = None
+
+
+class TranslateRecordingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # A BCP-47 tag the app offers. Validated against the supported set by the
+    # service rather than by a Literal here, so adding a language is one list.
+    language: Annotated[str, Field(min_length=2, max_length=16)]
 
 
 class RenameRecordingRequest(BaseModel):

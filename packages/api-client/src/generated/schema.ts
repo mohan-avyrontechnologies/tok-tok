@@ -1180,6 +1180,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/recordings/{recording_id}/translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read it in another language
+         * @description The summary, points and actions in another language.
+         *
+         *     The transcript is not translated — it is the record of what was said, in
+         *     the words it was said in.
+         *
+         *     Cached per language on the recording, so switching back and forth costs
+         *     one model call per language rather than one per look.
+         */
+        post: operations["translate_recording_v1_recordings__recording_id__translate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/reminders": {
         parameters: {
             query?: never;
@@ -2302,6 +2328,13 @@ export interface components {
             title: string;
             /** Transcript */
             transcript?: string | null;
+            /**
+             * Translations
+             * @default {}
+             */
+            translations: {
+                [key: string]: unknown;
+            };
         };
         /** RecurrenceIn */
         RecurrenceIn: {
@@ -2814,6 +2847,11 @@ export interface components {
             text: string;
             /** Translated */
             translated: boolean;
+        };
+        /** TranslateRecordingRequest */
+        TranslateRecordingRequest: {
+            /** Language */
+            language: string;
         };
         /** TranslateRequest */
         TranslateRequest: {
@@ -5185,6 +5223,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_recording_v1_recordings__recording_id__translate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslateRecordingRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

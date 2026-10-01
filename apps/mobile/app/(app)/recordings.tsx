@@ -18,11 +18,12 @@
  * cellular call audio. They arrive instead through the share sheet, from a
  * recording the phone's own dialer made — see `import-call.tsx`.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { useAudioPlayer } from 'expo-audio';
+import * as Speech from 'expo-speech';
 
 import { Button, EmptyState, Screen } from '@/components/ui';
 import { callCaptureState, type CallCaptureState } from '@/lib/call-capture';
@@ -447,6 +448,78 @@ function Detail({
   const [playing, setPlaying] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
+  // Which language the written half is shown in. Starts as the one it was
+  // read in, which always exists and never needs fetching.
+  const [shown, setShown] = useState(recording.language);
+  const [translating, setTranslating] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voices, setVoices] = useState<string[]>([]);
+
+  // Which languages this phone can actually speak. Asked once: the answer is
+  // a property of the device, not of the recording.
+  useEffect(() => {
+    void Speech.getAvailableVoicesAsync()
+      .then((list) => setVoices(list.map((v) => v.language)))
+      .catch(() => setVoices([]));
+  }, []);
+
+  /**
+   * The reading as it should appear now.
+   *
+   * Falls back to the original whenever a translation has not arrived, so
+   * switching language replaces the words rather than briefly emptying the
+   * screen.
+   */
+  const reading = useMemo(() => {
+    const translated = recording.translations?.[shown];
+    return {
+      summary: translated?.summary ?? recording.summary ?? '',
+      key_points: translated?.key_points ?? recording.key_points ?? [],
+      action_items: translated?.action_items ?? recording.action_items ?? [],
+    };
+  }, [recording, shown]);
+
+  const hasVoice = voices.some((tag) => tag.split('-')[0] === shown.split('-')[0]);
+
+  const chooseLanguage = useCallback(
+    async (tag: string) => {
+      setShown(tag);
+      if (tag === recording.language || recording.translations?.[tag]) return;
+      setTranslating(true);
+      await flow.translate(recording.id, tag);
+      setTranslating(false);
+    },
+    [flow, recording.id, recording.language, recording.translations],
+  );
+
+  /**
+   * Read it aloud with the voices the phone already has.
+   *
+   * On-device, so no vendor and no cost — and the limit that comes with that
+   * is honest rather than hidden: which languages exist is the handset's
+   * business. A phone with no Telugu voice says so instead of reading Telugu
+   * words in an English accent, which is worse than silence.
+   */
+  const speak = useCallback(() => {
+    if (speaking) {
+      void Speech.stop();
+      setSpeaking(false);
+      return;
+    }
+    const text = [reading.summary, ...reading.key_points].filter(Boolean).join('. ');
+    if (!text) return;
+    setSpeaking(true);
+    Speech.speak(text, {
+      language: shown,
+      onDone: () => setSpeaking(false),
+      onStopped: () => setSpeaking(false),
+      onError: () => setSpeaking(false),
+    });
+  }, [reading, shown, speaking]);
+
+  // Nothing should keep talking after the screen it belongs to is gone.
+  useEffect(() => () => void Speech.stop(), []);
+
   useEffect(() => {
     void flow.playbackUrl(recording.id).then(setAudio);
   }, [flow, recording.id]);
@@ -495,7 +568,17 @@ function Detail({
         </Text>
 
         {audio && (
-          <Button label={playing ? 'Pause' : 'Play recording'} variant="ghost" onPress={toggle} />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[3] }}>
+            <Button label={playing ? 'Pause' : 'Play recording'} variant="ghost" onPress={toggle} />
+            {/* The length measured when it was recorded, which is the one
+                number here that is always right — a container's own clock can
+                be absent or wrong, and this one was counted by us. */}
+            {recording.duration_ms ? (
+              <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                {formatDuration(recording.duration_ms)}
+              </Text>
+            ) : null}
+          </View>
         )}
 
         {recording.status === 'transcribing' && (
@@ -545,17 +628,70 @@ function Detail({
           </View>
         )}
 
-        {recording.summary ? (
+        {/* Language, and reading it aloud. Above the written half because it
+            changes everything below it. */}
+        {recording.status === 'ready' && recording.summary ? (
+          <View style={{ gap: theme.space[2] }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
+              {LANGUAGES.map((option) => {
+                const selected = shown === option.code;
+                return (
+                  <Pressable
+                    key={option.code}
+                    onPress={() => void chooseLanguage(option.code)}
+                    disabled={translating}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected, disabled: translating }}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: selected ? theme.color.accent : theme.color.rule,
+                      backgroundColor: selected ? theme.color.accentWash : 'transparent',
+                      borderRadius: 999,
+                      paddingVertical: theme.space[1],
+                      paddingHorizontal: theme.space[3],
+                      opacity: translating ? 0.5 : 1,
+                    }}
+                  >
+                    <Text
+                      style={[
+                        typeScale.caption,
+                        { color: selected ? theme.color.accent : theme.color.inkSoft },
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Button
+                label={speaking ? 'Stop' : 'Read aloud'}
+                variant="ghost"
+                disabled={translating || !hasVoice}
+                onPress={speak}
+              />
+            </View>
+            {translating ? (
+              <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>Translating…</Text>
+            ) : !hasVoice ? (
+              // Said, rather than left as a dead button somebody keeps pressing.
+              <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                No {LANGUAGES.find((l) => l.code === shown)?.label} voice on this phone.
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {reading.summary ? (
           <Section title="Summary">
             <Text style={[typeScale.body, { color: theme.color.inkMid }]}>
-              {recording.summary}
+              {reading.summary}
             </Text>
           </Section>
         ) : null}
 
-        {recording.key_points?.length ? (
+        {reading.key_points.length ? (
           <Section title="Important points">
-            {recording.key_points.map((point, index) => (
+            {reading.key_points.map((point, index) => (
               <Text key={index} style={[typeScale.body, { color: theme.color.inkMid }]}>
                 • {point}
               </Text>
@@ -563,9 +699,9 @@ function Detail({
           </Section>
         ) : null}
 
-        {recording.action_items?.length ? (
+        {reading.action_items.length ? (
           <Section title="Action items">
-            {recording.action_items.map((item, index) => (
+            {reading.action_items.map((item, index) => (
               <View
                 key={index}
                 style={{

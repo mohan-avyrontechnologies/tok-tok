@@ -46,6 +46,18 @@ export interface Recording {
   segments?: Segment[];
   key_points?: string[];
   action_items?: ActionItem[];
+  /**
+   * The same reading in other languages, keyed by BCP-47 tag. A language that
+   * has never been asked for is simply absent.
+   */
+  translations?: Record<string, Reading>;
+}
+
+/** Summary, points and actions — the parts that can be translated. */
+export interface Reading {
+  summary: string;
+  key_points: string[];
+  action_items: ActionItem[];
 }
 
 export type Stage = 'idle' | 'recording' | 'saving';
@@ -270,6 +282,32 @@ export function useRecordings() {
     [watch],
   );
 
+  /**
+   * Ask for this reading in another language.
+   *
+   * Cached server-side per language, so the second visit to a language costs
+   * nothing. Returns the whole recording because the response carries every
+   * translation, not just the one requested.
+   */
+  const translate = useCallback(
+    async (id: string, language: string): Promise<boolean> => {
+      setError(null);
+      const { data, error: failure } = await api.POST(
+        '/v1/recordings/{recording_id}/translate',
+        { params: { path: { recording_id: id } }, body: { language } },
+      );
+      if (failure || !data) {
+        setError(errorMessage(failure, 'That could not be translated.'));
+        return false;
+      }
+      setRecordings((current) =>
+        current.map((r) => (r.id === id ? (data as Recording) : r)),
+      );
+      return true;
+    },
+    [],
+  );
+
   const remove = useCallback(async (id: string) => {
     setRecordings((current) => current.filter((r) => r.id !== id));
     await api.DELETE('/v1/recordings/{recording_id}', {
@@ -289,6 +327,7 @@ export function useRecordings() {
     stop,
     cancel,
     retry,
+    translate,
     open,
     playbackUrl,
     rename,

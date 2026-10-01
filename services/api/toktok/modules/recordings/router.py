@@ -29,6 +29,7 @@ from toktok.modules.recordings.schemas import (
     Segment,
     StartRecordingRequest,
     StartRecordingResponse,
+    TranslateRecordingRequest,
 )
 from toktok.modules.recordings.service import RecordingService
 from toktok.providers.interfaces import LlmProvider, StorageProvider
@@ -70,6 +71,10 @@ def _out(recording: Recording, *, full: bool) -> RecordingOut:
         out.segments = [Segment(**s) for s in recording.segments if isinstance(s, dict)]
         out.key_points = [str(p) for p in recording.key_points]
         out.action_items = [ActionItem(**a) for a in recording.action_items if isinstance(a, dict)]
+        # Sent whole rather than one language at a time: it is a handful of
+        # short strings, and having them all means switching language on screen
+        # needs no round trip at all once each has been asked for once.
+        out.translations = recording.translations
     else:
         # The summary is the one thing a list genuinely wants — it is what
         # tells somebody which meeting this was.
@@ -154,6 +159,31 @@ async def retry_recording(
     recording = await service.retry(owner_id=user_id, recording_id=recording_id)
     await enqueue(TRANSCRIBE_RECORDING, recording.id)
     return _out(recording, full=False)
+
+
+@router.post(
+    "/{recording_id}/translate",
+    response_model=RecordingOut,
+    summary="Read it in another language",
+)
+async def translate_recording(
+    recording_id: str,
+    body: TranslateRecordingRequest,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> RecordingOut:
+    """The summary, points and actions in another language.
+
+    The transcript is not translated — it is the record of what was said, in
+    the words it was said in.
+
+    Cached per language on the recording, so switching back and forth costs
+    one model call per language rather than one per look.
+    """
+    recording = await service.translate(
+        owner_id=user_id, recording_id=recording_id, language=body.language
+    )
+    return _out(recording, full=True)
 
 
 @router.get("", response_model=RecordingListResponse, summary="Your recordings")

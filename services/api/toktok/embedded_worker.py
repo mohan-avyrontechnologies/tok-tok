@@ -105,8 +105,25 @@ def start(settings: Settings) -> tuple[Worker, asyncio.Task[None]]:
 
 
 async def stop(worker: Worker, task: asyncio.Task[None]) -> None:
-    """Let an in-flight job finish, then stop consuming."""
+    """Let an in-flight job finish, then stop consuming.
+
+    `AttributeError` is suppressed for one specific reason, and only on the
+    way out. arq's `close()` contains:
+
+        if not self._handle_signals:
+            self.handle_sig(signal.SIGUSR1)
+
+    — so the branch runs *because* we asked it not to install signal handlers,
+    which is right for a worker living inside the API. `SIGUSR1` does not
+    exist on Windows, so every shutdown there raises while tearing down a
+    worker that has already stopped.
+
+    On Linux, where this deploys, the line is harmless and nothing is
+    suppressed. On a developer's Windows machine it would otherwise print a
+    traceback on every restart and fail every test that builds the app.
+    """
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
-    await worker.close()
+    with contextlib.suppress(AttributeError):
+        await worker.close()

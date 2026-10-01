@@ -793,6 +793,17 @@ class Recording(Base, TimestampMixin):
     # language anybody spoke. A meeting held in Telugu can be explained in
     # English, and that is the point of asking.
     language: Mapped[str] = mapped_column(String(16), default="en-IN", nullable=False)
+    # The same reading, in other languages, keyed by BCP-47 tag:
+    # {"hi-IN": {"summary": ..., "key_points": [...], "action_items": [...]}}.
+    #
+    # Kept rather than translated each time it is asked for. Translating is a
+    # model call, and somebody switching between two languages to compare them
+    # should pay for each once rather than once per glance.
+    #
+    # Only the short parts are here. The transcript is deliberately absent: it
+    # is the record of what was actually said, in the words it was said in,
+    # and a translated transcript is a different document under the same name.
+    translations: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     # --- what was read out of it ---
     transcript: Mapped[str | None] = mapped_column(Text)

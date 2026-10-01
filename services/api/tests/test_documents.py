@@ -226,7 +226,9 @@ class TestCleaningExtractedDetails:
         Shown, it reads as an account number the document has and we rendered
         badly — which is worse than not listing it.
         """
-        assert _clean_details([{"label": "Account number", "value": "", "kind": "identifier"}]) == []
+        assert (
+            _clean_details([{"label": "Account number", "value": "", "kind": "identifier"}]) == []
+        )
 
     def test_a_value_with_no_label_is_dropped(self) -> None:
         # A number with nothing saying what it is cannot be acted on.
