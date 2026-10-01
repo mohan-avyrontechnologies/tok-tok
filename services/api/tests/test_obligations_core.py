@@ -1,0 +1,368 @@
+"""The state machine and the reminder policy, with no database in sight.
+
+Two things are being protected here.
+
+The first is the lifecycle: an obligation must not be able to reach a state by
+a route nobody designed, and a finished one must never acquire new reminders.
+
+The second is **restraint**, and it is the one that decides whether anybody
+leaves this feature switched on. An assistant that turns ordinary
+conversation into reminders gets muted, and a muted assistant reminds nobody
+of anything. So the negative corpus below is not a nice-to-have — it is the
+test that matters most in this file.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+import pytest
+
+from toktok.core.commitments import triage
+from toktok.core.obligations import (
+    DEFAULT_POLICY,
+    LIVE,
+    TERMINAL,
+    IllegalTransitionError,
+    Policy,
+    deadline_reminders,
+    defer_past_quiet,
+    due_soon_at,
+    is_quiet,
+    next_nudge_at,
+    next_overdue_at,
+    next_state,
+    schedule_for,
+    with_event,
+)
+
+NOW = dt.datetime(2026, 10, 1, 9, 0, tzinfo=dt.UTC)
+
+
+# ---------------------------------------------------------------- the gate
+
+
+class TestAssignmentDetection:
+    """The gap that made Example 1 fail at step one.
+
+    "Please complete this task by tomorrow at 11:00 AM" has no question mark,
+    no opening interrogative and no first-person commitment, so the old gate
+    returned nothing and the message never reached a model.
+    """
+
+    def test_the_example_from_the_specification(self) -> None:
+        assert "assignment" in triage("Please complete this task by tomorrow at 11:00 AM").kinds
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Please review the deck",
+            "Can you send me the report",
+            "Could you look at the migration",
+            "I need you to finish the login screen",
+            "Make sure you deploy before the demo",
+            "You need to update the dependencies",
+            "Kindly share the invoice",
+            "This one is assigned to you",
+        ],
+    )
+    def test_the_many_ways_people_ask(self, text: str) -> None:
+        assert "assignment" in triage(text).kinds
+
+    def test_an_assignment_needs_no_deadline(self) -> None:
+        """Deliberately unlike `promise`.
+
+        A promise with no deadline gives us nothing to remind anybody at. An
+        assignment with no deadline still needs an answer, and the deadline
+        often arrives in the reply.
+        """
+        assert "assignment" in triage("Please take a look at this when you can").kinds
+
+    def test_a_hypothetical_ask_is_not_an_assignment(self) -> None:
+        assert "assignment" not in triage("If you could maybe look at it sometime").kinds
+
+
+class TestCompletionDetection:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "I finished the database work",
+            "done with the frontend",
+            "I have completed the migration",
+            "I've deployed it",
+            "it's live now",
+            "sent it over",
+        ],
+    )
+    def test_work_reported_as_finished(self, text: str) -> None:
+        assert "completion" in triage(text).kinds
+
+    def test_a_report_about_the_past_is_not_a_completion(self) -> None:
+        """ "I sent it yesterday" is history, not the closing of something open.
+
+        Treating it as a completion would silently stop reminders for work
+        that is still outstanding.
+        """
+        assert "completion" not in triage("I sent it yesterday as agreed").kinds
+
+    def test_a_future_promise_is_not_a_completion(self) -> None:
+        kinds = triage("I will finish it by tomorrow").kinds
+        assert "completion" not in kinds
+        assert "promise" in kinds
+
+
+class TestCancellationDetection:
+    @pytest.mark.parametrize(
+        "text", ["never mind, drop it", "cancel that please", "this is no longer needed"]
+    )
+    def test_calling_something_off(self, text: str) -> None:
+        assert "cancellation" in triage(text).kinds
+
+
+class TestOrdinaryConversationProducesNothing:
+    """The safety requirement, as a corpus.
+
+    Every line here is a real shape of chat. Any one of them producing a kind
+    means somebody gets a reminder about nothing, and the second time that
+    happens they turn the feature off.
+    """
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "haha that is funny",
+            "see you at lunch",
+            "good morning everyone",
+            "thanks, appreciated",
+            "I am on my way",
+            "the weather is terrible today",
+            "congratulations on the launch",
+            "sorry I'm in a meeting right now",
+            "let me know how it goes",  # not an ask of anybody in particular
+            "that makes sense to me",
+            "ok",
+            "👍",
+            "I think the design looks better in blue",
+            "we had a good quarter",
+            "I was going to say the same thing",
+        ],
+    )
+    def test_nothing_is_detected(self, text: str) -> None:
+        assert triage(text).kinds == frozenset()
+
+
+# ------------------------------------------------------- the state machine
+
+
+class TestTheLifecycle:
+    def test_example_one_end_to_end(self) -> None:
+        """Assignment, silence, acceptance with a deadline, completion."""
+        state: Any = "waiting_for_response"
+        state = next_state(state, "promised")
+        assert state == "promised"
+        state = next_state(state, "deadline_approaching")
+        assert state == "due_soon"
+        state = next_state(state, "completed")
+        assert state == "completed"
+
+    def test_a_bare_acceptance_lands_on_accepted(self) -> None:
+        # "Ok, will do" — the deadline is inherited from the assignment.
+        assert next_state("waiting_for_response", "accepted") == "accepted"
+
+    def test_a_deadline_stated_later_moves_accepted_to_promised(self) -> None:
+        assert next_state("accepted", "promised") == "promised"
+
+    def test_silence_ends_at_unacknowledged_not_in_a_loop(self) -> None:
+        assert next_state("waiting_for_response", "nudge_cap_reached") == "unacknowledged"
+
+    def test_a_missed_deadline_becomes_overdue_then_abandoned(self) -> None:
+        assert next_state("promised", "deadline_passed") == "overdue"
+        assert next_state("overdue", "overdue_cap_reached") == "abandoned"
+
+    def test_overdue_work_can_still_be_completed(self) -> None:
+        assert next_state("overdue", "completed") == "completed"
+
+    def test_work_can_be_finished_without_ever_replying(self) -> None:
+        # Somebody who just does the thing has not done something anomalous.
+        assert next_state("waiting_for_response", "completed") == "completed"
+
+    @pytest.mark.parametrize("state", sorted(LIVE))
+    def test_anything_live_can_be_cancelled_or_reassigned(self, state: Any) -> None:
+        assert next_state(state, "cancelled") == "cancelled"
+        assert next_state(state, "reassigned") == "reassigned"
+
+    @pytest.mark.parametrize("state", sorted(TERMINAL))
+    def test_nothing_finished_can_be_moved(self, state: Any) -> None:
+        """An ending is an ending.
+
+        Without this a model that decides a completed task was just accepted
+        would quietly resurrect it, and the owner would be reminded about work
+        they finished last week.
+        """
+        for event in ("accepted", "promised", "completed", "deadline_passed"):
+            with pytest.raises(IllegalTransitionError):
+                next_state(state, event)
+
+    def test_an_unrelated_reply_has_no_event_at_all(self) -> None:
+        """The protection that matters most.
+
+        "Sorry, I'm in a meeting" must not accept a task. There is no event
+        for it — the gate finds nothing, so nothing is applied, so the
+        obligation stays `waiting_for_response` and keeps nudging.
+        """
+        assert triage("Sorry, I'm in a meeting right now").kinds == frozenset()
+
+    def test_a_new_phase_starts_its_reminder_count_over(self) -> None:
+        # Carrying the waiting-for-response count into the deadline reminders
+        # would silence them before they began.
+        moved = with_event(
+            schedule_for(
+                state="waiting_for_response",
+                created_at=NOW,
+                deadline_at=None,
+                reminder_count=3,
+                now=NOW,
+            ),
+            "promised",
+        )
+        assert moved.state == "promised"
+        assert moved.reminder_count == 0
+
+
+# ----------------------------------------------------------- the reminders
+
+
+class TestWaitingForResponseNudges:
+    def test_the_first_nudge_is_not_immediate(self) -> None:
+        """Most questions are answered in minutes and deserve no reminder."""
+        assert next_nudge_at(created_at=NOW, count=0) == NOW + dt.timedelta(minutes=20)
+
+    def test_then_every_thirty_minutes(self) -> None:
+        assert next_nudge_at(created_at=NOW, count=1) == NOW + dt.timedelta(minutes=50)
+        assert next_nudge_at(created_at=NOW, count=2) == NOW + dt.timedelta(minutes=80)
+        assert next_nudge_at(created_at=NOW, count=3) == NOW + dt.timedelta(minutes=110)
+
+    def test_it_stops_after_four(self) -> None:
+        assert next_nudge_at(created_at=NOW, count=4) is None
+
+    def test_reaching_the_cap_escalates_exactly_once(self) -> None:
+        spent = schedule_for(
+            state="waiting_for_response",
+            created_at=NOW,
+            deadline_at=None,
+            reminder_count=DEFAULT_POLICY.max_nudges,
+            now=NOW,
+        )
+        assert spent.next_reminder_at is None
+        assert spent.escalate is True
+
+    def test_the_whole_window_is_about_two_hours(self) -> None:
+        # Long enough to be sure it was seen; short enough that nobody mutes.
+        last = next_nudge_at(created_at=NOW, count=DEFAULT_POLICY.max_nudges - 1)
+        assert last is not None
+        assert last - NOW <= dt.timedelta(hours=2)
+
+
+class TestDeadlineReminders:
+    def test_three_touches_at_widening_distance(self) -> None:
+        deadline = NOW + dt.timedelta(days=3)
+        assert len(deadline_reminders(deadline_at=deadline, now=NOW)) == 3
+
+    def test_lead_times_already_past_are_dropped(self) -> None:
+        """A "due in 24 hours" reminder sent an hour before is worse than none."""
+        deadline = NOW + dt.timedelta(hours=3)
+        due = deadline_reminders(deadline_at=deadline, now=NOW)
+        assert all(at > NOW for at in due)
+        assert len(due) == 2  # the 24-hour one is gone
+
+    def test_a_close_deadline_gets_one_reminder_not_three(self) -> None:
+        deadline = NOW + dt.timedelta(minutes=10)
+        assert deadline_reminders(deadline_at=deadline, now=NOW) == [deadline]
+
+    def test_a_deadline_already_past_schedules_nothing(self) -> None:
+        assert deadline_reminders(deadline_at=NOW - dt.timedelta(hours=1), now=NOW) == []
+
+    def test_an_agreement_with_no_deadline_schedules_nothing(self) -> None:
+        plan = schedule_for(
+            state="accepted", created_at=NOW, deadline_at=None, reminder_count=0, now=NOW
+        )
+        assert plan.next_reminder_at is None
+
+
+class TestOverdueNudges:
+    def test_three_steps_then_silence(self) -> None:
+        deadline = NOW
+        assert next_overdue_at(deadline_at=deadline, count=0) == NOW + dt.timedelta(minutes=15)
+        assert next_overdue_at(deadline_at=deadline, count=1) == NOW + dt.timedelta(hours=2)
+        assert next_overdue_at(deadline_at=deadline, count=2) == NOW + dt.timedelta(days=1)
+        assert next_overdue_at(deadline_at=deadline, count=3) is None
+
+    def test_running_out_escalates(self) -> None:
+        spent = schedule_for(
+            state="overdue",
+            created_at=NOW,
+            deadline_at=NOW,
+            reminder_count=DEFAULT_POLICY.max_overdue_nudges,
+            now=NOW,
+        )
+        assert spent.next_reminder_at is None
+        assert spent.escalate is True
+
+
+class TestQuietHours:
+    @pytest.mark.parametrize("hour", [21, 23, 0, 3, 7])
+    def test_the_night_is_quiet(self, hour: int) -> None:
+        assert is_quiet(NOW.replace(hour=hour))
+
+    @pytest.mark.parametrize("hour", [8, 12, 17, 20])
+    def test_the_day_is_not(self, hour: int) -> None:
+        assert not is_quiet(NOW.replace(hour=hour))
+
+    def test_something_due_at_night_is_deferred_to_morning(self) -> None:
+        """Deferred, never dropped. A missed deadline still exists at eight."""
+        at_two_am = NOW.replace(hour=2, minute=30)
+        assert defer_past_quiet(at_two_am) == at_two_am.replace(hour=8, minute=0, second=0)
+
+    def test_something_due_late_evening_waits_for_the_next_morning(self) -> None:
+        at_ten_pm = NOW.replace(hour=22, minute=15)
+        deferred = defer_past_quiet(at_ten_pm)
+        assert deferred.hour == 8
+        assert deferred.date() == (NOW + dt.timedelta(days=1)).date()
+
+    def test_daytime_is_never_moved(self) -> None:
+        midday = NOW.replace(hour=12)
+        assert defer_past_quiet(midday) == midday
+
+    def test_nothing_is_ever_moved_earlier(self) -> None:
+        for hour in range(24):
+            moment = NOW.replace(hour=hour)
+            assert defer_past_quiet(moment) >= moment
+
+
+class TestFinishedWorkStopsReminding:
+    @pytest.mark.parametrize("state", sorted(TERMINAL))
+    def test_a_terminal_state_schedules_nothing(self, state: Any) -> None:
+        plan = schedule_for(
+            state=state,
+            created_at=NOW,
+            deadline_at=NOW + dt.timedelta(days=1),
+            reminder_count=0,
+            now=NOW,
+        )
+        assert plan.next_reminder_at is None
+        assert plan.escalate is False
+
+
+class TestThePolicyIsTunable:
+    def test_intervals_come_from_the_policy_object(self) -> None:
+        # The whole point of the dataclass: these move without a deploy.
+        impatient = Policy(first_nudge=dt.timedelta(minutes=5), max_nudges=1)
+        assert next_nudge_at(created_at=NOW, count=0, policy=impatient) == NOW + dt.timedelta(
+            minutes=5
+        )
+        assert next_nudge_at(created_at=NOW, count=1, policy=impatient) is None
+
+    def test_due_soon_is_a_day_before_by_default(self) -> None:
+        deadline = NOW + dt.timedelta(days=3)
+        assert due_soon_at(deadline) == deadline - dt.timedelta(hours=24)

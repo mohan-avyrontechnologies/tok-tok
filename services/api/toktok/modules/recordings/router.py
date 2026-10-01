@@ -18,6 +18,8 @@ from fastapi import APIRouter, Depends, Query, status
 from toktok.api.deps import CurrentUserId, DbSession
 from toktok.db.models import Recording
 from toktok.jobs import TRANSCRIBE_RECORDING, enqueue
+from toktok.modules.obligations.schemas import ObligationListResponse, ObligationOut
+from toktok.modules.obligations.service import ObligationService
 from toktok.modules.recordings.schemas import (
     ActionItem,
     AttachRecordingRequest,
@@ -202,6 +204,31 @@ async def get_recording(
 ) -> RecordingOut:
     recording = await service.get(owner_id=user_id, recording_id=recording_id)
     return _out(recording, full=True)
+
+
+@router.get(
+    "/{recording_id}/obligations",
+    response_model=ObligationListResponse,
+    summary="What this recording committed people to",
+)
+async def recording_obligations(
+    recording_id: str, service: ServiceDep, db: DbSession, user_id: CurrentUserId
+) -> ObligationListResponse:
+    """The action items from this meeting, as tracked obligations.
+
+    Deliberately read through the same engine that tracks chat commitments
+    rather than returning the `action_items` text from the summary. A line in
+    a summary is a note; an obligation has an owner, a deadline and a state,
+    and the whole point of Example 2 is that each person named in one meeting
+    gets tracked independently of the others.
+    """
+    # Ownership is checked first — the obligation rows are keyed on the
+    # recording id, so without this the id alone would read somebody else's.
+    await service.get(owner_id=user_id, recording_id=recording_id)
+    rows = await ObligationService(db).for_source(source_kind="recording", source_id=recording_id)
+    return ObligationListResponse(
+        obligations=[ObligationOut.model_validate(r, from_attributes=True) for r in rows]
+    )
 
 
 @router.get(

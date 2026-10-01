@@ -25,6 +25,10 @@ class ActionItem(BaseModel):
     # better said than guessed.
     who: str | None = None
     due: str | None = None
+    # The same moment as an instant, when the transcript said one. Beside the
+    # words rather than instead of them: "by Friday" is what somebody
+    # recognises, and the instant is what a reminder can actually be set from.
+    due_at: str | None = None
 
 
 class RecordingOut(BaseModel):

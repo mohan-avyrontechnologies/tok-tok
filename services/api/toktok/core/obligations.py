@@ -1,0 +1,408 @@
+"""What an obligation is, and when it may become something else.
+
+The state machine, the reminder schedules, and nothing else. No database, no
+model, no clock of its own — every function here takes the time it should use
+as an argument. That is what lets the whole lifecycle be tested without a
+worker, a vendor, or waiting an hour for a nudge.
+
+## Why one table's worth of states rather than three tables
+
+`reply_watches` and three reminder *types* are three views of one thing. A
+task A gives B passes through "waiting for an answer", "promised", and
+"overdue" — the same obligation, three times. Today those are a watch and two
+reminders with no column joining them, which is exactly why "B accepted the
+thing A assigned" cannot be written down.
+
+## The two states people ask about
+
+`ACCEPTED` and `PROMISED` are not the same reply.
+
+    "Ok, will do"            -> ACCEPTED   deadline inherited from the ask
+    "Yes, I'll do it by 11"  -> PROMISED   deadline stated by the owner
+
+A reply carrying both — which is what Example 1's "Yes, I will do that task by
+tomorrow at 11 AM" is — passes through `ACCEPTED` and lands on `PROMISED` in
+one transaction. Both are written to the event log, because "when did B agree"
+and "when did B put a time on it" are different questions and somebody will
+ask the first one.
+
+`DUE_SOON` is derived from the deadline and stored anyway: entering it is what
+*schedules* the reminders, and a state the UI can filter beats a date
+comparison repeated on every render.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, replace
+from typing import Literal
+
+# --- states ---------------------------------------------------------------
+
+State = Literal[
+    "waiting_for_response",
+    "accepted",
+    "promised",
+    "due_soon",
+    "completed",
+    "overdue",
+    "abandoned",
+    "declined",
+    "unacknowledged",
+    "cancelled",
+    "reassigned",
+]
+
+#: Every state, for turning a stored string back into one.
+STATES: frozenset[State] = frozenset(State.__args__)  # type: ignore[attr-defined]
+
+#: States a thing can still move out of on its own. Everything else is an
+#: ending, and an ending must not quietly acquire new reminders.
+LIVE: frozenset[State] = frozenset(
+    {"waiting_for_response", "accepted", "promised", "due_soon", "overdue"}
+)
+
+#: Endings. `abandoned` and `unacknowledged` are endings that stay *visible* —
+#: they stop nagging without pretending the work went away.
+TERMINAL: frozenset[State] = frozenset(
+    {"completed", "abandoned", "declined", "unacknowledged", "cancelled", "reassigned"}
+)
+
+Event = Literal[
+    "assigned",
+    "self_promised",
+    "accepted",
+    "promised",
+    "declined",
+    "completed",
+    "cancelled",
+    "reassigned",
+    "nudge_cap_reached",
+    "deadline_approaching",
+    "deadline_passed",
+    "overdue_cap_reached",
+]
+
+#: (from, event) -> to. Anything absent is refused, which is the point: a new
+#: event cannot quietly invent a path through the machine.
+TRANSITIONS: dict[tuple[State, Event], State] = {
+    ("waiting_for_response", "accepted"): "accepted",
+    ("waiting_for_response", "promised"): "promised",
+    ("waiting_for_response", "declined"): "declined",
+    ("waiting_for_response", "nudge_cap_reached"): "unacknowledged",
+    # Somebody can finish a task without ever answering the message that asked
+    # for it, and that is a completion rather than an anomaly.
+    ("waiting_for_response", "completed"): "completed",
+    ("accepted", "promised"): "promised",
+    ("accepted", "deadline_approaching"): "due_soon",
+    ("accepted", "completed"): "completed",
+    ("accepted", "deadline_passed"): "overdue",
+    ("promised", "deadline_approaching"): "due_soon",
+    ("promised", "completed"): "completed",
+    ("promised", "deadline_passed"): "overdue",
+    ("due_soon", "completed"): "completed",
+    ("due_soon", "deadline_passed"): "overdue",
+    ("overdue", "completed"): "completed",
+    ("overdue", "overdue_cap_reached"): "abandoned",
+}
+
+# Cancellation and reassignment are reachable from every live state, so they
+# are added here rather than written out eleven times above.
+for _live in LIVE:
+    TRANSITIONS[(_live, "cancelled")] = "cancelled"
+    TRANSITIONS[(_live, "reassigned")] = "reassigned"
+
+
+class IllegalTransitionError(Exception):
+    """An event that has no path from the state it was applied to.
+
+    Raised rather than ignored. A model that decides a completed task has just
+    been accepted is telling us something is wrong, and swallowing it would
+    turn a visible bug into a slow drift in the data.
+    """
+
+    def __init__(self, state: State, event: Event) -> None:
+        super().__init__(f"{event!r} is not a move from {state!r}")
+        self.state = state
+        self.event = event
+
+
+def next_state(state: State, event: Event) -> State:
+    """Where this event leads, or an error if it leads nowhere."""
+    try:
+        return TRANSITIONS[(state, event)]
+    except KeyError:
+        raise IllegalTransitionError(state, event) from None
+
+
+def can(state: State, event: Event) -> bool:
+    """Whether the move is legal, without raising."""
+    return (state, event) in TRANSITIONS
+
+
+def is_live(state: State) -> bool:
+    return state in LIVE
+
+
+def state_of(raw: str) -> State:
+    """The column's string as a state, checked rather than asserted.
+
+    A `Mapped[str]` has to become a `State` somewhere, and doing it here means
+    one place that fails loudly on a value the machine does not know — rather
+    than a `cast` at every call site, which tells the type checker to stop
+    looking and tells a reader nothing.
+    """
+    if raw not in STATES:
+        raise ValueError(f"not a state: {raw!r}")
+    # No cast needed: `in STATES` is enough for the type checker to narrow it.
+    return raw
+
+
+# --- reminder policy ------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    """Every interval in one object, so they can be tuned without a deploy.
+
+    Defaults are the ones agreed with the product owner. They are deliberately
+    bounded: an assistant that can nag indefinitely gets muted, and a muted
+    assistant reminds nobody of anything.
+    """
+
+    # Waiting for an answer. First nudge is not immediate: most questions are
+    # answered within minutes and should never produce a reminder at all.
+    first_nudge: dt.timedelta = dt.timedelta(minutes=20)
+    nudge_interval: dt.timedelta = dt.timedelta(minutes=30)
+    max_nudges: int = 4
+
+    # Before a deadline, to the person who owes the work. Three touches at
+    # widening distance, matching how people actually plan.
+    lead_times: tuple[dt.timedelta, ...] = (
+        dt.timedelta(hours=24),
+        dt.timedelta(hours=2),
+        dt.timedelta(minutes=15),
+    )
+    # Under this, a deadline is too close to split into several reminders. One
+    # is more useful than three inside ten minutes.
+    min_split: dt.timedelta = dt.timedelta(minutes=20)
+
+    # The assigner hears once, two hours out. More than that makes Tok-Tok a
+    # nag about somebody else's work.
+    assigner_lead: dt.timedelta = dt.timedelta(hours=2)
+
+    # After a deadline. Three, then stop: an overdue task that has been
+    # ignored three times is a conversation to have, not a notification to
+    # repeat.
+    overdue_steps: tuple[dt.timedelta, ...] = (
+        dt.timedelta(minutes=15),
+        dt.timedelta(hours=2),
+        dt.timedelta(days=1),
+    )
+    max_overdue_nudges: int = 3
+
+    # Local hours in which nothing is delivered. Deferred, never dropped — a
+    # missed deadline still exists at eight in the morning.
+    quiet_start_hour: int = 21
+    quiet_end_hour: int = 8
+
+    # When a deadline counts as near, which is what moves a row to `due_soon`.
+    due_soon_within: dt.timedelta = dt.timedelta(hours=24)
+
+
+DEFAULT_POLICY = Policy()
+
+
+def next_nudge_at(
+    *,
+    created_at: dt.datetime,
+    count: int,
+    policy: Policy = DEFAULT_POLICY,
+) -> dt.datetime | None:
+    """When the next waiting-for-response nudge is due, or `None` when done.
+
+    `None` is the cap being reached, and the caller turns that into
+    `nudge_cap_reached` — one escalation to the assigner and then silence.
+    """
+    if count >= policy.max_nudges:
+        return None
+    if count == 0:
+        return created_at + policy.first_nudge
+    return created_at + policy.first_nudge + policy.nudge_interval * count
+
+
+def deadline_reminders(
+    *,
+    deadline_at: dt.datetime,
+    now: dt.datetime,
+    policy: Policy = DEFAULT_POLICY,
+) -> list[dt.datetime]:
+    """When to remind the owner before a deadline.
+
+    Lead times already in the past are dropped rather than fired immediately —
+    a reminder that something is due in 24 hours, sent an hour before it is
+    due, is worse than no reminder.
+
+    Inside `min_split` there is one reminder, at the deadline itself. Three
+    reminders in the last ten minutes is noise wearing the shape of help.
+    """
+    remaining = deadline_at - now
+    if remaining <= dt.timedelta(0):
+        return []
+    if remaining < policy.min_split:
+        return [deadline_at]
+    return [deadline_at - lead for lead in policy.lead_times if deadline_at - lead > now]
+
+
+def next_overdue_at(
+    *,
+    deadline_at: dt.datetime,
+    count: int,
+    policy: Policy = DEFAULT_POLICY,
+) -> dt.datetime | None:
+    """When to nudge about something already late, or `None` when spent."""
+    if count >= policy.max_overdue_nudges or count >= len(policy.overdue_steps):
+        return None
+    return deadline_at + policy.overdue_steps[count]
+
+
+def is_quiet(moment: dt.datetime, policy: Policy = DEFAULT_POLICY) -> bool:
+    """Whether `moment` falls in the hours when nothing is delivered.
+
+    `moment` must already be in the person's own zone; this does not convert,
+    because a quiet-hours rule applied in the wrong timezone is worse than
+    none and the conversion belongs where the zone is known.
+
+    The window crosses midnight, so the comparison is an `or` rather than the
+    `and` that reads more naturally and is wrong.
+    """
+    hour = moment.hour
+    if policy.quiet_start_hour > policy.quiet_end_hour:
+        return hour >= policy.quiet_start_hour or hour < policy.quiet_end_hour
+    return policy.quiet_start_hour <= hour < policy.quiet_end_hour
+
+
+def defer_past_quiet(moment: dt.datetime, policy: Policy = DEFAULT_POLICY) -> dt.datetime:
+    """Push a delivery to the end of quiet hours, keeping the date right.
+
+    Never moves anything earlier, and never drops it. Something due at two in
+    the morning is delivered at eight, not forgotten and not at two.
+    """
+    if not is_quiet(moment, policy):
+        return moment
+    candidate = moment.replace(hour=policy.quiet_end_hour, minute=0, second=0, microsecond=0)
+    # Before the start of quiet hours means we are in the small hours of the
+    # following day already, so the end of quiet hours is today's.
+    if candidate <= moment and moment.hour >= policy.quiet_start_hour:
+        candidate += dt.timedelta(days=1)
+    return candidate
+
+
+# --- the obligation, as a value ------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Schedule:
+    """What is owed to whom, and when. Pure; the row is written elsewhere."""
+
+    state: State
+    next_reminder_at: dt.datetime | None
+    reminder_count: int
+    escalate: bool = False
+
+
+def schedule_for(
+    *,
+    state: State,
+    created_at: dt.datetime,
+    deadline_at: dt.datetime | None,
+    reminder_count: int,
+    now: dt.datetime,
+    policy: Policy = DEFAULT_POLICY,
+) -> Schedule:
+    """The next thing that should happen to this obligation, if anything.
+
+    One function for every state, so there is one place to read the policy
+    off rather than four scattered schedulers that drift apart.
+    """
+    if state not in LIVE:
+        return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
+
+    if state == "waiting_for_response":
+        due = next_nudge_at(created_at=created_at, count=reminder_count, policy=policy)
+        if due is None:
+            # Cap reached: the assigner is told once and the nagging stops.
+            return Schedule(
+                state=state,
+                next_reminder_at=None,
+                reminder_count=reminder_count,
+                escalate=True,
+            )
+        return Schedule(state=state, next_reminder_at=due, reminder_count=reminder_count)
+
+    if state == "overdue" and deadline_at is not None:
+        due = next_overdue_at(deadline_at=deadline_at, count=reminder_count, policy=policy)
+        return Schedule(
+            state=state,
+            next_reminder_at=due,
+            reminder_count=reminder_count,
+            escalate=due is None,
+        )
+
+    # accepted / promised / due_soon, all of which are about a deadline.
+    if deadline_at is None:
+        # An agreement with no "by when" has nothing to remind about, and
+        # inventing one would be inventing the deadline too.
+        return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
+
+    upcoming = [
+        at for at in deadline_reminders(deadline_at=deadline_at, now=now, policy=policy) if at > now
+    ]
+    return Schedule(
+        state=state,
+        next_reminder_at=min(upcoming) if upcoming else None,
+        reminder_count=reminder_count,
+    )
+
+
+def due_soon_at(deadline_at: dt.datetime, policy: Policy = DEFAULT_POLICY) -> dt.datetime:
+    """When an accepted obligation becomes `due_soon`."""
+    return deadline_at - policy.due_soon_within
+
+
+def with_event(schedule: Schedule, event: Event) -> Schedule:
+    """Apply an event to a schedule, moving its state.
+
+    Thin on purpose — the real work is `next_state`, and this exists so the
+    service never has to construct a `Schedule` by hand and get the reset of
+    `reminder_count` wrong.
+    """
+    moved = next_state(schedule.state, event)
+    # A new phase starts its own count. Carrying the waiting-for-response
+    # count into the deadline reminders would silence them.
+    return Schedule(state=moved, next_reminder_at=None, reminder_count=0)
+
+
+__all__ = [
+    "DEFAULT_POLICY",
+    "LIVE",
+    "TERMINAL",
+    "TRANSITIONS",
+    "Event",
+    "IllegalTransitionError",
+    "Policy",
+    "Schedule",
+    "State",
+    "can",
+    "deadline_reminders",
+    "defer_past_quiet",
+    "due_soon_at",
+    "is_live",
+    "is_quiet",
+    "next_nudge_at",
+    "next_overdue_at",
+    "next_state",
+    "replace",
+    "schedule_for",
+    "with_event",
+]

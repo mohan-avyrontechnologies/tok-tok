@@ -14,6 +14,17 @@
             ],
             "title": "Due"
           },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
           "what": {
             "title": "What",
             "type": "string"
@@ -1974,6 +1985,242 @@
         "title": "MuteRequest",
         "type": "object"
       },
+      "ObligationEventOut": {
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "from_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From State"
+          },
+          "to_state": {
+            "title": "To State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "from_state",
+          "to_state",
+          "actor",
+          "evidence",
+          "created_at"
+        ],
+        "title": "ObligationEventOut",
+        "type": "object"
+      },
+      "ObligationListResponse": {
+        "properties": {
+          "obligations": {
+            "items": {
+              "$ref": "#/components/schemas/ObligationOut"
+            },
+            "title": "Obligations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "obligations"
+        ],
+        "title": "ObligationListResponse",
+        "type": "object"
+      },
+      "ObligationOut": {
+        "properties": {
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted At"
+          },
+          "assigner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigner Id"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          },
+          "deadline_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Text"
+          },
+          "events": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ObligationEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "next_reminder_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Reminder At"
+          },
+          "owner_id": {
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "reminder_count": {
+            "title": "Reminder Count",
+            "type": "integer"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "task",
+          "owner_id",
+          "assigner_id",
+          "source_kind",
+          "source_id",
+          "conversation_id",
+          "deadline_at",
+          "deadline_text",
+          "accepted_at",
+          "completed_at",
+          "next_reminder_at",
+          "reminder_count",
+          "evidence",
+          "confidence",
+          "created_at"
+        ],
+        "title": "ObligationOut",
+        "type": "object"
+      },
       "OpenDirectRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2304,6 +2551,22 @@
           "checks"
         ],
         "title": "ReadyResponse",
+        "type": "object"
+      },
+      "ReassignRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "owner_id": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Owner Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_id"
+        ],
+        "title": "ReassignRequest",
         "type": "object"
       },
       "RecordingListResponse": {
@@ -3373,6 +3636,22 @@
           }
         },
         "title": "SnoozeReminderRequest",
+        "type": "object"
+      },
+      "SnoozeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "maximum": 10080.0,
+            "minimum": 1.0,
+            "title": "Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "minutes"
+        ],
+        "title": "SnoozeRequest",
         "type": "object"
       },
       "SpeakRequest": {
@@ -7351,6 +7630,335 @@
         ]
       }
     },
+    "/v1/obligations": {
+      "get": {
+        "description": "`role=mine` is work you are on the hook for; `role=theirs` is work you\nare waiting on somebody else for.\n\nUnfiltered by state on purpose — a client showing \"completed last week\"\nnext to \"overdue\" is a reasonable screen, and deciding that for them here\nwould mean another query parameter to undo it.",
+        "operationId": "list_obligations_v1_obligations_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "default": "mine",
+              "pattern": "^(mine|theirs|all)$",
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What you owe, or are owed",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}": {
+      "get": {
+        "description": "The detail view carries the event log.\n\n\"Why am I being reminded about this\" has to be answerable, and the answer\nis the quoted sentence that created it plus every move since.",
+        "operationId": "get_obligation_v1_obligations__obligation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "One obligation, with its history",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/cancel": {
+      "post": {
+        "description": "Dropped rather than finished — the distinction survives in the state,\nso a cancelled task is never counted as work delivered.",
+        "operationId": "cancel_obligation_v1_obligations__obligation_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Never mind this one",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/complete": {
+      "post": {
+        "description": "Either party may say so, and the log records which one did.",
+        "operationId": "complete_obligation_v1_obligations__obligation_id__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "It is done",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/reassign": {
+      "post": {
+        "description": "Closes this one and opens a fresh obligation for the new owner.\n\nReturns the new one, since that is what the caller now cares about.\nRewriting `owner_id` in place would have been less code and would have\nquietly erased the fact that the first person was asked, and nudged.",
+        "operationId": "reassign_obligation_v1_obligations__obligation_id__reassign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Somebody else is doing it",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/snooze": {
+      "post": {
+        "description": "Moves the next reminder and nothing else.\n\nThe obligation is unchanged and still owed; somebody simply cannot deal\nwith it this minute. Silencing it by marking it done would lose the task.",
+        "operationId": "snooze_obligation_v1_obligations__obligation_id__snooze_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Not right now",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
     "/v1/recordings": {
       "get": {
         "operationId": "list_recordings_v1_recordings_get",
@@ -7695,6 +8303,54 @@
           }
         ],
         "summary": "A link to play the audio",
+        "tags": [
+          "recordings"
+        ]
+      }
+    },
+    "/v1/recordings/{recording_id}/obligations": {
+      "get": {
+        "description": "The action items from this meeting, as tracked obligations.\n\nDeliberately read through the same engine that tracks chat commitments\nrather than returning the `action_items` text from the summary. A line in\na summary is a note; an obligation has an owner, a deadline and a state,\nand the whole point of Example 2 is that each person named in one meeting\ngets tracked independently of the others.",
+        "operationId": "recording_obligations_v1_recordings__recording_id__obligations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What this recording committed people to",
         "tags": [
           "recordings"
         ]

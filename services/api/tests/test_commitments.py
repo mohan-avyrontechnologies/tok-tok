@@ -111,9 +111,16 @@ class TestOrdinaryChatIsNotRead:
 
 
 class TestBothAtOnce:
-    def test_a_message_can_be_a_question_and_a_promise(self) -> None:
+    def test_a_message_can_be_several_things_at_once(self) -> None:
         """Real chat does this constantly, and treating the kinds as
-        exclusive would silently drop one of them."""
+        exclusive would silently drop one of them.
+
+        Three, in one sentence: the speaker commits to the draft, asks for a
+        reply, and puts the review on the other person. The third is the one
+        the engine could not express before — "can you review it" creates work
+        for somebody else, and until there was an owner and an assigner to
+        write it against there was nowhere to put that.
+        """
         found = triage("I'll send the draft by 5pm — can you review it tonight?").kinds
 
-        assert found == {"reply_required", "promise"}
+        assert found == {"reply_required", "promise", "assignment"}

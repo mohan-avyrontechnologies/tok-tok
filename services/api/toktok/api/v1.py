@@ -21,6 +21,7 @@ from toktok.modules.documents.router import router as documents_router
 from toktok.modules.media.router import router as media_router
 from toktok.modules.messages.router import router as messages_router
 from toktok.modules.notifications.router import router as notifications_router
+from toktok.modules.obligations.router import router as obligations_router
 from toktok.modules.realtime.router import router as realtime_router
 from toktok.modules.recordings.router import router as recordings_router
 from toktok.modules.reminders.router import router as reminders_router
@@ -41,6 +42,7 @@ for module_router in (
     speech_router,
     ai_router,
     reminders_router,
+    obligations_router,
     documents_router,
     recordings_router,
     notifications_router,

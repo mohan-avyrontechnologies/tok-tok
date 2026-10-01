@@ -32,6 +32,11 @@ READ_FOR_COMMITMENTS = "read_for_commitments"
 # An hour of audio into a transcript and a summary. The slowest job here,
 # which is exactly why it is one.
 TRANSCRIBE_RECORDING = "transcribe_recording"
+# Turning a finished recording's action items into tracked obligations.
+# Queued after transcription rather than done inside it: a meeting's summary
+# should appear as soon as it is read, and must not wait on — or be lost by —
+# the obligation pass.
+READ_RECORDING_OBLIGATIONS = "read_recording_obligations"
 
 
 async def enqueue(task: str, *args: Any) -> str | None:

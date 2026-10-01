@@ -24,6 +24,7 @@ from toktok.providers.registry import get_push_provider
 from toktok_worker.tasks.assist import read_for_commitments
 from toktok_worker.tasks.health import ping
 from toktok_worker.tasks.media import generate_thumbnail
+from toktok_worker.tasks.obligations import read_recording_obligations, sweep_obligations
 from toktok_worker.tasks.push import push_message
 from toktok_worker.tasks.recordings import transcribe_recording
 from toktok_worker.tasks.reminders import sweep_due_reminders
@@ -70,6 +71,7 @@ class WorkerSettings:
         push_message,
         read_for_commitments,
         transcribe_recording,
+        read_recording_obligations,
     ]
 
     # Reminders are the first thing in this product that has to happen
@@ -91,7 +93,20 @@ class WorkerSettings:
             # minute's pass would contend for the same rows.
             max_tries=1,
             timeout=120,
-        )
+        ),
+        # Every five minutes, not every minute. The reminder sweep above needs
+        # the minute because a reminder set for 10:00 arriving at 10:05 is
+        # late. The smallest interval in the obligation policy is fifteen
+        # minutes, so a minute of resolution here would be four-fifths of the
+        # passes doing nothing.
+        cron(
+            sweep_obligations,
+            minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
+            second=30,
+            run_at_startup=False,
+            max_tries=1,
+            timeout=120,
+        ),
     ]
 
     on_startup = startup

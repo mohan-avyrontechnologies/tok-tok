@@ -840,3 +840,174 @@ class AuditLog(Base):
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
+
+
+class Obligation(Base):
+    """Something somebody owes somebody else, and what state it is in.
+
+    One row for what used to be a `reply_watch` plus two reminders with no
+    column joining them — which is precisely why "B accepted the thing A
+    assigned" could not be written down before.
+
+    Every source feeds this one table. A task found in a chat message and a
+    task found in a meeting recording differ in `source_kind` and in nothing
+    else; the state machine, the reminders and the views do not know or care
+    which it was.
+
+    `reminders` is untouched and keeps its own job: things a person asked to
+    be reminded of themselves. Those have no assigner, no acceptance and
+    nobody waiting, and giving them an escalation path would give them a
+    meaning they do not have.
+    """
+
+    __tablename__ = "obligations"
+
+    id: Mapped[str] = id_column()
+
+    # `kind` is how it arrived; `state` is where it has got to. A question
+    # that is answered and a task that is completed are different kinds
+    # sharing a terminal state.
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    # No index=True: both composite indexes below lead with a person, which
+    # is how this is always queried, and a standalone index on an
+    # eleven-value column is write cost for nothing.
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    # In the words that were used. Not tidied: "complete this task" is what
+    # somebody recognises in a list a day later.
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    # A short hash of the normalised task, so the uniqueness guard below can
+    # include *which* task without indexing two thousand characters of text.
+    #
+    # It exists because of the recording case: one meeting routinely gives one
+    # person three things to do, and keying uniqueness on the source and the
+    # owner alone would have kept the first and silently dropped the rest.
+    task_key: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    # --- who ---
+    # Null for a promise made unprompted: there was no assigner.
+    assigner_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    # Never null. An obligation nobody owns is one nobody can be reminded of,
+    # so the engine refuses to create one — an unresolved name produces no row
+    # rather than a row pointing at a label like "Speaker 2".
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # Anyone else who should see how it ends. Usually just the assigner.
+    waiting_ids: Mapped[list[str]] = mapped_column(
+        ARRAY(String(ID_LENGTH)), default=list, nullable=False
+    )
+
+    # --- where it came from ---
+    source_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(ID_LENGTH), nullable=False)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("conversations.id", ondelete="CASCADE")
+    )
+    # The words that justified creating this, quoted verbatim. Required of the
+    # model and shown to anybody who asks why they were reminded: a model that
+    # cannot quote what it relied on did not find it.
+    evidence: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+    # --- when ---
+    deadline_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # "tomorrow at 11 AM", as said. Kept beside the instant because the phrase
+    # is what a person recognises, and because a parse that turns out wrong is
+    # debuggable only against the words it came from.
+    deadline_text: Mapped[str | None] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+    accepted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # --- reminding ---
+    # Null means nothing is scheduled: the normal state of a finished
+    # obligation, and of one with no deadline to remind about.
+    # Indexed by `ix_obligations_due` below rather than here: declaring both
+    # produces two identical indexes, which alembic duly noticed.
+    next_reminder_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Counted per phase, not per lifetime. The waiting-for-response nudges and
+    # the deadline reminders have separate caps, and resetting is what stops
+    # the second lot being silenced by the first.
+    reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    escalated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('assignment', 'question', 'promise', 'information')",
+            name="obligation_valid_kind",
+        ),
+        CheckConstraint(
+            "state IN ('waiting_for_response', 'accepted', 'promised', 'due_soon', "
+            "'completed', 'overdue', 'abandoned', 'declined', 'unacknowledged', "
+            "'cancelled', 'reassigned')",
+            name="obligation_valid_state",
+        ),
+        CheckConstraint(
+            "source_kind IN ('message', 'recording', 'document')",
+            name="obligation_valid_source",
+        ),
+        # The two list queries: what I owe, and what I am owed.
+        Index("ix_obligations_owner_state", "owner_id", "state"),
+        Index("ix_obligations_assigner_state", "assigner_id", "state"),
+        # The sweep, as cheaply as possible.
+        Index("ix_obligations_due", "next_reminder_at"),
+        # Reading a message or recording twice must not produce a second
+        # obligation for the same person and the same task. The same guard
+        # `message_intents` already uses, applied to the thing that actually
+        # duplicates — a retried job, a replayed queue, a second worker.
+        Index(
+            "ux_obligations_source_owner_task",
+            "source_kind",
+            "source_id",
+            "owner_id",
+            "task_key",
+            unique=True,
+        ),
+    )
+
+
+class ObligationEvent(Base):
+    """Every move an obligation made, and what justified it.
+
+    Append-only, and not optional. When somebody asks "why did Tok-Tok nag me
+    about this", the answer has to exist — and when the engine gets something
+    wrong this is the only record of what it thought it saw, since a model
+    call is not reliably reproducible.
+    """
+
+    __tablename__ = "obligation_events"
+
+    id: Mapped[str] = id_column()
+    obligation_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("obligations.id", ondelete="CASCADE"), nullable=False
+    )
+    event: Mapped[str] = mapped_column(String(32), nullable=False)
+    from_state: Mapped[str | None] = mapped_column(String(32))
+    to_state: Mapped[str] = mapped_column(String(32), nullable=False)
+    # 'model', 'person' or 'sweep'. Who decided — the first question asked
+    # when a transition looks wrong.
+    actor: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    source_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
+    evidence: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float | None] = mapped_column(Float)
+
+    # No updated_at: an append-only log that can be edited is not one.
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+    __table_args__ = (Index("ix_obligation_events_obligation", "obligation_id", "created_at"),)

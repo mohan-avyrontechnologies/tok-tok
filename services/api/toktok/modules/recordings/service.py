@@ -108,6 +108,15 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                             "words. Null if never said."
                         ),
                     },
+                    "due_at": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "That same moment as an ISO-8601 instant, or null "
+                            "if no time was given. Never infer one from the "
+                            "topic — an invented deadline becomes a reminder "
+                            "at a time nobody agreed to."
+                        ),
+                    },
                 },
                 "required": ["what", "who", "due"],
             },
@@ -400,9 +409,7 @@ class RecordingService:
         except ProviderError as exc:
             raise ValidationError(str(exc)) from exc
         except Exception as exc:
-            raise ValidationError(
-                f"That could not be translated ({type(exc).__name__})."
-            ) from exc
+            raise ValidationError(f"That could not be translated ({type(exc).__name__}).") from exc
 
         data = result.data
         # Reassigned rather than mutated: SQLAlchemy does not see an in-place

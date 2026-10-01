@@ -201,6 +201,21 @@ class Settings(BaseSettings):
     # means no push and no reminders. See toktok/embedded_worker.py.
     run_worker_in_api: bool = False
 
+    # --- the obligation engine (Phase 1) ---
+    # Whether the obligation engine may notify anybody.
+    #
+    # Off, and in Phase 1 there is no delivery path behind it at all: the sweep
+    # moves states and reschedules, and the only thing it produces is a log
+    # line. That is the point of the phase — the new engine runs beside the old
+    # reply-watch-and-reminder path so the two can be compared on real
+    # conversations, and with both notifying, the same person would be nudged
+    # twice about the same task and the product would be worse than before the
+    # work started.
+    #
+    # Phase 2 builds delivery and retires the old path in the same change, so
+    # this never switches on a second set of reminders alongside the first.
+    obligations_notify: bool = False
+
     # --- observability ---
     log_level: str = "INFO"
     log_json: bool = False

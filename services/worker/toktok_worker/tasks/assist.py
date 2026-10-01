@@ -22,6 +22,7 @@ from toktok.db.models import Message
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
 from toktok.modules.assist.service import AssistService
+from toktok.modules.obligations.engine import ObligationEngine
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.registry import get_llm_provider
 
@@ -52,15 +53,48 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
             conversation_id=message.conversation_id, sender_id=message.sender_id
         )
 
+        failure: str | None = None
+        intent = None
         try:
             intent = await service.read_message(message_id)
         except Exception as exc:
             # Swallowed deliberately — see the module docstring. Logged with
             # the failure class and never the message body, which is
             # somebody's conversation.
-            log.warning("assist.read_failed", message_id=message_id, error=type(exc).__name__)
-            return {"read": False, "closed": closed, "error": type(exc).__name__}
+            failure = type(exc).__name__
+            log.warning("assist.read_failed", message_id=message_id, error=failure)
 
+        # Phase 1: the new engine reads the same message, writes obligations,
+        # and notifies nobody. Deliberately after the old path and in its own
+        # try — the reminders people are already relying on must not start
+        # failing because the engine being compared against them has a bad
+        # day.
+        obligations: list[str] = []
+        try:
+            obligations = [
+                row.state
+                for row in await ObligationEngine(db, get_llm_provider()).read_message(message_id)
+            ]
+        except Exception as exc:
+            log.warning("obligation.read_failed", message_id=message_id, error=type(exc).__name__)
+
+        if failure is not None:
+            return {
+                "read": False,
+                "closed": closed,
+                "error": failure,
+                "obligations": obligations,
+            }
         if intent is None:
-            return {"read": False, "closed": closed, "reason": "not a candidate"}
-        return {"read": True, "closed": closed, "kind": intent.kind}
+            return {
+                "read": False,
+                "closed": closed,
+                "reason": "not a candidate",
+                "obligations": obligations,
+            }
+        return {
+            "read": True,
+            "closed": closed,
+            "kind": intent.kind,
+            "obligations": obligations,
+        }

@@ -40,9 +40,17 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-Kind = Literal["reply_required", "promise"]
+Kind = Literal["reply_required", "promise", "assignment", "completion", "cancellation"]
 
 _FLAGS = re.IGNORECASE
+
+# The three apostrophes a keyboard can produce, as a character class.
+#
+# Built rather than written inline for two reasons: a raw string cannot
+# carry a \u escape, and the literal curly character trips the
+# ambiguous-character lint — which is how it came to be missing from
+# `_COMMITMENT` below, quietly costing every "I'll" typed on a phone.
+APOS = "[" + chr(0x2019) + "'`]"
 
 # Openers that make a sentence a question without a question mark. People
 # drop the mark constantly in chat — "did you finish the login logic" is a
@@ -64,9 +72,9 @@ _NUDGE = re.compile(r"\b(?:any\s+(?:update|luck|news|progress)|thoughts|status)\
 # boundaries around the contraction forms.
 _COMMITMENT = re.compile(
     r"\b(?:"
-    r"i[''`]?ll|i\s+will|i\s+am\s+going\s+to|i[''`]?m\s+going\s+to|"
+    rf"i{APOS}?ll|i\s+will|i\s+am\s+going\s+to|i{APOS}?m\s+going\s+to|"
     r"i\s+can\s+(?:do|get|have|send|finish|share)|"
-    r"let\s+me|i\s+shall|i[''`]?ll\s+try|will\s+send|will\s+share|will\s+finish"
+    rf"let\s+me|i\s+shall|i{APOS}?ll\s+try|will\s+send|will\s+share|will\s+finish"
     r")\b",
     _FLAGS,
 )
@@ -91,6 +99,55 @@ _TIME_HINT = re.compile(
 # Said *about* a commitment rather than making one. "I'll let you know if he
 # will complete it" is not somebody promising to complete it.
 _HYPOTHETICAL = re.compile(r"\b(?:if|unless|whether|maybe|might|probably|hopefully)\b", _FLAGS)
+
+# Somebody asking somebody *else* to do something. Second person and
+# imperative, which is the half this gate never had — and the reason
+# "Please complete this task by tomorrow at 11 AM" produced nothing at all:
+# no question mark, no opening interrogative, and not first person.
+_ASSIGNMENT = re.compile(
+    r"\b(?:"
+    r"please\s+\w+|"
+    r"can\s+you|could\s+you|would\s+you|will\s+you|"
+    r"need\s+you\s+to|want\s+you\s+to|"
+    r"make\s+sure\s+you|be\s+sure\s+to|"
+    r"you\s+(?:need|have)\s+to|you\s+should|"
+    r"assigned\s+to\s+you|over\s+to\s+you|"
+    r"kindly|"
+    r"let\s+me\s+know\s+(?:if|when|once)"
+    r")\b",
+    _FLAGS,
+)
+
+# Work reported as finished. Deliberately past tense and first person: "will
+# finish" is a promise, "finished" is a completion, and the difference decides
+# whether reminders start or stop.
+_COMPLETION = re.compile(
+    r"\b(?:"
+    r"done|finished|completed|complete[d]?\s+it|"
+    r"i\s+(?:have\s+)?(?:finished|completed|sent|shared|pushed|deployed|uploaded)|"
+    rf"i{APOS}?ve\s+(?:finished|completed|sent|shared|pushed|deployed)|"
+    rf"(?:it{APOS}?s|its)\s+(?:done|live|ready|deployed)|"
+    r"sent\s+it|shipped\s+it|handed\s+over"
+    r")\b",
+    _FLAGS,
+)
+
+# Calling something off. Narrow on purpose — a wrong cancellation silently
+# stops reminders for work that still needs doing.
+_CANCELLATION = re.compile(
+    r"\b(?:"
+    r"never\s+mind|nevermind|cancel\s+(?:it|that|this)|"
+    r"no\s+longer\s+(?:needed|required)|not\s+needed\s+any\s*more|"
+    r"drop\s+(?:it|that)|ignore\s+(?:it|that|my\s+last)|"
+    r"forget\s+(?:it|that)|call\s+(?:it|that)\s+off"
+    r")\b",
+    _FLAGS,
+)
+
+# Said *about* the past rather than about what will happen. "I sent it
+# yesterday" is a statement of history, not a commitment and not a completion
+# of anything currently tracked.
+_PAST_REPORT = re.compile(r"\b(?:yesterday|last\s+week|last\s+month|earlier)\b", _FLAGS)
 
 # Long enough to carry a commitment. A one-word message is "ok".
 MIN_LENGTH = 8
@@ -126,5 +183,23 @@ def triage(body: str | None) -> Triage:
         # no moment to remind anybody at, so it is not a promise this system
         # can do anything with — and it costs nothing to find out.
         kinds.add("promise")
+
+    # An assignment does *not* require a time. "Please review this" is work
+    # somebody now owes an answer about, and the deadline may arrive in the
+    # reply. That asymmetry with `promise` above is deliberate: a promise with
+    # no deadline gives us nothing to do, an assignment with no deadline still
+    # needs a response.
+    if _ASSIGNMENT.search(text) and not _HYPOTHETICAL.search(text):
+        kinds.add("assignment")
+
+    # Completion and cancellation are only interesting when something is
+    # already being tracked, and this gate does not know that — so they are
+    # reported and the engine decides. Both are cheap to be wrong about in one
+    # direction only: they can stop reminders, never start them.
+    if _COMPLETION.search(text) and not _PAST_REPORT.search(text):
+        kinds.add("completion")
+
+    if _CANCELLATION.search(text):
+        kinds.add("cancellation")
 
     return Triage(frozenset(kinds))

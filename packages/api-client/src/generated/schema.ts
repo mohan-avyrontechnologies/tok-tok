@@ -1063,6 +1063,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What you owe, or are owed
+         * @description `role=mine` is work you are on the hook for; `role=theirs` is work you
+         *     are waiting on somebody else for.
+         *
+         *     Unfiltered by state on purpose — a client showing "completed last week"
+         *     next to "overdue" is a reasonable screen, and deciding that for them here
+         *     would mean another query parameter to undo it.
+         */
+        get: operations["list_obligations_v1_obligations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One obligation, with its history
+         * @description The detail view carries the event log.
+         *
+         *     "Why am I being reminded about this" has to be answerable, and the answer
+         *     is the quoted sentence that created it plus every move since.
+         */
+        get: operations["get_obligation_v1_obligations__obligation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Never mind this one
+         * @description Dropped rather than finished — the distinction survives in the state,
+         *     so a cancelled task is never counted as work delivered.
+         */
+        post: operations["cancel_obligation_v1_obligations__obligation_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * It is done
+         * @description Either party may say so, and the log records which one did.
+         */
+        post: operations["complete_obligation_v1_obligations__obligation_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/reassign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Somebody else is doing it
+         * @description Closes this one and opens a fresh obligation for the new owner.
+         *
+         *     Returns the new one, since that is what the caller now cares about.
+         *     Rewriting `owner_id` in place would have been less code and would have
+         *     quietly erased the fact that the first person was asked, and nudged.
+         */
+        post: operations["reassign_obligation_v1_obligations__obligation_id__reassign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/snooze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Not right now
+         * @description Moves the next reminder and nothing else.
+         *
+         *     The obligation is unchanged and still owed; somebody simply cannot deal
+         *     with it this minute. Silencing it by marking it done would lose the task.
+         */
+        post: operations["snooze_obligation_v1_obligations__obligation_id__snooze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/recordings": {
         parameters: {
             query?: never;
@@ -1145,6 +1281,32 @@ export interface paths {
          *     which is the same reasoning as the upload.
          */
         get: operations["play_recording_v1_recordings__recording_id__audio_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/recordings/{recording_id}/obligations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What this recording committed people to
+         * @description The action items from this meeting, as tracked obligations.
+         *
+         *     Deliberately read through the same engine that tracks chat commitments
+         *     rather than returning the `action_items` text from the summary. A line in
+         *     a summary is a note; an obligation has an owner, a deadline and a state,
+         *     and the whole point of Example 2 is that each person named in one meeting
+         *     gets tracked independently of the others.
+         */
+        get: operations["recording_obligations_v1_recordings__recording_id__obligations_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1428,6 +1590,8 @@ export interface components {
         ActionItem: {
             /** Due */
             due?: string | null;
+            /** Due At */
+            due_at?: string | null;
             /** What */
             what: string;
             /** Who */
@@ -2148,6 +2312,76 @@ export interface components {
             /** Muted Until */
             muted_until?: string | null;
         };
+        /** ObligationEventOut */
+        ObligationEventOut: {
+            /** Actor */
+            actor: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Event */
+            event: string;
+            /** Evidence */
+            evidence: string | null;
+            /** From State */
+            from_state: string | null;
+            /** To State */
+            to_state: string;
+        };
+        /** ObligationListResponse */
+        ObligationListResponse: {
+            /** Obligations */
+            obligations: components["schemas"]["ObligationOut"][];
+        };
+        /** ObligationOut */
+        ObligationOut: {
+            /** Accepted At */
+            accepted_at: string | null;
+            /** Assigner Id */
+            assigner_id: string | null;
+            /** Completed At */
+            completed_at: string | null;
+            /** Confidence */
+            confidence: number;
+            /** Conversation Id */
+            conversation_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Deadline At */
+            deadline_at: string | null;
+            /** Deadline Text */
+            deadline_text: string | null;
+            /**
+             * Events
+             * @default []
+             */
+            events: components["schemas"]["ObligationEventOut"][];
+            /** Evidence */
+            evidence: string | null;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Next Reminder At */
+            next_reminder_at: string | null;
+            /** Owner Id */
+            owner_id: string;
+            /** Reminder Count */
+            reminder_count: number;
+            /** Source Id */
+            source_id: string;
+            /** Source Kind */
+            source_kind: string;
+            /** State */
+            state: string;
+            /** Task */
+            task: string;
+        };
         /** OpenDirectRequest */
         OpenDirectRequest: {
             /** User Id */
@@ -2274,6 +2508,11 @@ export interface components {
             checks: components["schemas"]["ReadyCheck"][];
             /** Ready */
             ready: boolean;
+        };
+        /** ReassignRequest */
+        ReassignRequest: {
+            /** Owner Id */
+            owner_id: string;
         };
         /** RecordingListResponse */
         RecordingListResponse: {
@@ -2699,6 +2938,11 @@ export interface components {
              * Minutes
              * @default 10
              */
+            minutes: number;
+        };
+        /** SnoozeRequest */
+        SnoozeRequest: {
+            /** Minutes */
             minutes: number;
         };
         /** SpeakRequest */
@@ -4988,6 +5232,201 @@ export interface operations {
             };
         };
     };
+    list_obligations_v1_obligations_get: {
+        parameters: {
+            query?: {
+                role?: string;
+                state?: string[] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_obligation_v1_obligations__obligation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_obligation_v1_obligations__obligation_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_obligation_v1_obligations__obligation_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reassign_obligation_v1_obligations__obligation_id__reassign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReassignRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    snooze_obligation_v1_obligations__obligation_id__snooze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_recordings_v1_recordings_get: {
         parameters: {
             query?: {
@@ -5200,6 +5639,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlaybackResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recording_obligations_v1_recordings__recording_id__obligations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationListResponse"];
                 };
             };
             /** @description Validation Error */
