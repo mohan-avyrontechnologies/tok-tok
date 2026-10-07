@@ -15,32 +15,121 @@ the person who did it gets round to saying so.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Annotated
 
+import socketio
 from fastapi import APIRouter, Depends, Query
 
-from toktok.api.deps import CurrentUserId, DbSession
+from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
+from toktok.core.reminders import resolve_zone, to_utc
+from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
     ObligationEventOut,
     ObligationListResponse,
     ObligationOut,
+    ObligationViewsResponse,
     ReassignRequest,
     SnoozeRequest,
+    UpdateObligationRequest,
+    ViewItem,
+    label_for,
 )
 from toktok.modules.obligations.service import ObligationService
+from toktok.modules.reminders.service import ReminderService
+from toktok.providers.interfaces import LlmProvider
+from toktok.providers.registry import get_llm_provider
+from toktok.realtime.broadcast import broadcast_obligation_changed
 
 router = APIRouter(prefix="/obligations", tags=["obligations"])
+
+#: How far back `Done` reaches. Thirty days answers "what happened" without
+#: turning the view into an archive nobody scrolls.
+DONE_WINDOW = dt.timedelta(days=30)
 
 
 def _service(db: DbSession) -> ObligationService:
     return ObligationService(db)
 
 
+def _audience(obligation: Obligation, *, actor_id: str | None = None) -> list[str]:
+    """Everybody with this obligation on a screen right now.
+
+    The owner, whoever is waiting on it, the assigner if there was one, and
+    whoever just acted — which is usually one of the first three but is not
+    guaranteed to be: `complete` is deliberately open to either party, and a
+    reassignment is performed by somebody who may be about to stop being
+    involved.
+
+    This is the difference from a reminder, which has exactly one audience. A
+    completion that refreshed only the owner's list would leave the person
+    waiting still chasing something already done.
+    """
+    people = [obligation.owner_id, *obligation.waiting_ids]
+    if obligation.assigner_id:
+        people.append(obligation.assigner_id)
+    if actor_id:
+        people.append(actor_id)
+    return list(dict.fromkeys(people))
+
+
+async def _changed(
+    sio: socketio.AsyncServer,
+    obligation: Obligation,
+    change: str,
+    *,
+    actor_id: str | None = None,
+) -> None:
+    """Tell every device showing this obligation that it moved.
+
+    Not a notification and not behind `obligations_notify`: nothing buzzes
+    because of it. This is the same contract `reminder:changed` has — a person
+    who acts on their phone should not have to pull to refresh on the web.
+    """
+    await broadcast_obligation_changed(
+        sio,
+        user_ids=_audience(obligation, actor_id=actor_id),
+        obligation_id=obligation.id,
+        change=change,
+        state=obligation.state,
+    )
+
+
+LlmDep = Annotated[LlmProvider, Depends(get_llm_provider)]
 ServiceDep = Annotated[ObligationService, Depends(_service)]
 
 
+def _reminders(db: DbSession, settings: SettingsDep, llm: LlmDep) -> ReminderService:
+    """Only for its zone resolution and its buckets.
+
+    The views merge self-set reminders in, and "which day is today" is
+    already solved there — resolving it a second time here is how two
+    screens end up disagreeing about an 11:30 PM deadline.
+    """
+    return ReminderService(db, settings, llm)
+
+
+RemindersDep = Annotated[ReminderService, Depends(_reminders)]
+
+
 def _out(obligation: object) -> ObligationOut:
-    return ObligationOut.model_validate(obligation, from_attributes=True)
+    out = ObligationOut.model_validate(obligation, from_attributes=True)
+    out.state_label = label_for(out.state)
+    return out
+
+
+def _by_deadline(items: list[ViewItem]) -> list[ViewItem]:
+    """Soonest first, undated last.
+
+    An obligation with no deadline is not therefore unimportant — a question
+    nobody has answered has no due date at all — so it sorts to the end
+    rather than being dropped or treated as overdue.
+    """
+    last = dt.datetime.max.replace(tzinfo=dt.UTC)
+    return sorted(
+        items,
+        key=lambda item: (item.deadline_at is None, item.deadline_at or last),
+    )
 
 
 @router.get("", response_model=ObligationListResponse, summary="What you owe, or are owed")
@@ -62,6 +151,66 @@ async def list_obligations(
 
 
 @router.get(
+    "/views",
+    response_model=ObligationViewsResponse,
+    summary="Today, Mine, Theirs, Done",
+)
+async def obligation_views(
+    service: ServiceDep,
+    reminders: RemindersDep,
+    user_id: CurrentUserId,
+    timezone: Annotated[str | None, Query(max_length=64)] = None,
+) -> ObligationViewsResponse:
+    """Four views over two tables, which the reader should not have to know.
+
+    Declared above `/{obligation_id}` on purpose: FastAPI matches in
+    declaration order, and the other way round "views" is a perfectly good
+    obligation id as far as the router is concerned.
+
+    Self-set reminders join Today and Mine. The ones the old assist engine
+    created do **not** — those have a `source_message_id`, they are the same
+    commitments the obligation engine now records, and including both would
+    show one promise twice under two different names. That filter is the
+    whole reason this merge is safe to ship while the old path is still
+    writing.
+    """
+    zone_name = await reminders.zone_for(user_id, timezone)
+    zone = resolve_zone(zone_name)
+    now = dt.datetime.now(dt.UTC)
+    local_today = now.astimezone(zone).date()
+    end_of_today = to_utc(
+        dt.datetime.combine(local_today + dt.timedelta(days=1), dt.time(0, 0)), zone
+    )
+
+    views = await service.views(
+        user_id=user_id,
+        end_of_today=end_of_today,
+        done_since=now - DONE_WINDOW,
+    )
+
+    everything = await reminders.list_for(user_id=user_id, include_done=True)
+    own = [r for r in everything if r.source_message_id is None]
+    for reminder in own:
+        item = service.reminder_item(reminder)
+        if reminder.status == "completed":
+            if (reminder.completed_at or reminder.due_at) >= now - DONE_WINDOW:
+                views["done"].append(item)
+            continue
+        views["mine"].append(item)
+        if reminder.due_at < end_of_today:
+            views["today"].append(item)
+
+    return ObligationViewsResponse(
+        today=_by_deadline(views["today"]),
+        mine=_by_deadline(views["mine"]),
+        theirs=_by_deadline(views["theirs"]),
+        # Most recently finished first: Done is read to confirm something
+        # happened, and that is nearly always the latest thing.
+        done=list(reversed(_by_deadline(views["done"]))),
+    )
+
+
+@router.get(
     "/{obligation_id}",
     response_model=ObligationOut,
     summary="One obligation, with its history",
@@ -76,6 +225,12 @@ async def get_obligation(
     """
     obligation = await service.for_user(user_id=user_id, obligation_id=obligation_id)
     out = _out(obligation)
+    # Both names, not just the other party's: the detail view says "A asked B"
+    # and the reader is one of them, so which one they are is context rather
+    # than something to leave them to work out.
+    names = await service.names_for({obligation.owner_id, obligation.assigner_id or ""})
+    out.owner_name = names.get(obligation.owner_id)
+    out.assigner_name = names.get(obligation.assigner_id or "")
     out.events = [
         ObligationEventOut.model_validate(event, from_attributes=True)
         for event in await service.events_for(obligation_id)
@@ -83,35 +238,76 @@ async def get_obligation(
     return out
 
 
+@router.patch(
+    "/{obligation_id}",
+    response_model=ObligationOut,
+    summary="Fix what was read wrong",
+)
+async def update_obligation(
+    obligation_id: str,
+    body: UpdateObligationRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> ObligationOut:
+    """Edit the task or the deadline.
+
+    The model will be wrong sometimes, and this is the cheapest possible
+    correction — also the best training signal available, since a human has
+    just said what the right answer was.
+
+    `exclude_unset` so clearing a deadline and leaving it alone are different
+    requests: `{"deadline_at": null}` removes a date the model invented,
+    while omitting the key keeps whatever is there.
+    """
+    obligation = await service.update(
+        user_id=user_id,
+        obligation_id=obligation_id,
+        fields=body.model_dump(exclude_unset=True),
+    )
+    await _changed(sio, obligation, "updated", actor_id=user_id)
+    return _out(obligation)
+
+
 @router.post("/{obligation_id}/complete", response_model=ObligationOut, summary="It is done")
 async def complete_obligation(
-    obligation_id: str, service: ServiceDep, user_id: CurrentUserId
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
 ) -> ObligationOut:
     """Either party may say so, and the log records which one did."""
-    return _out(await service.complete(user_id=user_id, obligation_id=obligation_id))
+    obligation = await service.complete(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "completed", actor_id=user_id)
+    return _out(obligation)
 
 
 @router.post("/{obligation_id}/cancel", response_model=ObligationOut, summary="Never mind this one")
 async def cancel_obligation(
-    obligation_id: str, service: ServiceDep, user_id: CurrentUserId
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
 ) -> ObligationOut:
     """Dropped rather than finished — the distinction survives in the state,
     so a cancelled task is never counted as work delivered."""
-    return _out(await service.cancel(user_id=user_id, obligation_id=obligation_id))
+    obligation = await service.cancel(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "cancelled", actor_id=user_id)
+    return _out(obligation)
 
 
 @router.post("/{obligation_id}/snooze", response_model=ObligationOut, summary="Not right now")
 async def snooze_obligation(
-    obligation_id: str, body: SnoozeRequest, service: ServiceDep, user_id: CurrentUserId
+    obligation_id: str,
+    body: SnoozeRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
 ) -> ObligationOut:
     """Moves the next reminder and nothing else.
 
     The obligation is unchanged and still owed; somebody simply cannot deal
     with it this minute. Silencing it by marking it done would lose the task.
     """
-    return _out(
-        await service.snooze(user_id=user_id, obligation_id=obligation_id, minutes=body.minutes)
+    obligation = await service.snooze(
+        user_id=user_id, obligation_id=obligation_id, minutes=body.minutes
     )
+    await _changed(sio, obligation, "snoozed", actor_id=user_id)
+    return _out(obligation)
 
 
 @router.post(
@@ -120,7 +316,11 @@ async def snooze_obligation(
     summary="Somebody else is doing it",
 )
 async def reassign_obligation(
-    obligation_id: str, body: ReassignRequest, service: ServiceDep, user_id: CurrentUserId
+    obligation_id: str,
+    body: ReassignRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
 ) -> ObligationOut:
     """Closes this one and opens a fresh obligation for the new owner.
 
@@ -128,8 +328,10 @@ async def reassign_obligation(
     Rewriting `owner_id` in place would have been less code and would have
     quietly erased the fact that the first person was asked, and nudged.
     """
-    return _out(
-        await service.reassign(
-            user_id=user_id, obligation_id=obligation_id, new_owner_id=body.owner_id
-        )
+    obligation = await service.reassign(
+        user_id=user_id, obligation_id=obligation_id, new_owner_id=body.owner_id
     )
+    # The audience of the *new* row, plus whoever did it — which is how the
+    # person who just handed the task on finds out their own list changed.
+    await _changed(sio, obligation, "reassigned", actor_id=user_id)
+    return _out(obligation)

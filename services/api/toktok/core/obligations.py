@@ -213,6 +213,31 @@ class Policy:
 DEFAULT_POLICY = Policy()
 
 
+def policy_for(
+    *,
+    quiet_hours_enabled: bool,
+    quiet_start_hour: int,
+    quiet_end_hour: int,
+    base: Policy = DEFAULT_POLICY,
+) -> Policy:
+    """`base`, with this person's quiet window in place of the default one.
+
+    Stays here, and stays pure, because `core/` is what makes the policy
+    testable without a database — the caller reads three columns off a user row
+    and hands them over. Nothing in this module knows what a user is.
+
+    Switching quiet hours off is expressed as a window of zero length rather
+    than a fourth field. `is_quiet` compares `start <= hour < end` when the
+    window does not cross midnight, so an equal pair is never quiet for any
+    hour — which means every caller already handles "disabled" without a
+    branch, and there is no second way to spell it that could disagree with
+    the first.
+    """
+    if not quiet_hours_enabled:
+        return replace(base, quiet_start_hour=0, quiet_end_hour=0)
+    return replace(base, quiet_start_hour=quiet_start_hour, quiet_end_hour=quiet_end_hour)
+
+
 def next_nudge_at(
     *,
     created_at: dt.datetime,
@@ -402,6 +427,7 @@ __all__ = [
     "next_nudge_at",
     "next_overdue_at",
     "next_state",
+    "policy_for",
     "replace",
     "schedule_for",
     "with_event",

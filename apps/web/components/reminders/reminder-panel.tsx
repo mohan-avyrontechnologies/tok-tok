@@ -26,7 +26,9 @@ import type { components } from "@toktok/api-client";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage } from "@/lib/api";
 import { useEnglishT } from "@/lib/i18n";
+import { ObligationList } from "@/components/obligations/obligation-list";
 import { CATEGORIES, select, type Category } from "@/lib/note-categories";
+import { useObligationsUi } from "@/lib/use-obligations-ui";
 import { RecorderError, VoiceRecorder, formatDuration } from "@/lib/recorder";
 
 type Reminder = components["schemas"]["ReminderOut"];
@@ -70,6 +72,14 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
   const [upcoming, setUpcoming] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Which list to draw. Null until the answer arrives, so the seven
+  // categories are not rendered for a frame and then replaced.
+  const fourViews = useObligationsUi();
+  // Bumped after anything is saved here, so the obligation list refetches.
+  // The create flow still writes reminders, and one of the four views shows
+  // them, so saving has to reach a list this component does not own.
+  const [version, setVersion] = useState(0);
+
   const [level, setLevel] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const recorder = useRef<VoiceRecorder | null>(null);
@@ -82,6 +92,16 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
   const current = CATEGORIES.find((option) => option.key === category) ?? CATEGORIES[0];
 
   const refresh = useCallback(async () => {
+    // Tell the obligation list to run its own fetch again. The create flow
+    // above still writes reminders, and one of the four views shows them, so
+    // a save has to reach a list this component does not own.
+    setVersion((n) => n + 1);
+    if (fourViews) {
+      // The seven categories are not on screen, so their data is not worth
+      // a request on every action.
+      setLoading(false);
+      return;
+    }
     const { data, error: failed } = await api.GET("/v1/reminders", {
       // `include_done` so Completed is a filter over what is already
       // here rather than a second request on every tab change. The
@@ -101,11 +121,18 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
     // a timezone; the other four categories are derived from this.
     setAll((data?.reminders ?? []) as Reminder[]);
     setLoading(false);
-  }, [zone, t]);
+  }, [zone, t, fourViews]);
 
   useEffect(() => {
+    // Still waiting on the flag. Fetching now would mean a request for a
+    // list that may never be shown.
+    if (fourViews === null) return;
+    if (fourViews) {
+      setLoading(false);
+      return;
+    }
     void refresh();
-  }, [refresh]);
+  }, [fourViews, refresh]);
 
   // The microphone must be released however this unmounts — a dialog closed
   // mid-recording otherwise leaves the browser's recording indicator lit.
@@ -527,7 +554,10 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
         )}
 
         {/* --- what is already set --- */}
-        {stage !== "confirming" && stage !== "choosing" && (
+        {stage !== "confirming" && stage !== "choosing" && fourViews && (
+          <ObligationList version={version} onError={setError} />
+        )}
+        {stage !== "confirming" && stage !== "choosing" && fourViews === false && (
           <div className="flex flex-col gap-4 border-t border-rule pt-4">
             {/* Seven, so they scroll rather than wrap onto a second row
                 that would push the list down the page. The selected chip

@@ -259,9 +259,31 @@ class Settings(BaseSettings):
     # twice about the same task and the product would be worse than before the
     # work started.
     #
-    # Phase 2 builds delivery and retires the old path in the same change, so
-    # this never switches on a second set of reminders alongside the first.
+    # Delivery is its own phase, later, and retires the old path in the same
+    # change so this never switches on a second set of reminders alongside the
+    # first. Phase 2 is read-only by design: it shows people what the engine
+    # has recorded without anything buzzing, which is what makes it safe to
+    # ship before the week of comparison this flag is waiting on.
     obligations_notify: bool = False
+
+    # --- the obligation views (Phase 2) ---
+    # Who sees the four obligation views instead of the seven reminder
+    # categories. A list of user ids, plus an everybody switch.
+    #
+    # Per-user rather than global because this replaces the navigation of a
+    # screen people already use. The rollout wants a handful of real users on
+    # it first, and the way back has to be a config change rather than a
+    # revert — which is also why the old categories stay in the clients rather
+    # than being deleted in this phase.
+    #
+    # Read-only views, so there is no notification risk either way, and the
+    # flag is about the UI being right rather than about safety.
+    obligations_ui_for_all: bool = False
+    obligations_ui_for: CsvList = Field(default_factory=list)
+
+    def obligations_ui_enabled(self, user_id: str) -> bool:
+        """Whether this person gets the four views."""
+        return self.obligations_ui_for_all or user_id in self.obligations_ui_for
 
     # --- observability ---
     log_level: str = "INFO"

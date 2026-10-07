@@ -2079,6 +2079,17 @@
             ],
             "title": "Assigner Id"
           },
+          "assigner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigner Name"
+          },
           "completed_at": {
             "anyOf": [
               {
@@ -2177,6 +2188,17 @@
             "title": "Owner Id",
             "type": "string"
           },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
           "reminder_count": {
             "title": "Reminder Count",
             "type": "integer"
@@ -2191,6 +2213,11 @@
           },
           "state": {
             "title": "State",
+            "type": "string"
+          },
+          "state_label": {
+            "default": "",
+            "title": "State Label",
             "type": "string"
           },
           "task": {
@@ -2221,6 +2248,47 @@
         "title": "ObligationOut",
         "type": "object"
       },
+      "ObligationViewsResponse": {
+        "description": "Four lists, not seven.\n\nServer-computed because `today` is a fact about the reader's timezone, and\ntwo clients deciding it independently is two chances to disagree about\nwhich day an 11:30 PM deadline belongs to. The reminders API already\nsplits its buckets here for exactly that reason.",
+        "properties": {
+          "done": {
+            "items": {
+              "$ref": "#/components/schemas/ViewItem"
+            },
+            "title": "Done",
+            "type": "array"
+          },
+          "mine": {
+            "items": {
+              "$ref": "#/components/schemas/ViewItem"
+            },
+            "title": "Mine",
+            "type": "array"
+          },
+          "theirs": {
+            "items": {
+              "$ref": "#/components/schemas/ViewItem"
+            },
+            "title": "Theirs",
+            "type": "array"
+          },
+          "today": {
+            "items": {
+              "$ref": "#/components/schemas/ViewItem"
+            },
+            "title": "Today",
+            "type": "array"
+          }
+        },
+        "required": [
+          "today",
+          "mine",
+          "theirs",
+          "done"
+        ],
+        "title": "ObligationViewsResponse",
+        "type": "object"
+      },
       "OpenDirectRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2248,6 +2316,17 @@
             ],
             "title": "Avatar Url"
           },
+          "default_recording_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Recording Language"
+          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -2274,6 +2353,21 @@
             "title": "Name Variants",
             "type": "array"
           },
+          "notify_obligations": {
+            "default": true,
+            "title": "Notify Obligations",
+            "type": "boolean"
+          },
+          "notify_push": {
+            "default": true,
+            "title": "Notify Push",
+            "type": "boolean"
+          },
+          "obligations_ui": {
+            "default": false,
+            "title": "Obligations Ui",
+            "type": "boolean"
+          },
           "phone": {
             "anyOf": [
               {
@@ -2292,6 +2386,21 @@
           "preferred_language": {
             "title": "Preferred Language",
             "type": "string"
+          },
+          "quiet_end_hour": {
+            "default": 8,
+            "title": "Quiet End Hour",
+            "type": "integer"
+          },
+          "quiet_hours_enabled": {
+            "default": true,
+            "title": "Quiet Hours Enabled",
+            "type": "boolean"
+          },
+          "quiet_start_hour": {
+            "default": 21,
+            "title": "Quiet Start Hour",
+            "type": "integer"
           },
           "status_text": {
             "anyOf": [
@@ -4005,9 +4114,66 @@
         "title": "UpdateGroupRequest",
         "type": "object"
       },
+      "UpdateObligationRequest": {
+        "additionalProperties": false,
+        "description": "Correcting what the model read.\n\nEvery field optional: a PATCH that fixes the deadline must not blank the\ntask. Setting `deadline_at` to null is how a wrongly-invented deadline is\nremoved, which is why the unset case and the null case are told apart by\n`exclude_unset` at the call site rather than by treating null as absent.",
+        "properties": {
+          "deadline_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          },
+          "deadline_text": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Text"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          }
+        },
+        "title": "UpdateObligationRequest",
+        "type": "object"
+      },
       "UpdateProfileRequest": {
         "additionalProperties": false,
         "properties": {
+          "default_recording_language": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Recording Language"
+          },
           "display_name": {
             "anyOf": [
               {
@@ -4036,6 +4202,28 @@
             ],
             "title": "Name Variants"
           },
+          "notify_obligations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Obligations"
+          },
+          "notify_push": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Push"
+          },
           "preferred_language": {
             "anyOf": [
               {
@@ -4048,6 +4236,43 @@
               }
             ],
             "title": "Preferred Language"
+          },
+          "quiet_end_hour": {
+            "anyOf": [
+              {
+                "maximum": 23.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet End Hour"
+          },
+          "quiet_hours_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet Hours Enabled"
+          },
+          "quiet_start_hour": {
+            "anyOf": [
+              {
+                "maximum": 23.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet Start Hour"
           },
           "status_text": {
             "anyOf": [
@@ -4391,6 +4616,133 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "ViewItem": {
+        "description": "One row in one of the four views.\n\nObligations and self-set reminders both become this. A person does not\ncare which table a thing came from — \"call the bank at 4\" and \"B owes me\nthe deck\" belong in the same list, sorted by when they matter — and\nmaking the clients merge two differently-shaped collections is how you\nget two clients that merge them differently.\n\n`source` survives for the things that genuinely differ: only an\nobligation has an event log, and only a reminder can be paused.",
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "other_party_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Party Id"
+          },
+          "other_party_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Party Name"
+          },
+          "role": {
+            "enum": [
+              "mine",
+              "theirs",
+              "self"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "obligation",
+              "reminder"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Kind"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "state_label": {
+            "title": "State Label",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "title",
+          "state",
+          "state_label",
+          "deadline_at",
+          "role"
+        ],
+        "title": "ViewItem",
         "type": "object"
       },
       "VoiceNoteInput": {
@@ -7699,6 +8051,62 @@
         ]
       }
     },
+    "/v1/obligations/views": {
+      "get": {
+        "description": "Four views over two tables, which the reader should not have to know.\n\nDeclared above `/{obligation_id}` on purpose: FastAPI matches in\ndeclaration order, and the other way round \"views\" is a perfectly good\nobligation id as far as the router is concerned.\n\nSelf-set reminders join Today and Mine. The ones the old assist engine\ncreated do **not** — those have a `source_message_id`, they are the same\ncommitments the obligation engine now records, and including both would\nshow one promise twice under two different names. That filter is the\nwhole reason this merge is safe to ship while the old path is still\nwriting.",
+        "operationId": "obligation_views_v1_obligations_views_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Timezone"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationViewsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Today, Mine, Theirs, Done",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
     "/v1/obligations/{obligation_id}": {
       "get": {
         "description": "The detail view carries the event log.\n\n\"Why am I being reminded about this\" has to be answerable, and the answer\nis the quoted sentence that created it plus every move since.",
@@ -7742,6 +8150,62 @@
           }
         ],
         "summary": "One obligation, with its history",
+        "tags": [
+          "obligations"
+        ]
+      },
+      "patch": {
+        "description": "Edit the task or the deadline.\n\nThe model will be wrong sometimes, and this is the cheapest possible\ncorrection — also the best training signal available, since a human has\njust said what the right answer was.\n\n`exclude_unset` so clearing a deadline and leaving it alone are different\nrequests: `{\"deadline_at\": null}` removes a date the model invented,\nwhile omitting the key keeps whatever is there.",
+        "operationId": "update_obligation_v1_obligations__obligation_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateObligationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Fix what was read wrong",
         "tags": [
           "obligations"
         ]

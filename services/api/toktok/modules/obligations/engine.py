@@ -367,6 +367,39 @@ class ObligationEngine:
         )
         return created
 
+    async def _policies_for(self, owner_ids: set[str]) -> dict[str, machine.Policy]:
+        """One policy per person, from one query.
+
+        Only the quiet window varies per person today. The rest of `Policy` —
+        nudge intervals, lead times, caps — is the product's judgement and is
+        deliberately not a user setting: an assistant whose nagging can be
+        tuned to zero is one that reminds nobody of anything, and that is a
+        decision to make once rather than per account.
+
+        `notify_obligations` is read here too even though nothing yet consults
+        it, because the set of people whose policy this sweep resolves is
+        exactly the set delivery will need the answer for, and loading it
+        twice would be two queries for one fact.
+        """
+        if not owner_ids:
+            return {}
+        rows = await self.db.execute(
+            select(
+                User.id,
+                User.quiet_hours_enabled,
+                User.quiet_start_hour,
+                User.quiet_end_hour,
+            ).where(User.id.in_(owner_ids))
+        )
+        return {
+            user_id: machine.policy_for(
+                quiet_hours_enabled=enabled,
+                quiet_start_hour=start,
+                quiet_end_hour=end,
+            )
+            for user_id, enabled, start, end in rows
+        }
+
     async def _known_to(self, user_id: str) -> list[str]:
         """Everybody this person shares a conversation with."""
         mine = select(ConversationMember.conversation_id).where(
@@ -395,10 +428,21 @@ class ObligationEngine:
         now = now or dt.datetime.now(dt.UTC)
         counts = {"due_soon": 0, "overdue": 0, "gave_up": 0, "nudged": 0}
 
-        for obligation in await self.service.due(now=now):
+        due = await self.service.due(now=now)
+        # One query for every owner's preferences, not one per row. The sweep
+        # is the only place in the product that touches an unbounded number of
+        # people in a single pass, so it is the one place where resolving a
+        # policy lazily would turn a tidy loop into a thousand round trips.
+        policies = await self._policies_for({o.owner_id for o in due})
+
+        for obligation in due:
             state = machine.state_of(obligation.state)
             deadline = obligation.deadline_at
             event: machine.Event | None = None
+            # This person's quiet window, not the default one. Every other
+            # interval in the policy is still the product's to set; the hours
+            # somebody does not want to be disturbed in are theirs.
+            policy = policies.get(obligation.owner_id, machine.DEFAULT_POLICY)
 
             if deadline is not None and deadline <= now and machine.can(state, "deadline_passed"):
                 event = "deadline_passed"
@@ -406,14 +450,14 @@ class ObligationEngine:
             elif (
                 deadline is not None
                 and machine.can(state, "deadline_approaching")
-                and now >= machine.due_soon_at(deadline, machine.Policy())
+                and now >= machine.due_soon_at(deadline, policy)
             ):
                 event = "deadline_approaching"
                 counts["due_soon"] += 1
-            elif state == "waiting_for_response" and _at_cap(obligation, machine.Policy()):
+            elif state == "waiting_for_response" and _at_cap(obligation, policy):
                 event = "nudge_cap_reached"
                 counts["gave_up"] += 1
-            elif state == "overdue" and _overdue_at_cap(obligation, machine.Policy()):
+            elif state == "overdue" and _overdue_at_cap(obligation, policy):
                 event = "overdue_cap_reached"
                 counts["gave_up"] += 1
 
@@ -431,6 +475,7 @@ class ObligationEngine:
                 deadline_at=deadline,
                 reminder_count=obligation.reminder_count,
                 now=now,
+                policy=policy,
             )
             obligation.next_reminder_at = plan.next_reminder_at
             counts["nudged"] += 1

@@ -154,13 +154,49 @@ class ObligationEventOut(BaseModel):
     created_at: dt.datetime
 
 
+#: A state, as a word a person can read.
+#:
+#: Server-side rather than in each client, because there are two clients and
+#: eleven states, and a vocabulary that disagrees between web and Android is a
+#: support conversation about whether "Unacknowledged" and "No answer" are the
+#: same thing. English by decision 7.
+STATE_LABELS: dict[str, str] = {
+    "waiting_for_response": "Waiting for reply",
+    "accepted": "Accepted",
+    "promised": "Promised",
+    "due_soon": "Due soon",
+    "completed": "Done",
+    "overdue": "Overdue",
+    "abandoned": "Given up on",
+    "declined": "Declined",
+    "unacknowledged": "No answer",
+    "cancelled": "Cancelled",
+    "reassigned": "Passed on",
+}
+
+
+def label_for(state: str) -> str:
+    """The word for a state, or the raw value if it is somehow unknown.
+
+    Falls back rather than raising: a state the client cannot name is a bad
+    row to show, and a blank screen is worse.
+    """
+    return STATE_LABELS.get(state, state.replace("_", " ").capitalize())
+
+
 class ObligationOut(BaseModel):
     id: str
     kind: str
     state: str
+    #: `state` is for filtering, this is for showing. See `STATE_LABELS`.
+    state_label: str = ""
     task: str
     owner_id: str
     assigner_id: str | None
+    # Names rather than only ids, because every row in every view shows the
+    # other person and a client resolving ids would make one request per row.
+    owner_name: str | None = None
+    assigner_name: str | None = None
     source_kind: str
     source_id: str
     conversation_id: str | None
@@ -180,6 +216,73 @@ class ObligationOut(BaseModel):
 
 class ObligationListResponse(BaseModel):
     obligations: list[ObligationOut]
+
+
+# --- the four views -------------------------------------------------------
+
+
+class ViewItem(BaseModel):
+    """One row in one of the four views.
+
+    Obligations and self-set reminders both become this. A person does not
+    care which table a thing came from — "call the bank at 4" and "B owes me
+    the deck" belong in the same list, sorted by when they matter — and
+    making the clients merge two differently-shaped collections is how you
+    get two clients that merge them differently.
+
+    `source` survives for the things that genuinely differ: only an
+    obligation has an event log, and only a reminder can be paused.
+    """
+
+    id: str
+    source: Literal["obligation", "reminder"]
+    title: str
+    state: str
+    state_label: str
+    deadline_at: dt.datetime | None
+    #: Who the other party is, from the reader's point of view. Null for a
+    #: reminder somebody set for themselves — there is no other party.
+    other_party_id: str | None = None
+    other_party_name: str | None = None
+    #: What the reader is, in this row: on the hook, or waiting. `self` is a
+    #: reminder of your own, which is neither.
+    role: Literal["mine", "theirs", "self"]
+    kind: str | None = None
+    #: Where it came from, for the tap-through to the message or recording.
+    source_kind: str | None = None
+    source_ref: str | None = None
+    conversation_id: str | None = None
+
+
+class ObligationViewsResponse(BaseModel):
+    """Four lists, not seven.
+
+    Server-computed because `today` is a fact about the reader's timezone, and
+    two clients deciding it independently is two chances to disagree about
+    which day an 11:30 PM deadline belongs to. The reminders API already
+    splits its buckets here for exactly that reason.
+    """
+
+    today: list[ViewItem]
+    mine: list[ViewItem]
+    theirs: list[ViewItem]
+    done: list[ViewItem]
+
+
+class UpdateObligationRequest(BaseModel):
+    """Correcting what the model read.
+
+    Every field optional: a PATCH that fixes the deadline must not blank the
+    task. Setting `deadline_at` to null is how a wrongly-invented deadline is
+    removed, which is why the unset case and the null case are told apart by
+    `exclude_unset` at the call site rather than by treating null as absent.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
+    deadline_at: dt.datetime | None = None
+    deadline_text: Annotated[str, Field(max_length=500)] | None = None
 
 
 class SnoozeRequest(BaseModel):

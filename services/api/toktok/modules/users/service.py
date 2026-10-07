@@ -51,6 +51,13 @@ class UserService:
             name_variants=list(profile.name_variants),
             platform_role=user.platform_role,
             timezone=user.timezone,
+            obligations_ui=self.settings.obligations_ui_enabled(user.id),
+            quiet_hours_enabled=user.quiet_hours_enabled,
+            quiet_start_hour=user.quiet_start_hour,
+            quiet_end_hour=user.quiet_end_hour,
+            notify_push=user.notify_push,
+            notify_obligations=user.notify_obligations,
+            default_recording_language=user.default_recording_language,
         )
 
     async def get_public(self, user_id: str) -> PublicProfile:
@@ -104,6 +111,45 @@ class UserService:
             if reminder_rules.resolve_zone(changes.timezone).key != changes.timezone:
                 raise ValidationError(f"{changes.timezone} is not a timezone we recognise.")
             user.timezone = changes.timezone
+
+        # --- preferences ---
+        if changes.quiet_hours_enabled is not None:
+            user.quiet_hours_enabled = changes.quiet_hours_enabled
+
+        # Checked against what the other hour will *be*, not what it was. The
+        # schema can only compare two values that arrived together; a PATCH
+        # that moves one hour onto the stored value of the other is a zero
+        # length window too, and this is the only place that can see it.
+        start = changes.quiet_start_hour if changes.quiet_start_hour is not None else None
+        end = changes.quiet_end_hour if changes.quiet_end_hour is not None else None
+        if start is not None or end is not None:
+            resolved_start = start if start is not None else user.quiet_start_hour
+            resolved_end = end if end is not None else user.quiet_end_hour
+            if resolved_start == resolved_end:
+                raise ValidationError(
+                    "Quiet hours cannot start and end at the same hour. "
+                    "Turn them off instead if that is what you meant."
+                )
+            user.quiet_start_hour = resolved_start
+            user.quiet_end_hour = resolved_end
+
+        if changes.notify_push is not None:
+            user.notify_push = changes.notify_push
+
+        if changes.notify_obligations is not None:
+            user.notify_obligations = changes.notify_obligations
+
+        if changes.default_recording_language is not None:
+            # Empty string clears it, which is how a client says "go back to
+            # following my interface language" — see the schema.
+            wanted = changes.default_recording_language.strip()
+            if not wanted:
+                user.default_recording_language = None
+            elif wanted not in self.settings.supported_languages:
+                supported = ", ".join(self.settings.supported_languages)
+                raise ValidationError(f"Language not supported yet. Available: {supported}.")
+            else:
+                user.default_recording_language = wanted
 
         await self.db.flush()
         log.info("users.profile_updated", user_id=user_id)

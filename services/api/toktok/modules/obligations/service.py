@@ -34,9 +34,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from toktok.core import obligations as machine
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Obligation, ObligationEvent
+from toktok.db.models import Obligation, ObligationEvent, Profile, Reminder
 from toktok.logging import get_logger
-from toktok.modules.obligations.schemas import passes
+from toktok.modules.obligations.schemas import ViewItem, label_for, passes
 
 log = get_logger(__name__)
 
@@ -304,6 +304,70 @@ class ObligationService:
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
         return await self.apply(obligation, "cancelled", actor="person", actor_id=user_id)
 
+    async def update(
+        self, *, user_id: str, obligation_id: str, fields: dict[str, object]
+    ) -> Obligation:
+        """Correct what the model read.
+
+        The best training signal available, and the only honest answer to a
+        wrong deadline. `fields` is already `exclude_unset`, so a key being
+        absent means "leave it" and a key being null means "clear it" — the
+        difference matters for `deadline_at`, where null is how somebody
+        removes a deadline the model invented.
+
+        Edits are logged like everything else. A deadline that moved is a
+        thing people argue about later, and `updated` in the event log is the
+        answer. Finished obligations are refused: editing the task of a
+        completed thing rewrites history rather than correcting it.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.state in machine.TERMINAL:
+            raise ValidationError("That is already finished.")
+
+        changed: list[str] = []
+        if "task" in fields:
+            task = cast(str, fields["task"])
+            obligation.task = task
+            # The idempotency key is derived from the task, so a corrected
+            # task has to re-derive it or the next extraction of the same
+            # sentence would be treated as a different obligation.
+            obligation.task_key = task_key(task)
+            changed.append("task")
+        if "deadline_at" in fields:
+            obligation.deadline_at = cast(dt.datetime | None, fields["deadline_at"])
+            changed.append("deadline_at")
+        if "deadline_text" in fields:
+            obligation.deadline_text = cast(str | None, fields["deadline_text"])
+            changed.append("deadline_text")
+
+        if not changed:
+            return obligation
+
+        # A moved deadline changes what is due when, so the schedule is
+        # rebuilt from it. Without this an obligation edited from "today" to
+        # "next week" would keep nudging on the old plan.
+        if "deadline_at" in fields:
+            plan = machine.schedule_for(
+                state=machine.state_of(obligation.state),
+                created_at=obligation.created_at,
+                deadline_at=obligation.deadline_at,
+                reminder_count=obligation.reminder_count,
+                now=dt.datetime.now(dt.UTC),
+            )
+            obligation.next_reminder_at = plan.next_reminder_at
+
+        await self.db.flush()
+        await self._log(
+            obligation,
+            event="updated",
+            from_state=obligation.state,
+            to_state=obligation.state,
+            actor="person",
+            actor_id=user_id,
+            evidence=", ".join(changed),
+        )
+        return obligation
+
     async def snooze(self, *, user_id: str, obligation_id: str, minutes: int) -> Obligation:
         """Push the next reminder back without changing the state.
 
@@ -446,6 +510,147 @@ class ObligationService:
             .order_by(Obligation.created_at)
         )
         return list(rows)
+
+    @staticmethod
+    def reminder_item(reminder: Reminder) -> ViewItem:
+        """A self-set reminder, as the same kind of row.
+
+        `state` borrows the reminder's status rather than inventing an
+        obligation state for it, because a reminder genuinely has no owner and
+        no assigner and pretending otherwise would put "Waiting for reply" on
+        a note somebody wrote to themselves.
+        """
+        done = reminder.status == "completed"
+        return ViewItem(
+            id=reminder.id,
+            source="reminder",
+            title=reminder.title,
+            state=reminder.status,
+            state_label="Done" if done else "Reminder",
+            deadline_at=reminder.due_at,
+            role="self",
+            kind=reminder.type,
+            source_kind="message" if reminder.source_message_id else None,
+            source_ref=reminder.source_message_id,
+        )
+
+    async def names_for(self, user_ids: set[str]) -> dict[str, str]:
+        """Display names for a set of people, in one query.
+
+        Every row in every view names the other party, so resolving these one
+        at a time would be one request per row — which is the thing that makes
+        a list screen feel slow no matter how fast the list query is.
+        """
+        wanted = {uid for uid in user_ids if uid}
+        if not wanted:
+            return {}
+        rows = await self.db.execute(
+            select(Profile.user_id, Profile.display_name).where(Profile.user_id.in_(wanted))
+        )
+        return {row.user_id: row.display_name for row in rows}
+
+    def to_item(self, obligation: Obligation, *, user_id: str, names: dict[str, str]) -> ViewItem:
+        """One obligation, as a row.
+
+        "The other party" is whoever the reader is not. An obligation the
+        reader both owns and assigned — a promise to yourself, which the
+        engine does create — has no other party, and `role` is `mine`
+        because that is what a self-promise is.
+        """
+        mine = obligation.owner_id == user_id
+        other = obligation.assigner_id if mine else obligation.owner_id
+        if other == user_id:
+            other = None
+        return ViewItem(
+            id=obligation.id,
+            source="obligation",
+            title=obligation.task,
+            state=obligation.state,
+            state_label=label_for(obligation.state),
+            deadline_at=obligation.deadline_at,
+            other_party_id=other,
+            other_party_name=names.get(other) if other else None,
+            role="mine" if mine else "theirs",
+            kind=obligation.kind,
+            source_kind=obligation.source_kind,
+            source_ref=obligation.source_id,
+            conversation_id=obligation.conversation_id,
+        )
+
+    async def views(
+        self,
+        *,
+        user_id: str,
+        end_of_today: dt.datetime,
+        done_since: dt.datetime,
+    ) -> dict[str, list[ViewItem]]:
+        """The four views, as obligations only.
+
+        The two instants arrive already resolved because midnight is a fact
+        about the reader's timezone, and this service has no business knowing
+        how that is worked out — `ReminderService.zone_for` already owns it.
+
+        One boundary, not two: `today` wants everything due by tonight,
+        including what was due last week, so the start of the day would only
+        exclude rows that belong there. Overdue is not a separate view here
+        for the same reason — it was one of the seven, and splitting "late"
+        from "due" asks the reader to look in two places for one answer.
+
+        `today` is deliberately three different things: due today, already
+        overdue, and waiting on an answer with no deadline at all. They share
+        a view because they share a question — what needs me now — and the
+        third is the one the old model could not put anywhere, since a
+        question nobody has answered has no due date to sort it by.
+        """
+        rows = await self.db.scalars(
+            select(Obligation).where(
+                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id)
+            )
+        )
+        obligations = list(rows)
+        names = await self.names_for(
+            {o.owner_id for o in obligations} | {o.assigner_id or "" for o in obligations}
+        )
+
+        today: list[ViewItem] = []
+        mine: list[ViewItem] = []
+        theirs: list[ViewItem] = []
+        done: list[ViewItem] = []
+
+        for obligation in obligations:
+            item = self.to_item(obligation, user_id=user_id, names=names)
+            state = obligation.state
+            deadline = obligation.deadline_at
+
+            # Finished work goes to Done, or nowhere once it is old enough.
+            # `continue` rather than falling through, because falling through
+            # put a task completed five weeks ago back under Mine — still
+            # listed as owed, for ever, which is the one thing a list of
+            # outstanding work must never do.
+            if state in {"completed", "cancelled"}:
+                closed = obligation.closed_at or obligation.completed_at or obligation.created_at
+                if closed >= done_since:
+                    done.append(item)
+                continue
+
+            # Everything still open, plus the endings that stay *visible* —
+            # `unacknowledged`, `abandoned`, `declined`, `reassigned`. Those
+            # keep their place rather than being filed as Done, because Done
+            # means "what happened" and nobody ever replying did not happen.
+            (mine if item.role == "mine" else theirs).append(item)
+
+            # Only the owner is told a thing "needs me now". The assigner is
+            # waiting, which is what Theirs is for — putting it in their Today
+            # as well would make somebody else's deadline look like a task of
+            # their own.
+            if item.role != "mine" or state not in machine.LIVE:
+                continue
+            if state in {"overdue", "waiting_for_response"} or (
+                deadline is not None and deadline < end_of_today
+            ):
+                today.append(item)
+
+        return {"today": today, "mine": mine, "theirs": theirs, "done": done}
 
     async def events_for(self, obligation_id: str) -> list[ObligationEvent]:
         rows = await self.db.scalars(

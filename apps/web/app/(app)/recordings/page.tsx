@@ -21,13 +21,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import type { components } from '@toktok/api-client';
+
 import { Empty, SectionPage } from '@/components/nav/section-page';
 import { Button } from '@/components/ui/button';
+import { api } from '@/lib/api';
 import {
   formatDuration,
   useRecordings,
   type Recording,
 } from '@/lib/recordings';
+import { useObligationsUi } from '@/lib/use-obligations-ui';
 
 const FILTERS = ['All', 'Meetings', 'Calls'] as const;
 type Filter = (typeof FILTERS)[number];
@@ -541,6 +545,8 @@ function Detail({
         </section>
       )}
 
+      <Roster recordingId={recording.id} />
+
       {!!recording.segments?.length && (
         <section className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold text-ink">Transcript</h2>
@@ -557,5 +563,62 @@ function Detail({
         </section>
       )}
     </SectionPage>
+  );
+}
+
+/**
+ * Who this meeting committed to what.
+ *
+ * Deliberately not the `action_items` above, which are the words of the
+ * summary. These are the tracked obligations the same meeting produced: each
+ * has an owner, a state and a deadline, and each moves independently — one
+ * meeting naming three people for three things is three separate things to
+ * chase, which a list of strings cannot be.
+ *
+ * Rendered only for accounts on the obligation rollout, and only when the
+ * reading actually produced some. A heading over an empty list would suggest
+ * the extraction failed, when most meetings simply commit nobody to
+ * anything.
+ */
+function Roster({ recordingId }: { recordingId: string }) {
+  const enabled = useObligationsUi();
+  const [items, setItems] = useState<
+    components['schemas']['ObligationOut'][]
+  >([]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    void (async () => {
+      const { data } = await api.GET('/v1/recordings/{recording_id}/obligations', {
+        params: { path: { recording_id: recordingId } },
+      });
+      if (alive) setItems(data?.obligations ?? []);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [enabled, recordingId]);
+
+  if (!enabled || items.length === 0) return null;
+
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-sm font-semibold text-ink">Being tracked</h2>
+      <ul className="flex flex-col gap-2">
+        {items.map((item) => (
+          <li key={item.id} className="rounded-lg border border-rule bg-surface p-3">
+            <p className="text-sm text-ink">{item.task}</p>
+            <p className="mt-0.5 text-xs text-ink-soft">
+              {[
+                item.owner_name ?? 'Nobody named',
+                item.state_label,
+                item.deadline_text ?? 'No deadline said',
+              ].join(' · ')}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

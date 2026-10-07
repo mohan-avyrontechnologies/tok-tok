@@ -260,6 +260,114 @@
         "title": "MessageUpdatedPayload",
         "type": "object"
       },
+      "ObligationChangedPayload": {
+        "additionalProperties": false,
+        "description": "An obligation moved, here or on another device or by the sweep.\n\n`change` is the state machine's own vocabulary rather than a second set of\nwords — `core.obligations.Event` plus the two the engine reports for rows\nappearing and being corrected. A client that wants to know what happened\nreads the event; one that only wants to refetch ignores it.",
+        "properties": {
+          "change": {
+            "enum": [
+              "created",
+              "updated",
+              "accepted",
+              "promised",
+              "declined",
+              "completed",
+              "cancelled",
+              "reassigned",
+              "snoozed",
+              "due_soon",
+              "overdue",
+              "abandoned",
+              "unacknowledged"
+            ],
+            "type": "string"
+          },
+          "obligation_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "obligation_id",
+          "change",
+          "state"
+        ],
+        "title": "ObligationChangedPayload",
+        "type": "object"
+      },
+      "ObligationDuePayload": {
+        "additionalProperties": false,
+        "description": "Something somebody owes needs attention now.\n\nCarries enough to draw the row without a round trip, because this arrives\nas a banner and a banner that has to fetch before it can say anything is a\nbanner that appears blank first.\n\n`role` is the one field a reminder has no equivalent of, and the reason\nthis is its own event: the same obligation reaches two people for opposite\nreasons. The owner is being asked to do something; the person waiting is\nbeing told it is late. One payload, read differently, beats two events\nthat would drift apart.",
+        "properties": {
+          "counterparty": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "deadline_label": {
+            "default": "",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "obligation_id": {
+            "type": "string"
+          },
+          "reason": {
+            "default": "awaiting_response",
+            "enum": [
+              "awaiting_response",
+              "deadline_approaching",
+              "deadline_passed",
+              "escalation"
+            ],
+            "type": "string"
+          },
+          "role": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "waiting"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "obligation_id",
+          "kind",
+          "state",
+          "task"
+        ],
+        "title": "ObligationDuePayload",
+        "type": "object"
+      },
       "PresenceUpdatePayload": {
         "additionalProperties": false,
         "properties": {
@@ -544,6 +652,12 @@
       "MessageUpdatedPayload": {
         "$ref": "#/definitions/MessageUpdatedPayload"
       },
+      "ObligationChangedPayload": {
+        "$ref": "#/definitions/ObligationChangedPayload"
+      },
+      "ObligationDuePayload": {
+        "$ref": "#/definitions/ObligationDuePayload"
+      },
       "PresenceUpdatePayload": {
         "$ref": "#/definitions/PresenceUpdatePayload"
       },
@@ -579,6 +693,8 @@
       "MessageReadPayload",
       "MessageSendPayload",
       "MessageUpdatedPayload",
+      "ObligationChangedPayload",
+      "ObligationDuePayload",
       "PresenceUpdatePayload",
       "ReceiptUpdatePayload",
       "ReminderChangedPayload",
@@ -596,6 +712,8 @@
     "conversation:created": "ConversationCreatedPayload",
     "message:new": "MessageNewPayload",
     "message:updated": "MessageUpdatedPayload",
+    "obligation:changed": "ObligationChangedPayload",
+    "obligation:due": "ObligationDuePayload",
     "presence:update": "PresenceUpdatePayload",
     "receipt:update": "ReceiptUpdatePayload",
     "reminder:changed": "ReminderChangedPayload",

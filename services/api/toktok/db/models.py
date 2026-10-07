@@ -73,12 +73,70 @@ class User(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # --- what this person wants to be told, and when ---
+    #
+    # On `users` rather than a preferences table of its own. There is one row
+    # per person either way, every read of them happens alongside a read of
+    # the user, and a second table would be a join on every notification
+    # decision for no benefit. If this grows past a dozen columns it earns its
+    # own table; six is not that.
+    #
+    # Every default reproduces the behaviour that was hardcoded before it, so
+    # adding these changes nothing for anybody until they say otherwise.
+    # `server_default` as well as `default`, for the reason `timezone` above
+    # documents: the columns arrive on a populated table.
+
+    # Whether the quiet window applies at all. Off ignores the hours below
+    # rather than resetting them, so turning it back on restores the window
+    # this person chose rather than one we would have guessed.
+    quiet_hours_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    # Local hours, in this user's own `timezone`. 21 and 8 are the values
+    # `core.obligations.Policy` has always used; they are per person now.
+    quiet_start_hour: Mapped[int] = mapped_column(
+        Integer, default=21, server_default="21", nullable=False
+    )
+    quiet_end_hour: Mapped[int] = mapped_column(
+        Integer, default=8, server_default="8", nullable=False
+    )
+    # Push to this person's devices at all. Distinct from having no device
+    # registered: this is a decision and that is a circumstance, and a client
+    # saying "notifications are off" needs to tell them apart.
+    notify_push: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    # Being chased about commitments specifically. Separate from `notify_push`
+    # because "tell me when a message arrives but stop nagging me about tasks"
+    # is a position people actually hold, and the obligation engine is the
+    # half most likely to be experienced as nagging.
+    notify_obligations: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    # What language a recording's summary comes back in. NULL means "whatever
+    # `preferred_language` is", which is today's behaviour — not a second copy
+    # of it, because somebody who changes their interface language should not
+    # have to remember to change this too.
+    default_recording_language: Mapped[str | None] = mapped_column(String(16))
+
     profile: Mapped[Profile | None] = relationship(back_populates="user", uselist=False)
 
     __table_args__ = (
         CheckConstraint(
             "email IS NOT NULL OR phone IS NOT NULL",
             name="identity_present",
+        ),
+        # Hours, not instants. Checked in the database as well as in the schema
+        # because the sweep reads these to decide whether to stay quiet, and a
+        # 25 that arrived by any other route would make `is_quiet` wrong for
+        # one person in a way nothing would ever report.
+        CheckConstraint(
+            "quiet_start_hour >= 0 AND quiet_start_hour <= 23",
+            name="quiet_start_hour_is_an_hour",
+        ),
+        CheckConstraint(
+            "quiet_end_hour >= 0 AND quiet_end_hour <= 23",
+            name="quiet_end_hour_is_an_hour",
         ),
     )
 

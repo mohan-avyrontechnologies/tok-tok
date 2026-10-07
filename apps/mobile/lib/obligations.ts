@@ -1,0 +1,207 @@
+/**
+ * Obligations, from the phone's side.
+ *
+ * Built on the same principle as `lib/reminders.ts`: every decision is the
+ * backend's. This fetches the four views already split and sorted, relays
+ * the five ways a person can overrule the model, and holds no state machine
+ * of its own — there is one of those, in `core/obligations.py`, and a second
+ * copy here would drift from it within a release.
+ *
+ * No alarm scheduling, unlike the reminder flow. Obligations do not ring yet:
+ * delivery is a later phase, and `obligations_notify` is off on the server.
+ * Scheduling a local alarm for one would be this phone inventing a
+ * notification policy the product has not agreed on.
+ */
+import { useCallback, useEffect, useState } from 'react';
+
+import type { components } from '@toktok/api-client';
+
+import { api } from './api';
+import type { ViewKey } from './obligation-views';
+
+export type ViewItem = components['schemas']['ViewItem'];
+export type ObligationDetail = components['schemas']['ObligationOut'];
+
+export type ObligationAction = 'complete' | 'cancel' | 'snooze';
+
+type Views = Record<ViewKey, ViewItem[]>;
+
+const EMPTY: Views = { today: [], mine: [], theirs: [], done: [] };
+
+/** The phone's own zone. The server must not guess this. */
+function deviceZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+  } catch {
+    return 'Asia/Kolkata';
+  }
+}
+
+export interface ObligationFlow {
+  views: Views;
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  act: (item: ViewItem, action: ObligationAction) => Promise<void>;
+  detail: (id: string) => Promise<ObligationDetail | null>;
+}
+
+export function useObligations(): ObligationFlow {
+  const [views, setViews] = useState<Views>(EMPTY);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const zone = deviceZone();
+
+  const refresh = useCallback(async () => {
+    try {
+      const result = await api.GET('/v1/obligations/views', {
+        params: { query: { timezone: zone } },
+      });
+      if (result.error || !result.data) {
+        setError('Could not load what you have agreed to.');
+        setLoading(false);
+        return;
+      }
+      setViews(result.data as Views);
+      setError(null);
+    } catch {
+      setError('Could not reach Tok-Tok. Check your connection.');
+    }
+    setLoading(false);
+  }, [zone]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const act = useCallback(
+    async (item: ViewItem, action: ObligationAction) => {
+      setError(null);
+      try {
+        if (item.source === 'reminder') {
+          // Still the reminders API: this row came from that table and the
+          // old path still owns it. Snooze is not offered on these rows, so
+          // only two actions can arrive here.
+          const target = { params: { path: { reminder_id: item.id } } };
+          if (action === 'cancel') {
+            await api.DELETE('/v1/reminders/{reminder_id}', target);
+          } else {
+            await api.POST('/v1/reminders/{reminder_id}/complete', target);
+          }
+        } else {
+          const target = { params: { path: { obligation_id: item.id } } };
+          if (action === 'complete') {
+            await api.POST('/v1/obligations/{obligation_id}/complete', target);
+          } else if (action === 'cancel') {
+            await api.POST('/v1/obligations/{obligation_id}/cancel', target);
+          } else {
+            await api.POST('/v1/obligations/{obligation_id}/snooze', {
+              ...target,
+              body: { minutes: 10 },
+            });
+          }
+        }
+      } catch {
+        setError('Could not reach Tok-Tok. Check your connection.');
+        return;
+      }
+      await refresh();
+    },
+    [refresh],
+  );
+
+  /**
+   * One obligation with its event log, fetched when a row is opened.
+   *
+   * Not part of the list: fifty rows do not want fifty event logs attached
+   * to them, and nobody opens more than one or two.
+   */
+  const detail = useCallback(async (id: string): Promise<ObligationDetail | null> => {
+    try {
+      const result = await api.GET('/v1/obligations/{obligation_id}', {
+        params: { path: { obligation_id: id } },
+      });
+      if (result.error || !result.data) return null;
+      return result.data;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  return { views, loading, error, refresh, act, detail };
+}
+
+/**
+ * Whether this account is on the obligation views yet.
+ *
+ * `null` while unknown, which callers must treat as "draw neither" rather
+ * than "off". Defaulting to off would render the old screen for a frame and
+ * then replace it, and a screen that rearranges itself after load reads as a
+ * bug rather than as a rollout.
+ */
+export function useObligationsUi(): boolean | null {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const result = await api.GET('/v1/users/me');
+        // A failed request leaves the old screen in place. Falling back to
+        // what already worked is the safe way to be wrong here.
+        if (alive) setEnabled(Boolean(result.data?.obligations_ui));
+      } catch {
+        if (alive) setEnabled(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return enabled;
+}
+
+/**
+ * A deadline, as a person reads it.
+ *
+ * Relative inside a day because "in 20 minutes" is what decides whether you
+ * act now, absolute beyond it because "in 4 days" is not something anybody
+ * plans against. Undated says so rather than showing a blank — an obligation
+ * with no deadline is usually one nobody has answered yet, which is a fact
+ * about it and not a missing value.
+ */
+export function deadlineLabel(iso: string | null | undefined): string {
+  if (!iso) return 'No date';
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return 'No date';
+
+  const minutes = Math.round((at.getTime() - Date.now()) / 60000);
+  if (minutes < -60 * 24 || minutes > 60 * 24) {
+    return at.toLocaleString(undefined, {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+  if (minutes < -60) return `${Math.round(-minutes / 60)}h ago`;
+  if (minutes < -1) return `${-minutes} min ago`;
+  if (minutes <= 1) return 'Now';
+  if (minutes < 60) return `in ${minutes} min`;
+  return `in ${Math.round(minutes / 60)}h`;
+}
+
+/**
+ * How a row describes the other person.
+ *
+ * Named from the reader's side, because "Bhavana" alone does not say whether
+ * she is waiting on you or you on her — and that is the single most useful
+ * thing on the row.
+ */
+export function partyLabel(item: ViewItem): string | null {
+  if (!item.other_party_name) return null;
+  return item.role === 'mine'
+    ? `${item.other_party_name} asked`
+    : `waiting on ${item.other_party_name}`;
+}

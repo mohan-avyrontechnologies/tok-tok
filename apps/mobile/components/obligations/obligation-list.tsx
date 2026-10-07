@@ -1,0 +1,352 @@
+/**
+ * The four views, on a phone.
+ *
+ * This replaces the *list* on the Notes screen and nothing else. The composer
+ * above it — type or speak, confirm, save — is untouched and still writes
+ * reminders, because Phase 2 is a read change: the obligation engine has been
+ * recording state beside the old path for a while, and this is the first
+ * screen that shows it.
+ *
+ * Rows come from two tables and the reader is not told which. An obligation
+ * and a reminder you set yourself both answer "what have I agreed to", and
+ * the server has already merged and sorted them.
+ *
+ * What differs by source is only what can be *done* to a row, which the row
+ * works out from `source` rather than the caller having to.
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+
+import {
+  deadlineLabel,
+  partyLabel,
+  type ObligationAction,
+  type ObligationDetail,
+  type ObligationFlow,
+  type ViewItem,
+} from '@/lib/obligations';
+import { VIEWS, type ViewKey } from '@/lib/obligation-views';
+import { useTheme, type as typeScale } from '@/lib/theme';
+
+export function ObligationList({ flow }: { flow: ObligationFlow }) {
+  const theme = useTheme();
+  const [view, setView] = useState<ViewKey>('today');
+
+  const current = VIEWS.find((option) => option.key === view) ?? VIEWS[0];
+  const items = flow.views[view] ?? [];
+
+  return (
+    <>
+      {/* Four fit across a phone without scrolling, which is most of the
+          point of there being four rather than seven. */}
+      <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+        {VIEWS.map((option) => {
+          const selected = option.key === view;
+          const count = (flow.views[option.key] ?? []).length;
+          return (
+            <Pressable
+              key={option.key}
+              onPress={() => setView(option.key)}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              style={{
+                flex: 1,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: theme.space[1],
+                minHeight: 44,
+                borderWidth: 1,
+                borderColor: selected ? theme.color.accent : theme.color.rule,
+                backgroundColor: selected ? theme.color.accentWash : 'transparent',
+                borderRadius: 999,
+                paddingHorizontal: theme.space[2],
+              }}
+            >
+              <Text
+                style={[
+                  typeScale.label,
+                  { color: selected ? theme.color.accent : theme.color.inkSoft },
+                ]}
+              >
+                {option.label}
+              </Text>
+              {/* Only when there is something to count. A row of zeroes is
+                  noise, and the number that matters is lost in it. */}
+              {count > 0 && (
+                <Text
+                  style={[
+                    typeScale.caption,
+                    {
+                      color: selected ? theme.color.accent : theme.color.inkSoft,
+                      fontWeight: '600',
+                    },
+                  ]}
+                >
+                  {count}
+                </Text>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={{ gap: theme.space[3] }}>
+        <Text
+          style={[
+            typeScale.caption,
+            { color: theme.color.inkSoft, letterSpacing: 1.2, textTransform: 'uppercase' },
+          ]}
+        >
+          {current.label}
+        </Text>
+        {flow.loading ? (
+          <ActivityIndicator color={theme.color.accent} />
+        ) : items.length === 0 ? (
+          <Text style={[typeScale.body, { color: theme.color.inkSoft }]}>{current.empty}</Text>
+        ) : (
+          items.map((item) => (
+            <ObligationRow
+              key={`${item.source}:${item.id}`}
+              item={item}
+              onAct={(action) => flow.act(item, action)}
+              loadDetail={flow.detail}
+            />
+          ))
+        )}
+      </View>
+    </>
+  );
+}
+
+function ObligationRow({
+  item,
+  onAct,
+  loadDetail,
+}: {
+  item: ViewItem;
+  onAct: (action: ObligationAction) => Promise<void>;
+  loadDetail: (id: string) => Promise<ObligationDetail | null>;
+}) {
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+
+  // Terminal rows are history. Offering "Done" on something already done is
+  // a button that cannot do anything, and Done is the view most of these
+  // live in.
+  const finished = item.state === 'completed' || item.state === 'cancelled';
+  const detail = [item.state_label, deadlineLabel(item.deadline_at), partyLabel(item)]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <View
+      style={{
+        gap: theme.space[3],
+        backgroundColor: theme.color.surface,
+        borderWidth: 1,
+        borderColor: theme.color.rule,
+        borderRadius: theme.radius.lg,
+        padding: theme.space[4],
+      }}
+    >
+      {item.source === 'obligation' ? (
+        // Only an obligation has anything to open: a reminder has no
+        // assigner, no evidence and no event log, so making one tappable
+        // would promise something that is not there.
+        <Pressable
+          onPress={() => setOpen((shown) => !shown)}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          style={{ gap: 2 }}
+        >
+          <Text style={[typeScale.bodyMedium, { color: theme.color.ink }]}>{item.title}</Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{detail}</Text>
+        </Pressable>
+      ) : (
+        <View style={{ gap: 2 }}>
+          <Text style={[typeScale.bodyMedium, { color: theme.color.ink }]}>{item.title}</Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{detail}</Text>
+        </View>
+      )}
+
+      {open && <History id={item.id} load={loadDetail} />}
+
+      {!finished && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
+          <RowAction label="Done" onPress={() => void onAct('complete')} />
+          {item.source === 'obligation' && (
+            <RowAction label="Snooze" onPress={() => void onAct('snooze')} />
+          )}
+          <RowAction label="Cancel" onPress={() => void onAct('cancel')} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/**
+ * Why this row exists, and everything that has happened to it.
+ *
+ * "Why am I being reminded about this" has to be answerable, and the answer
+ * is the sentence the model quoted plus every move since.
+ */
+function History({
+  id,
+  load,
+}: {
+  id: string;
+  load: (id: string) => Promise<ObligationDetail | null>;
+}) {
+  const theme = useTheme();
+  const [detail, setDetail] = useState<ObligationDetail | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  const fetchIt = useCallback(async () => {
+    const found = await load(id);
+    if (found) setDetail(found);
+    else setFailed(true);
+  }, [id, load]);
+
+  useEffect(() => {
+    void fetchIt();
+  }, [fetchIt]);
+
+  if (failed) {
+    return (
+      <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+        Could not load the history.
+      </Text>
+    );
+  }
+  if (!detail) return <ActivityIndicator color={theme.color.accent} />;
+
+  return (
+    <View
+      style={{
+        gap: theme.space[2],
+        borderTopWidth: 1,
+        borderTopColor: theme.color.ruleSoft,
+        paddingTop: theme.space[3],
+      }}
+    >
+      {detail.evidence && (
+        <View style={{ gap: 2 }}>
+          <Text
+            style={[
+              typeScale.caption,
+              { color: theme.color.inkSoft, letterSpacing: 1.2, textTransform: 'uppercase' },
+            ]}
+          >
+            What was said
+          </Text>
+          {/* The quote, verbatim. A model that cannot point at the sentence
+              did not find one, which is why the extraction schema requires
+              this and why it is the first thing shown. */}
+          <Text
+            style={[
+              typeScale.body,
+              {
+                color: theme.color.inkMid,
+                fontStyle: 'italic',
+                borderLeftWidth: 2,
+                borderLeftColor: theme.color.rule,
+                paddingLeft: theme.space[2],
+              },
+            ]}
+          >
+            {detail.evidence}
+          </Text>
+        </View>
+      )}
+      {detail.assigner_name && (
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          {detail.assigner_name} asked {detail.owner_name ?? 'them'}
+          {detail.deadline_text ? ` · ${detail.deadline_text}` : ''}
+        </Text>
+      )}
+      <View style={{ gap: 1 }}>
+        {detail.events.map((event, index) => (
+          <Text
+            key={`${event.event}:${event.created_at}:${index}`}
+            style={[typeScale.caption, { color: theme.color.inkSoft }]}
+          >
+            {event.event} ·{' '}
+            {new Date(event.created_at).toLocaleString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+            })}
+            {/* Who moved it. A state the model changed and a state a person
+                changed are different kinds of fact. */}
+            {` · ${event.actor}`}
+          </Text>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function RowAction({ label, onPress }: { label: string; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={{
+        minHeight: 44,
+        justifyContent: 'center',
+        paddingHorizontal: theme.space[3],
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: theme.color.rule,
+      }}
+    >
+      <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/**
+ * Who a meeting committed to what, on the recording detail.
+ *
+ * Deliberately not the recording's `action_items`, which are the words of
+ * the summary. These are the tracked obligations the same meeting produced:
+ * each has an owner, a state and a deadline, and each moves independently —
+ * one meeting naming three people for three things is three separate things
+ * to chase, which a list of strings cannot be.
+ */
+export function Roster({ items }: { items: ObligationDetail[] }) {
+  const theme = useTheme();
+  if (items.length === 0) return null;
+
+  return (
+    <View style={{ gap: theme.space[3] }}>
+      <Text style={[typeScale.bodyMedium, { color: theme.color.ink }]}>Being tracked</Text>
+      {items.map((item) => (
+        <View
+          key={item.id}
+          style={{
+            backgroundColor: theme.color.surface,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+            borderRadius: theme.radius.lg,
+            padding: theme.space[4],
+            gap: 2,
+          }}
+        >
+          <Text style={[typeScale.body, { color: theme.color.ink }]}>{item.task}</Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+            {[
+              item.owner_name ?? 'Nobody named',
+              item.state_label,
+              item.deadline_text ?? 'No deadline said',
+            ].join(' · ')}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}

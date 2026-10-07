@@ -21,6 +21,8 @@ from toktok.realtime.events import (
     ConversationCreatedPayload,
     MessageNewPayload,
     MessageUpdatedPayload,
+    ObligationChangedPayload,
+    ObligationDuePayload,
     PresenceUpdatePayload,
     ReceiptUpdatePayload,
     ReminderChangedPayload,
@@ -220,3 +222,88 @@ async def broadcast_reminder_changed(
         payload.model_dump(mode="json"),
         room=user_room(user_id),
     )
+
+
+async def broadcast_obligation_due(
+    sio: socketio.AsyncServer,
+    *,
+    user_id: str,
+    obligation_id: str,
+    kind: str,
+    state: str,
+    task: str,
+    deadline_at: dt.datetime | None,
+    deadline_label: str,
+    role: str,
+    reason: str,
+    counterparty: str | None = None,
+) -> None:
+    """Tell one person their devices should surface this obligation now.
+
+    `user_id` is whoever is being told, not the owner — those differ for an
+    escalation, where the point is that the owner has stopped answering. The
+    caller decides; this only addresses the room.
+
+    Into the per-user room, like a reminder, and for the same structural
+    reason: there is no room shape here that could reach a third party, which
+    is better than a filter somewhere that has to be remembered. A group's
+    obligations are still one person's to answer for.
+
+    This is the in-app half. Push is the other and goes through the provider
+    registry; neither knows about the other. Whether either runs at all is
+    `obligations_notify`, which the caller checks — not this function, because
+    a broadcast helper that silently declined to broadcast would be the
+    hardest kind of thing to debug.
+    """
+    payload = ObligationDuePayload(
+        obligation_id=obligation_id,
+        kind=kind,
+        state=state,
+        task=task,
+        deadline_at=deadline_at,
+        deadline_label=deadline_label,
+        role=role,
+        reason=reason,
+        counterparty=counterparty,
+    )
+    await sio.emit(
+        ServerEvent.OBLIGATION_DUE.value,
+        payload.model_dump(mode="json"),
+        room=user_room(user_id),
+    )
+
+
+async def broadcast_obligation_changed(
+    sio: socketio.AsyncServer,
+    *,
+    user_ids: list[str],
+    obligation_id: str,
+    change: str,
+    state: str,
+) -> None:
+    """An obligation moved; every list showing it is stale.
+
+    Takes a list of people rather than one, which is the difference from the
+    reminder version and the whole point of an obligation: the owner and
+    whoever is waiting both have it on a screen, and a completion that
+    refreshed only one of them would leave the other chasing something already
+    done.
+
+    Sent for every mutation rather than only the interesting ones, so somebody
+    with the web app and the phone open never has to pull to refresh after
+    acting on the other device.
+
+    Not a notification. This is UI freshness and nothing buzzes because of it,
+    which is why it is not behind `obligations_notify` — a person looking at a
+    stale list is not being nagged.
+    """
+    payload = ObligationChangedPayload(
+        obligation_id=obligation_id,
+        change=change,
+        state=state,
+    )
+    body = payload.model_dump(mode="json")
+    # Deduplicated: a promise made unprompted has no assigner, and a row
+    # somebody reassigned to themselves would otherwise be told twice.
+    for user_id in dict.fromkeys(user_ids):
+        await sio.emit(ServerEvent.OBLIGATION_CHANGED.value, body, room=user_room(user_id))

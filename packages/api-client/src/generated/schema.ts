@@ -1108,7 +1108,19 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Fix what was read wrong
+         * @description Edit the task or the deadline.
+         *
+         *     The model will be wrong sometimes, and this is the cheapest possible
+         *     correction — also the best training signal available, since a human has
+         *     just said what the right answer was.
+         *
+         *     `exclude_unset` so clearing a deadline and leaving it alone are different
+         *     requests: `{"deadline_at": null}` removes a date the model invented,
+         *     while omitting the key keeps whatever is there.
+         */
+        patch: operations["update_obligation_v1_obligations__obligation_id__patch"];
         trace?: never;
     };
     "/v1/obligations/{obligation_id}/cancel": {
@@ -1193,6 +1205,37 @@ export interface paths {
          *     with it this minute. Silencing it by marking it done would lose the task.
          */
         post: operations["snooze_obligation_v1_obligations__obligation_id__snooze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Today, Mine, Theirs, Done
+         * @description Four views over two tables, which the reader should not have to know.
+         *
+         *     Declared above `/{obligation_id}` on purpose: FastAPI matches in
+         *     declaration order, and the other way round "views" is a perfectly good
+         *     obligation id as far as the router is concerned.
+         *
+         *     Self-set reminders join Today and Mine. The ones the old assist engine
+         *     created do **not** — those have a `source_message_id`, they are the same
+         *     commitments the obligation engine now records, and including both would
+         *     show one promise twice under two different names. That filter is the
+         *     whole reason this merge is safe to ship while the old path is still
+         *     writing.
+         */
+        get: operations["obligation_views_v1_obligations_views_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2341,6 +2384,8 @@ export interface components {
             accepted_at: string | null;
             /** Assigner Id */
             assigner_id: string | null;
+            /** Assigner Name */
+            assigner_name?: string | null;
             /** Completed At */
             completed_at: string | null;
             /** Confidence */
@@ -2371,6 +2416,8 @@ export interface components {
             next_reminder_at: string | null;
             /** Owner Id */
             owner_id: string;
+            /** Owner Name */
+            owner_name?: string | null;
             /** Reminder Count */
             reminder_count: number;
             /** Source Id */
@@ -2379,8 +2426,32 @@ export interface components {
             source_kind: string;
             /** State */
             state: string;
+            /**
+             * State Label
+             * @default
+             */
+            state_label: string;
             /** Task */
             task: string;
+        };
+        /**
+         * ObligationViewsResponse
+         * @description Four lists, not seven.
+         *
+         *     Server-computed because `today` is a fact about the reader's timezone, and
+         *     two clients deciding it independently is two chances to disagree about
+         *     which day an 11:30 PM deadline belongs to. The reminders API already
+         *     splits its buckets here for exactly that reason.
+         */
+        ObligationViewsResponse: {
+            /** Done */
+            done: components["schemas"]["ViewItem"][];
+            /** Mine */
+            mine: components["schemas"]["ViewItem"][];
+            /** Theirs */
+            theirs: components["schemas"]["ViewItem"][];
+            /** Today */
+            today: components["schemas"]["ViewItem"][];
         };
         /** OpenDirectRequest */
         OpenDirectRequest: {
@@ -2391,6 +2462,8 @@ export interface components {
         OwnProfile: {
             /** Avatar Url */
             avatar_url: string | null;
+            /** Default Recording Language */
+            default_recording_language?: string | null;
             /** Display Name */
             display_name: string;
             /** Email */
@@ -2399,12 +2472,42 @@ export interface components {
             id: string;
             /** Name Variants */
             name_variants: string[];
+            /**
+             * Notify Obligations
+             * @default true
+             */
+            notify_obligations: boolean;
+            /**
+             * Notify Push
+             * @default true
+             */
+            notify_push: boolean;
+            /**
+             * Obligations Ui
+             * @default false
+             */
+            obligations_ui: boolean;
             /** Phone */
             phone: string | null;
             /** Platform Role */
             platform_role: string;
             /** Preferred Language */
             preferred_language: string;
+            /**
+             * Quiet End Hour
+             * @default 8
+             */
+            quiet_end_hour: number;
+            /**
+             * Quiet Hours Enabled
+             * @default true
+             */
+            quiet_hours_enabled: boolean;
+            /**
+             * Quiet Start Hour
+             * @default 21
+             */
+            quiet_start_hour: number;
             /** Status Text */
             status_text: string | null;
             /** Timezone */
@@ -3111,14 +3214,43 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /**
+         * UpdateObligationRequest
+         * @description Correcting what the model read.
+         *
+         *     Every field optional: a PATCH that fixes the deadline must not blank the
+         *     task. Setting `deadline_at` to null is how a wrongly-invented deadline is
+         *     removed, which is why the unset case and the null case are told apart by
+         *     `exclude_unset` at the call site rather than by treating null as absent.
+         */
+        UpdateObligationRequest: {
+            /** Deadline At */
+            deadline_at?: string | null;
+            /** Deadline Text */
+            deadline_text?: string | null;
+            /** Task */
+            task?: string | null;
+        };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
+            /** Default Recording Language */
+            default_recording_language?: string | null;
             /** Display Name */
             display_name?: string | null;
             /** Name Variants */
             name_variants?: string[] | null;
+            /** Notify Obligations */
+            notify_obligations?: boolean | null;
+            /** Notify Push */
+            notify_push?: boolean | null;
             /** Preferred Language */
             preferred_language?: string | null;
+            /** Quiet End Hour */
+            quiet_end_hour?: number | null;
+            /** Quiet Hours Enabled */
+            quiet_hours_enabled?: boolean | null;
+            /** Quiet Start Hour */
+            quiet_start_hour?: number | null;
             /** Status Text */
             status_text?: string | null;
             /** Timezone */
@@ -3218,6 +3350,53 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * ViewItem
+         * @description One row in one of the four views.
+         *
+         *     Obligations and self-set reminders both become this. A person does not
+         *     care which table a thing came from — "call the bank at 4" and "B owes me
+         *     the deck" belong in the same list, sorted by when they matter — and
+         *     making the clients merge two differently-shaped collections is how you
+         *     get two clients that merge them differently.
+         *
+         *     `source` survives for the things that genuinely differ: only an
+         *     obligation has an event log, and only a reminder can be paused.
+         */
+        ViewItem: {
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /** Deadline At */
+            deadline_at: string | null;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind?: string | null;
+            /** Other Party Id */
+            other_party_id?: string | null;
+            /** Other Party Name */
+            other_party_name?: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "mine" | "theirs" | "self";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "obligation" | "reminder";
+            /** Source Kind */
+            source_kind?: string | null;
+            /** Source Ref */
+            source_ref?: string | null;
+            /** State */
+            state: string;
+            /** State Label */
+            state_label: string;
+            /** Title */
+            title: string;
         };
         /** VoiceNoteInput */
         VoiceNoteInput: {
@@ -5295,6 +5474,41 @@ export interface operations {
             };
         };
     };
+    update_obligation_v1_obligations__obligation_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateObligationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cancel_obligation_v1_obligations__obligation_id__cancel_post: {
         parameters: {
             query?: never;
@@ -5414,6 +5628,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    obligation_views_v1_obligations_views_get: {
+        parameters: {
+            query?: {
+                timezone?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationViewsResponse"];
                 };
             };
             /** @description Validation Error */

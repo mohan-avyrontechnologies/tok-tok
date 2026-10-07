@@ -25,8 +25,11 @@ import { useFocusEffect } from 'expo-router';
 import { useAudioPlayer } from 'expo-audio';
 import * as Speech from 'expo-speech';
 
+import { Roster } from '@/components/obligations/obligation-list';
 import { Button, EmptyState, Screen } from '@/components/ui';
+import { api } from '@/lib/api';
 import { callCaptureState, type CallCaptureState } from '@/lib/call-capture';
+import { useObligationsUi, type ObligationDetail } from '@/lib/obligations';
 import { formatDuration, useRecordings, type Recording } from '@/lib/recordings';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -723,6 +726,8 @@ function Detail({
           </Section>
         ) : null}
 
+        <TrackedRoster recordingId={recording.id} />
+
         {recording.segments?.length ? (
           <Section title="Transcript">
             {recording.segments.map((segment, index) => (
@@ -764,4 +769,38 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       {children}
     </View>
   );
+}
+
+/**
+ * The obligations this meeting produced, if any.
+ *
+ * Shown only for accounts on the obligation rollout, and only when the
+ * reading produced some — a heading over an empty list would suggest the
+ * extraction failed, when most meetings commit nobody to anything.
+ */
+function TrackedRoster({ recordingId }: { recordingId: string }) {
+  const enabled = useObligationsUi();
+  const [items, setItems] = useState<ObligationDetail[]>([]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const result = await api.GET('/v1/recordings/{recording_id}/obligations', {
+          params: { path: { recording_id: recordingId } },
+        });
+        if (alive) setItems(result.data?.obligations ?? []);
+      } catch {
+        // Silent: the summary above is the point of this screen, and a
+        // roster that could not load must not make the rest look broken.
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [enabled, recordingId]);
+
+  if (!enabled) return null;
+  return <Roster items={items} />;
 }

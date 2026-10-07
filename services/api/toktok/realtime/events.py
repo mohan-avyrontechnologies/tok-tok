@@ -35,6 +35,19 @@ class ServerEvent(StrEnum):
     # A reminder was created, edited, snoozed, completed or cancelled —
     # possibly on another device. The list this user is looking at is stale.
     REMINDER_CHANGED = "reminder:changed"
+    # An obligation needs this person's attention now: a nudge for an answer
+    # they owe, a deadline coming up, one that has passed. Into the room of
+    # whoever is being told — which is the owner for most events and the
+    # assigner for an escalation.
+    #
+    # Deliberately separate from `reminder:due` rather than reusing it. An
+    # obligation has a state, a counterparty and things you can do to it that
+    # a reminder has none of, and a client that cannot tell them apart cannot
+    # offer "mark it done" on one and "snooze" on the other.
+    OBLIGATION_DUE = "obligation:due"
+    # An obligation moved — somebody completed it, the sweep made it overdue,
+    # it was reassigned. Any list showing it is stale.
+    OBLIGATION_CHANGED = "obligation:changed"
 
 
 class ClientEvent(StrEnum):
@@ -202,6 +215,74 @@ class ReminderChangedPayload(SocketPayload):
     change: Literal["created", "updated", "snoozed", "completed", "cancelled", "paused", "resumed"]
 
 
+class ObligationDuePayload(SocketPayload):
+    """Something somebody owes needs attention now.
+
+    Carries enough to draw the row without a round trip, because this arrives
+    as a banner and a banner that has to fetch before it can say anything is a
+    banner that appears blank first.
+
+    `role` is the one field a reminder has no equivalent of, and the reason
+    this is its own event: the same obligation reaches two people for opposite
+    reasons. The owner is being asked to do something; the person waiting is
+    being told it is late. One payload, read differently, beats two events
+    that would drift apart.
+    """
+
+    obligation_id: str
+    # 'assignment' | 'question' | 'promise' | 'information'
+    kind: str
+    # Where it has got to. The client decides which actions to offer from
+    # this, so it travels with every notification rather than being looked up.
+    state: str
+    # In the words that were used. Not tidied — see the `task` column.
+    task: str
+    deadline_at: dt.datetime | None = None
+    # "Today · 5:30 PM", or "no deadline". Rendered server-side so every
+    # client agrees about what "today" means in this person's zone.
+    deadline_label: str = ""
+    # Who this is being said to, and therefore what it means.
+    role: Literal["owner", "waiting"] = "owner"
+    # Why they are hearing about it now. Not the state: a row can be `overdue`
+    # for a week and only be nudged about three times.
+    reason: Literal[
+        "awaiting_response", "deadline_approaching", "deadline_passed", "escalation"
+    ] = "awaiting_response"
+    # The other party, by display name, when there is one. A nudge that cannot
+    # say who is waiting is a nudge about nothing in particular.
+    counterparty: str | None = None
+
+
+class ObligationChangedPayload(SocketPayload):
+    """An obligation moved, here or on another device or by the sweep.
+
+    `change` is the state machine's own vocabulary rather than a second set of
+    words — `core.obligations.Event` plus the two the engine reports for rows
+    appearing and being corrected. A client that wants to know what happened
+    reads the event; one that only wants to refetch ignores it.
+    """
+
+    obligation_id: str
+    change: Literal[
+        "created",
+        "updated",
+        "accepted",
+        "promised",
+        "declined",
+        "completed",
+        "cancelled",
+        "reassigned",
+        "snoozed",
+        "due_soon",
+        "overdue",
+        "abandoned",
+        "unacknowledged",
+    ]
+    # Where it ended up, so a client can move the row between the four views
+    # without refetching all of them.
+    state: str
+
+
 # Consumed by the client generator. Keep in sync with the event enums above.
 SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.MESSAGE_NEW: MessageNewPayload,
@@ -215,6 +296,8 @@ SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.CONVERSATION_CREATED: ConversationCreatedPayload,
     ServerEvent.REMINDER_DUE: ReminderDuePayload,
     ServerEvent.REMINDER_CHANGED: ReminderChangedPayload,
+    ServerEvent.OBLIGATION_DUE: ObligationDuePayload,
+    ServerEvent.OBLIGATION_CHANGED: ObligationChangedPayload,
 }
 
 CLIENT_EVENT_PAYLOADS: dict[ClientEvent, type[BaseModel]] = {

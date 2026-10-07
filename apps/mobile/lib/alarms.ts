@@ -73,6 +73,31 @@ function deviceZone(): string {
 const REMINDER_ID = "reminderId";
 
 /**
+ * Buttons on the notification itself, so the common answer costs no app launch.
+ *
+ * "Done" and "Snooze" are the entire interaction most reminders get. Making
+ * them require opening the app, finding the row and tapping it is how a
+ * reminder becomes a thing people swipe away and then forget — the action it
+ * was asking for is three taps further on than the dismissal.
+ *
+ * Both are `opensAppToForeground: false`: answering a reminder from the shade
+ * should not drag the person into a screen they did not ask for. The handler
+ * in `respondToActions` runs without any UI, which is also why it has to do
+ * its own error handling — there is nowhere to show a failure.
+ *
+ * The id is versioned for the same reason the channels are. A category is
+ * registered per install and a phone that saw an earlier set of actions keeps
+ * them; a new id is the only way to ship a change.
+ */
+export const CATEGORIES = { reminder: "reminder-actions-v1" } as const;
+
+/** What the action identifiers mean. Read back off the response. */
+export const ACTIONS = { done: "done", snooze: "snooze" } as const;
+
+/** How long "Snooze" moves a reminder by, in minutes. */
+export const SNOOZE_MINUTES = 10;
+
+/**
  * Android puts every notification in a channel, and the channel — not the
  * app — owns whether it makes a sound, vibrates, or appears over whatever is
  * on screen. Created once at startup; changing these values later has no
@@ -162,6 +187,38 @@ export function prepare(): Promise<boolean> {
           Notifications.AndroidNotificationVisibility.PRIVATE,
         bypassDnd: false,
       });
+    }
+
+    // Registered on every platform, not just Android: the category is what
+    // puts the buttons on the notification, and it has to exist before the
+    // first notification naming it is scheduled or the actions silently do
+    // not appear. Cheap, idempotent, and the only place it can go.
+    //
+    // try/catch rather than `.catch()` on the promise, because the call can
+    // fail two different ways and only one of them produces a promise. Where
+    // the function is absent entirely — an older SDK, a narrower test double —
+    // invoking it throws synchronously, which a rejection handler never sees.
+    // The result either way is a reminder that rings without buttons, and
+    // refusing to prepare notifications at all over that would trade the
+    // whole feature for one of its conveniences.
+    try {
+      await Notifications.setNotificationCategoryAsync(CATEGORIES.reminder, [
+        {
+          identifier: ACTIONS.done,
+          buttonTitle: "Done",
+          // The whole point: answering from the shade. Dragging somebody into
+          // the app to confirm what they already told us would make the button
+          // slower than not having one.
+          options: { opensAppToForeground: false },
+        },
+        {
+          identifier: ACTIONS.snooze,
+          buttonTitle: `Snooze ${SNOOZE_MINUTES}m`,
+          options: { opensAppToForeground: false },
+        },
+      ]);
+    } catch {
+      // Rings without buttons. See above.
     }
 
     const existing = await Notifications.getPermissionsAsync();
@@ -279,6 +336,11 @@ export async function sync(reminders: Reminder[]): Promise<number> {
           body: reminder.due_label || "Tap to open Tok-Tok.",
           sound: "default",
           data: { [REMINDER_ID]: reminder.id },
+          // Puts Done and Snooze on the notification. Named rather than
+          // inlined so the server's push payload can claim the same category
+          // and the two paths offer the same two buttons — see `categoryId`
+          // in the reminder sweep.
+          categoryIdentifier: CATEGORIES.reminder,
         },
         trigger: {
           type: Notifications.SchedulableTriggerInputTypes.DATE,
@@ -322,4 +384,80 @@ export async function resync(): Promise<void> {
   } catch {
     // Offline, or signed out. Either way the next list load repairs it.
   }
+}
+
+/**
+ * Act on Done and Snooze pressed in the notification shade.
+ *
+ * Returns an unsubscribe, and is wired up once by the signed-in shell rather
+ * than by a screen: the response arrives whether or not the reminders tab is
+ * mounted, and that is the entire reason the buttons are worth having.
+ *
+ * Three things here are deliberate.
+ *
+ * **It reads the id off the notification, not off a route.** The action can
+ * arrive with the app killed, in which case there is no navigation state and
+ * no screen to carry a parameter — only the payload the notification was
+ * scheduled with. `REMINDER_ID` is written by `sync` for local alarms and by
+ * the server for pushed ones, under the same key for exactly this reason.
+ *
+ * **It resyncs afterwards rather than mutating a list.** Whatever is on
+ * screen, if anything, is a screen this function cannot see. The server is the
+ * source of truth for reminders and the cheapest correct move is to ask it
+ * again — `reminder:changed` also arrives over the socket and does the same
+ * thing, so the two are idempotent together.
+ *
+ * **Failures are swallowed.** `opensAppToForeground: false` means there is no
+ * UI to report into. A reminder that failed to complete is still in the list,
+ * which is the recoverable outcome; an unhandled rejection in a background
+ * task is not.
+ */
+export function respondToActions(): () => void {
+  const subscription = Notifications.addNotificationResponseReceivedListener(
+    (response) => {
+      const action = response.actionIdentifier;
+      if (
+        action !== ACTIONS.done &&
+        action !== ACTIONS.snooze
+      ) {
+        // The default action: the person tapped the notification body rather
+        // than a button, which means "open the app" and is somebody else's
+        // job to route.
+        return;
+      }
+
+      const data = response.notification.request.content.data as
+        | Record<string, unknown>
+        | undefined;
+      // Two spellings, both in the wild. A local alarm writes `reminderId`
+      // (see `REMINDER_ID`); the server's push payload writes `reminder_id`.
+      // Reading either is cheaper than renaming one and breaking every
+      // installed build that still sends the other.
+      const reminderId = data?.[REMINDER_ID] ?? data?.reminder_id;
+      if (typeof reminderId !== "string" || !reminderId) return;
+
+      void (async () => {
+        try {
+          if (action === ACTIONS.done) {
+            await api.POST("/v1/reminders/{reminder_id}/complete", {
+              params: { path: { reminder_id: reminderId } },
+            });
+          } else {
+            await api.POST("/v1/reminders/{reminder_id}/snooze", {
+              params: { path: { reminder_id: reminderId } },
+              body: { minutes: SNOOZE_MINUTES },
+            });
+          }
+          // The alarm for this reminder has either gone away or moved. Either
+          // way the schedule on this phone is now wrong until it is rebuilt.
+          await resync();
+        } catch {
+          // Offline, signed out, or the reminder is already gone. The list
+          // still holds it, which is the state somebody can act on again.
+        }
+      })();
+    },
+  );
+
+  return () => subscription.remove();
 }

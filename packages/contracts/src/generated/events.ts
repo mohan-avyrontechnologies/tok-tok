@@ -12,6 +12,8 @@ export interface SocketPayloadRegistry {
   MessageReadPayload: MessageReadPayload;
   MessageSendPayload: MessageSendPayload;
   MessageUpdatedPayload: MessageUpdatedPayload;
+  ObligationChangedPayload: ObligationChangedPayload;
+  ObligationDuePayload: ObligationDuePayload;
   PresenceUpdatePayload: PresenceUpdatePayload;
   ReceiptUpdatePayload: ReceiptUpdatePayload;
   ReminderChangedPayload: ReminderChangedPayload;
@@ -75,6 +77,56 @@ export interface MessageUpdatedPayload {
   edited_at?: string | null;
   id: string;
   seq: number;
+}
+/**
+ * An obligation moved, here or on another device or by the sweep.
+ *
+ * `change` is the state machine's own vocabulary rather than a second set of
+ * words — `core.obligations.Event` plus the two the engine reports for rows
+ * appearing and being corrected. A client that wants to know what happened
+ * reads the event; one that only wants to refetch ignores it.
+ */
+export interface ObligationChangedPayload {
+  change:
+    | 'created'
+    | 'updated'
+    | 'accepted'
+    | 'promised'
+    | 'declined'
+    | 'completed'
+    | 'cancelled'
+    | 'reassigned'
+    | 'snoozed'
+    | 'due_soon'
+    | 'overdue'
+    | 'abandoned'
+    | 'unacknowledged';
+  obligation_id: string;
+  state: string;
+}
+/**
+ * Something somebody owes needs attention now.
+ *
+ * Carries enough to draw the row without a round trip, because this arrives
+ * as a banner and a banner that has to fetch before it can say anything is a
+ * banner that appears blank first.
+ *
+ * `role` is the one field a reminder has no equivalent of, and the reason
+ * this is its own event: the same obligation reaches two people for opposite
+ * reasons. The owner is being asked to do something; the person waiting is
+ * being told it is late. One payload, read differently, beats two events
+ * that would drift apart.
+ */
+export interface ObligationDuePayload {
+  counterparty?: string | null;
+  deadline_at?: string | null;
+  deadline_label?: string;
+  kind: string;
+  obligation_id: string;
+  reason?: 'awaiting_response' | 'deadline_approaching' | 'deadline_passed' | 'escalation';
+  role?: 'owner' | 'waiting';
+  state: string;
+  task: string;
 }
 export interface PresenceUpdatePayload {
   last_seen_at?: string | null;
@@ -152,6 +204,8 @@ export interface ServerEvents {
   'conversation:created': ConversationCreatedPayload;
   'message:new': MessageNewPayload;
   'message:updated': MessageUpdatedPayload;
+  'obligation:changed': ObligationChangedPayload;
+  'obligation:due': ObligationDuePayload;
   'presence:update': PresenceUpdatePayload;
   'receipt:update': ReceiptUpdatePayload;
   'reminder:changed': ReminderChangedPayload;
@@ -174,6 +228,8 @@ export const SERVER_EVENTS = [
   "conversation:created",
   "message:new",
   "message:updated",
+  "obligation:changed",
+  "obligation:due",
   "presence:update",
   "receipt:update",
   "reminder:changed",

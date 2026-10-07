@@ -32,8 +32,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
+import { ObligationList } from '@/components/obligations/obligation-list';
 import { Button } from '@/components/ui';
 import { CATEGORIES, select, type Category } from '@/lib/note-categories';
+import { useObligations, useObligationsUi } from '@/lib/obligations';
 import { useSocketEvent } from '@/lib/socket';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { useReminders, type Reminder, type ReminderPreview } from '@/lib/reminders';
@@ -49,6 +51,11 @@ export default function RemindersScreen() {
   const flow = useReminders();
   const [category, setCategory] = useState<Category>('today');
 
+  // Which list this account gets. Null until the answer arrives, so the
+  // seven chips are not drawn for a frame and then replaced.
+  const fourViews = useObligationsUi();
+  const obligations = useObligations();
+
   const buckets = {
     today: flow.today,
     overdue: flow.overdue,
@@ -59,8 +66,18 @@ export default function RemindersScreen() {
 
   // Another device changed something, or the worker just fired one. Either
   // way the list on this screen is stale.
-  useSocketEvent('reminder:changed', () => void flow.refresh());
-  useSocketEvent('reminder:due', () => void flow.refresh());
+  //
+  // Both lists, because the composer still writes reminders and one of the
+  // four views shows them — so a reminder created on another device has to
+  // reach whichever list is on screen.
+  useSocketEvent('reminder:changed', () => {
+    void flow.refresh();
+    void obligations.refresh();
+  });
+  useSocketEvent('reminder:due', () => {
+    void flow.refresh();
+    void obligations.refresh();
+  });
 
   const busy =
     flow.stage === 'transcribing' || flow.stage === 'parsing' || flow.stage === 'saving';
@@ -88,7 +105,13 @@ export default function RemindersScreen() {
         }}
         keyboardShouldPersistTaps="handled"
         refreshControl={
-          <RefreshControl refreshing={false} onRefresh={() => void flow.refresh()} />
+          <RefreshControl
+            refreshing={false}
+            onRefresh={() => {
+              void flow.refresh();
+              void obligations.refresh();
+            }}
+          />
         }
       >
         {flow.stage === 'recording' ? (
@@ -150,7 +173,20 @@ export default function RemindersScreen() {
           <Text style={[typeScale.label, { color: theme.color.danger }]}>{flow.error}</Text>
         )}
 
-        {flow.stage !== 'confirming' && flow.stage !== 'choosing' && (
+        {flow.stage !== 'confirming' &&
+          flow.stage !== 'choosing' &&
+          fourViews === true && <ObligationList flow={obligations} />}
+
+        {flow.stage !== 'confirming' &&
+          flow.stage !== 'choosing' &&
+          obligations.error &&
+          fourViews === true && (
+            <Text style={[typeScale.label, { color: theme.color.danger }]}>
+              {obligations.error}
+            </Text>
+          )}
+
+        {flow.stage !== 'confirming' && flow.stage !== 'choosing' && fourViews === false && (
           <>
             {/* Horizontally scrolling because seven will not fit, and
                 wrapping them onto two rows would push the list below the

@@ -53,6 +53,13 @@ function RootNavigator() {
   // went before messages could arrive this way.
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      // Only a tap on the notification *body* means "take me there". Done and
+      // Snooze are answers, not navigation: they are handled by
+      // `alarms.respondToActions` and are deliberately configured not to open
+      // the app, so routing on them here would undo that and drag somebody
+      // into a screen they did not ask for.
+      if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+
       const data = response.notification.request.content.data as Record<string, unknown> | null;
       const conversationId = data?.conversation_id;
       if (data?.type === 'message' && typeof conversationId === 'string') {
@@ -64,6 +71,11 @@ function RootNavigator() {
     });
     return () => subscription.remove();
   }, [router]);
+
+  // Done and Snooze, pressed in the shade. Registered here rather than on the
+  // reminders screen for the reason the buttons exist at all: the response
+  // arrives whether or not that screen — or the app — is running.
+  useEffect(() => alarms.respondToActions(), []);
 
   // FCM rotates a registration token on its own schedule — a restore from
   // backup, a clear-data, or no reason the app is told. Without this the

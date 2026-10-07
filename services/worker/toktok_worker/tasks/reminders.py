@@ -60,6 +60,25 @@ PUSH_TITLE = "Reminder"
 # Must match `CHANNELS.reminder` in apps/mobile/lib/alarms.ts.
 REMINDER_CHANNEL = "reminders-v2"
 
+# The notification category carrying Done and Snooze, so a pushed reminder
+# offers the same two buttons as one the phone scheduled itself. Must match
+# `CATEGORIES.reminder` in apps/mobile/lib/alarms.ts.
+#
+# Sent in `data` rather than as its own argument because that is the only
+# channel to the client the push provider has: a `PushProvider` takes a title,
+# a body, a channel, a tag and a bag of data, and adding a sixth parameter for
+# one platform's convention would put an Android detail in the Protocol every
+# vendor has to implement.
+#
+# Worth knowing before relying on it: expo's documentation specifies
+# `categoryIdentifier` for *locally* scheduled notifications and says nothing
+# about which key a remote one is read from, and there is an open issue about
+# action buttons not appearing on Android when the app is in the background or
+# killed (expo/expo#36282). So the local alarms are the path these buttons are
+# known to work on, and this is the same intent expressed to the push path —
+# unverified on a real device, and listed as such in the roadmap.
+REMINDER_CATEGORY = "reminder-actions-v1"
+
 
 def _emitter() -> socketio.AsyncRedisManager:
     """A write-only handle on the same Socket.IO bus the API serves.
@@ -237,7 +256,17 @@ async def _push(
         # to a list the user then has to search. `due_label` is the server's
         # own phrasing of the time, so a client that shows it does not have to
         # re-derive "Today at 5:30 PM" in the user's zone.
-        data={"type": "reminder", "reminder_id": reminder_id, "due_label": due_label},
+        data={
+            "type": "reminder",
+            # Snake case here, camel case in the local alarm's own payload
+            # (`REMINDER_ID` in apps/mobile/lib/alarms.ts). The two were
+            # written at different times and both are in the wild on installed
+            # builds, so the action handler reads either rather than this
+            # renaming one and breaking the other.
+            "reminder_id": reminder_id,
+            "due_label": due_label,
+            "categoryId": REMINDER_CATEGORY,
+        },
         channel=REMINDER_CHANNEL,
         tag=reminder_id,
     )
