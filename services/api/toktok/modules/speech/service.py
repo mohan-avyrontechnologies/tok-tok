@@ -27,6 +27,36 @@ log = get_logger(__name__)
 SPEECH_PREFIX = "speech"
 MAX_SPEAKABLE_CHARS = 2000
 
+#: What to call a stored clip, by what it actually is.
+#:
+#: The key used to end in `.ogg` unconditionally, which was true of nothing: the
+#: stub produced no audio at all, so no object was ever written, and the first
+#: real engine returns WAV. An extension that disagrees with the bytes is not
+#: fatal — storage serves the media type it was given, and players trust that —
+#: but it is a file whose name lies, and the next person to debug a playback
+#: problem starts from a false clue.
+_EXTENSION_BY_MIME = {
+    "audio/wav": "wav",
+    "audio/mpeg": "mp3",
+    "audio/ogg": "ogg",
+    "audio/flac": "flac",
+    "audio/aac": "aac",
+    "audio/basic": "au",
+}
+
+
+def speech_key(message_id: str, language: str, mime_type: str) -> str:
+    """Where this message's audio lives, in this language, in this format.
+
+    Deterministic, so the same message in the same language is synthesised once
+    however many people ask for it — and format-aware, so changing the codec
+    does not serve WAV bytes from a file called `.ogg`. An unrecognised type
+    falls back to `bin` rather than raising: an odd extension is worth less than
+    a read-back that fails.
+    """
+    extension = _EXTENSION_BY_MIME.get(mime_type, "bin")
+    return f"{SPEECH_PREFIX}/{message_id}/{language}.{extension}"
+
 
 class SpeechService:
     def __init__(
@@ -190,9 +220,9 @@ class SpeechService:
             # is not something anyone listens to.
             raise ValidationError("That message is too long to read aloud.")
 
-        # Deterministic key, so the same message in the same language is
-        # synthesised once however many people ask for it.
-        storage_key = f"{SPEECH_PREFIX}/{message.id}/{target}.ogg"
+        # Asked of the provider, not of the clip: there is no clip yet, and the
+        # whole point of the next line is to avoid making one.
+        storage_key = speech_key(message.id, target, tts.mime_type)
         existing = await self.storage.head_object(storage_key=storage_key)
         if existing is not None and existing.size_bytes > 0:
             return SpokenMessage(

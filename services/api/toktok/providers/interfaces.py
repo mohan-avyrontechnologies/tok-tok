@@ -205,6 +205,18 @@ class Speech:
 class TtsProvider(Protocol):
     name: str
 
+    @property
+    def mime_type(self) -> str:
+        """What this provider's audio will be, before any is made.
+
+        Declared on the Protocol rather than read off the `Speech` afterwards
+        because the caller needs it *first*: synthesised clips are cached in
+        object storage under a deterministic key, the key carries the format's
+        extension, and looking for a cached clip therefore means knowing the
+        format before there is a clip to ask.
+        """
+        ...
+
     async def synthesize(self, text: str, *, language: str, voice: str | None = None) -> Speech: ...
 
 
