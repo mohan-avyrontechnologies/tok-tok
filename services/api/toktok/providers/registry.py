@@ -17,7 +17,7 @@ from toktok.config import Settings, get_settings
 from toktok.core import languages
 from toktok.providers.anthropic import AnthropicLlmProvider
 from toktok.providers.firebase import FirebasePushProvider
-from toktok.providers.google import GoogleLlmProvider
+from toktok.providers.google import GoogleLlmProvider, GoogleTranslationProvider
 from toktok.providers.interfaces import (
     AsrProvider,
     LlmProvider,
@@ -27,7 +27,7 @@ from toktok.providers.interfaces import (
     TtsProvider,
 )
 from toktok.providers.s3 import S3StorageProvider
-from toktok.providers.sarvam import SarvamAsrProvider
+from toktok.providers.sarvam import SarvamAsrProvider, SarvamTtsProvider
 from toktok.providers.stubs import (
     StubAsrProvider,
     StubLlmProvider,
@@ -84,6 +84,8 @@ def get_tts_provider(language: str | None = None) -> TtsProvider:
     match driver:
         case "stub":
             return StubTtsProvider()
+        case "sarvam":
+            return SarvamTtsProvider(settings)
         case unknown:
             raise UnknownDriverError("TTS", unknown)
 
@@ -94,6 +96,15 @@ def get_translation_provider() -> TranslationProvider:
     match settings.translation_driver:
         case "stub":
             return StubTranslationProvider()
+        case "google":
+            # Its own `GoogleLlmProvider` rather than `get_llm_provider()`, so
+            # `translation_driver = google` means Gemini whatever the LLM driver
+            # happens to be. Reading the other setting would make this one a
+            # suggestion: with `llm_driver = stub` it would silently compose
+            # over the stub, and with `anthropic` the provider recorded against
+            # every cached translation would say "google" while Claude did the
+            # work. The client is cheap; the ambiguity is not.
+            return GoogleTranslationProvider(GoogleLlmProvider(settings))
         case unknown:
             raise UnknownDriverError("translation", unknown)
 

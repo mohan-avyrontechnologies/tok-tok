@@ -38,6 +38,32 @@ CsvList = Annotated[list[str], NoDecode, BeforeValidator(_split_csv)]
 DEV_JWT_SECRET = "dev-only-insecure-secret-replace-before-any-shared-environment"
 MIN_JWT_SECRET_BYTES = 32
 
+STUB_DRIVER = "stub"
+
+#: Driver settings that must name a real vendor once the environment is shared.
+#:
+#: Every provider defaults to `stub` so a clean checkout runs with no vendor
+#: keys at all, and the stubs do not fail — they return placeholder output.
+#: That is the right behaviour for a keyless checkout and a trap in a deployed
+#: one, because the failure has no symptom: a transcript nobody spoke, a
+#: translation nobody made, and a request that returns 200.
+#:
+#: This list exists because that is not hypothetical. `TOKTOK_ASR_DRIVER`
+#: reached production as `stub` and stayed there, with a healthy service and a
+#: green `/ready` the whole time. A comment in the blueprint was not enough;
+#: the check has to be the thing that runs.
+#:
+#: Field names rather than variable names: the environment variable is the
+#: `env_prefix` plus the field, so deriving it cannot drift from the setting it
+#: describes.
+#:
+#: Deliberately not guarded here. `storage_driver` defaults to `s3` and its
+#: stub is in-memory, so it fails loudly on the first restart rather than
+#: quietly. `llm_driver` and `push_driver` are both declared explicitly in
+#: `render.yaml` and are equally dangerous as stubs — they are left out only
+#: because this guard was scoped to three drivers, and each is one entry.
+GUARDED_DRIVERS: tuple[str, ...] = ("asr_driver", "tts_driver", "translation_driver")
+
 Environment = Literal["local", "test", "staging", "production"]
 ProviderDriver = Literal["stub", "anthropic", "google", "sarvam", "firebase", "s3"]
 
@@ -122,6 +148,27 @@ class Settings(BaseSettings):
     # Generous: a minute of audio over a slow uplink plus the model's own
     # latency. Shorter than this and a legitimate recording times out.
     sarvam_timeout_seconds: float = 60.0
+    # Bulbul is the speech *synthesis* model, and the same subscription key
+    # serves it — which is why reading a message aloud needs no second vendor.
+    sarvam_tts_model: str = "bulbul:v3"
+    # Bulbul's own default for v3. A voice rather than a gender or a style:
+    # the speakers are multilingual, so one name reads English, Hindi and
+    # Telugu, and `languages.Language.tts_voice` overrides it per language for
+    # anybody who decides Telugu should be read by somebody else.
+    sarvam_tts_speaker: str = "shubh"
+    # WAV because it is unambiguous. Bulbul will also return opus, mp3 and
+    # flac, and the saving would be real — but a container the player guesses
+    # wrong about is a message that silently does not play, and these are at
+    # most two thousand characters of speech.
+    #
+    # Changing this changes the stored object's media type and therefore its
+    # key: see `_MIME_BY_CODEC` in providers/sarvam.py and `speech_key` in
+    # modules/speech/service.py. Old objects are not rewritten; they are simply
+    # no longer found, and the next listener pays for one synthesis again.
+    sarvam_tts_codec: str = "wav"
+    # 24 kHz is bulbul:v3's default and the lowest rate that still sounds like
+    # a person rather than a telephone. Speech is the whole point here.
+    sarvam_tts_sample_rate: int = 24_000
 
     # --- Anthropic (intent, and the judgement the rules decline) ---
     # Absent by default so the stack boots keyless on the rule-based parser,
@@ -314,6 +361,12 @@ class Settings(BaseSettings):
         A placeholder JWT secret reaching staging would let anyone mint a
         valid token for any account. Catching it at import time is the only
         point where it is still cheap.
+
+        The provider check lives in this method rather than in a validator of
+        its own, so the order the failures are reported in is statement order
+        rather than whatever order pydantic happens to run model validators in.
+        A secret anybody can guess is worse news than an unconfigured vendor,
+        and should be the sentence somebody reads first.
         """
         if self.env in ("staging", "production"):
             if self.jwt_secret == DEV_JWT_SECRET:
@@ -329,7 +382,38 @@ class Settings(BaseSettings):
                 )
             if self.debug:
                 raise ValueError("TOKTOK_DEBUG must be false outside local development.")
+
+            stubbed = self._stub_drivers()
+            if stubbed:
+                # Every one of them, in one message. Reporting the first and
+                # stopping would make configuring a deployment a sequence of
+                # failed boots, one per driver, each telling you about the next.
+                names = ", ".join(stubbed)
+                raise ValueError(
+                    f"{names} {'is' if len(stubbed) == 1 else 'are'} set to "
+                    f"{STUB_DRIVER!r}, which is not allowed when TOKTOK_ENV is "
+                    f"{self.env!r}. A stub provider returns placeholder output "
+                    f"instead of failing, so there is no symptom to notice — the "
+                    f"transcript, translation or spoken audio is simply invented "
+                    f"and the request succeeds. Set "
+                    f"{'it' if len(stubbed) == 1 else 'each of them'} to a real "
+                    f"driver, with the matching API key."
+                )
         return self
+
+    def _stub_drivers(self) -> list[str]:
+        """The guarded drivers still set to the stub, as variable names.
+
+        Returns what somebody has to go and change, spelled the way it appears
+        in a deploy configuration — not the field name, which is not what they
+        will be looking for.
+        """
+        prefix = self.model_config.get("env_prefix", "")
+        return [
+            f"{prefix}{field.upper()}"
+            for field in GUARDED_DRIVERS
+            if getattr(self, field) == STUB_DRIVER
+        ]
 
     @property
     def is_production(self) -> bool:

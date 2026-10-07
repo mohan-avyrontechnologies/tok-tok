@@ -111,12 +111,41 @@ services:
       - key: TOKTOK_TRUST_PROXY_HEADERS
         value: "true"
       # --- speech ---
-      # Leave the driver on `stub` and this key unset, and the stack runs
-      # keyless: transcription returns placeholder text rather than failing.
-      # Set both together — the adapter refuses to construct without a key,
-      # which is a startup error rather than a broken recording later.
+      # Sarvam is the production speech engine. The adapter calls
+      # `/speech-to-text-translate` (the Saaras family): Indian-language audio
+      # in, English meaning out, in one pass. It backs `POST /v1/ai/transcribe`
+      # and nothing else — voice routing and spoken reminders, on both
+      # clients. Recordings do not come through here; they are read by the LLM
+      # driver below.
+      #
+      # Declared as a value rather than left to the default, because the
+      # default is `stub` and `stub` does not fail: it returns placeholder text
+      # and reports `stub: true` so the client can ask for typed words instead.
+      # That is the right behaviour for a keyless checkout and a trap in a
+      # deployed one, which is how this shipped to production reading nothing.
+      #
+      # The key is `sync: false`: Render asks for it once, on first deploy, and
+      # keeps it in the service's own environment. It must never be written
+      # into this file — a token in a commit is a token in the history.
+      #
+      # The two move together. `SarvamAsrProvider` refuses to construct without
+      # the key, but it is built lazily on the first request that needs one, so
+      # a driver set here with no key in the dashboard is not a deploy that
+      # fails and names the setting — it is a healthy service, a green /ready,
+      # and a 502 on somebody's first voice message.
       - key: TOKTOK_ASR_DRIVER
-        value: stub
+        value: sarvam
+      # The same key reads messages back aloud, through Bulbul rather than
+      # Saaras. One subscription, two models, which is the whole reason
+      # read-back needed no second vendor and no second account.
+      #
+      # The remaining Bulbul settings — model, speaker, codec, sample rate —
+      # have working defaults in `config.py` and are deliberately not repeated
+      # here. The speaker is multilingual, so there is one voice for all three
+      # languages until somebody decides otherwise, and that decision belongs
+      # in `core/languages.py` where `tts_voice` is read per language.
+      - key: TOKTOK_TTS_DRIVER
+        value: sarvam
       - key: TOKTOK_SARVAM_API_KEY
         sync: false
       # --- the models ---
@@ -136,6 +165,13 @@ services:
       # summary, the key points and the action items. It is also what backs
       # embeddings and image reading.
       - key: TOKTOK_LLM_DRIVER
+        value: google
+      # Translating a message for its reader runs on the same Gemini key,
+      # through a second adapter rather than a second vendor. Declared
+      # separately from `TOKTOK_LLM_DRIVER` on purpose: the translation adapter
+      # builds its own Gemini client rather than reading that setting, so
+      # `google` here means Gemini whatever the LLM driver later becomes.
+      - key: TOKTOK_TRANSLATION_DRIVER
         value: google
       - key: TOKTOK_GOOGLE_API_KEY
         sync: false
@@ -234,6 +270,37 @@ services:
           type: web
           name: toktok-api
           envVarKey: TOKTOK_LLM_DRIVER
+      # The next three are here for a reason that has nothing to do with what
+      # the worker uses, and that is worth stating plainly: it uses none of
+      # them. Nothing queued transcribes an utterance, reads a message aloud,
+      # or translates one — those are all API requests.
+      #
+      # They are declared because the startup guard in `config.py` refuses any
+      # `stub` driver once `TOKTOK_ENV` is staging or production, and it runs
+      # in *every* process that builds `Settings`. Omit them and this service
+      # does not come up at all, with an error about speech on a worker that
+      # never speaks. Copied rather than typed, so the drivers cannot disagree
+      # between the two processes either.
+      - key: TOKTOK_ASR_DRIVER
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_ASR_DRIVER
+      - key: TOKTOK_TTS_DRIVER
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_TTS_DRIVER
+      - key: TOKTOK_TRANSLATION_DRIVER
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_TRANSLATION_DRIVER
+      - key: TOKTOK_SARVAM_API_KEY
+        fromService:
+          type: web
+          name: toktok-api
+          envVarKey: TOKTOK_SARVAM_API_KEY
       - key: TOKTOK_GOOGLE_API_KEY
         fromService:
           type: web

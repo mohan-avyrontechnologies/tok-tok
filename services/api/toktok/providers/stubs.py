@@ -138,8 +138,12 @@ class StubTranslationProvider:
 class StubTtsProvider:
     name = "stub"
 
+    @property
+    def mime_type(self) -> str:
+        return "audio/ogg"
+
     async def synthesize(self, text: str, *, language: str, voice: str | None = None) -> Speech:
-        return Speech(audio=b"", mime_type="audio/ogg", duration_ms=0)
+        return Speech(audio=b"", mime_type=self.mime_type, duration_ms=0)
 
 
 class StubPushProvider:

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from toktok.config import DEV_JWT_SECRET, Settings
+from toktok.config import DEV_JWT_SECRET, GUARDED_DRIVERS, Settings
 from toktok.realtime.server import realtime_allowed_origins
 
 GOOD_SECRET = "a" * 48
@@ -17,6 +17,30 @@ GOOD_SECRET = "a" * 48
 def build(**overrides: Any) -> Settings:
     # _env_file=None so a developer's local .env cannot change the result.
     return Settings(_env_file=None, **overrides)
+
+
+#: Drivers that name a vendor rather than the stub.
+#:
+#: Config validation and provider resolution are separate concerns, so these
+#: only have to be values `ProviderDriver` permits — whether an adapter for
+#: each exists in the registry yet is `providers/registry.py`'s business and
+#: not something a settings test should assert.
+REAL_DRIVERS: dict[str, Any] = {
+    "asr_driver": "sarvam",
+    "tts_driver": "sarvam",
+    "translation_driver": "sarvam",
+}
+
+
+def production(**overrides: Any) -> Settings:
+    """A shared environment that satisfies every startup guard.
+
+    So a test about CORS says what it is about in its one override, rather than
+    restating the four unrelated values it needs to get past validation — and
+    so a guard added later is one change here instead of one per call site.
+    """
+    base: dict[str, Any] = {"env": "production", "jwt_secret": GOOD_SECRET, **REAL_DRIVERS}
+    return build(**{**base, **overrides})
 
 
 class TestListParsing:
@@ -51,9 +75,94 @@ class TestSharedEnvironmentGuard:
             build(env="production", jwt_secret=GOOD_SECRET, debug=True)
 
     def test_accepts_a_properly_configured_production(self) -> None:
-        settings = build(env="production", jwt_secret=GOOD_SECRET)
+        settings = production()
         assert settings.is_production
         assert settings.debug is False
+
+
+class TestNoStubProvidersInProduction:
+    """A stub provider in a shared environment has no symptom.
+
+    Every driver defaults to `stub` so a clean checkout runs keyless, and the
+    stubs return placeholder output rather than failing. `TOKTOK_ASR_DRIVER`
+    reached production as `stub` and stayed there behind a healthy service and
+    a green `/ready` — these tests are what makes that a failed boot instead.
+    """
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    @pytest.mark.parametrize(
+        "field, variable",
+        [
+            ("asr_driver", "TOKTOK_ASR_DRIVER"),
+            ("tts_driver", "TOKTOK_TTS_DRIVER"),
+            ("translation_driver", "TOKTOK_TRANSLATION_DRIVER"),
+        ],
+    )
+    def test_rejects_each_stub_driver(self, env: str, field: str, variable: str) -> None:
+        with pytest.raises(ValidationError, match=variable):
+            production(env=env, **{field: "stub"})
+
+    @pytest.mark.parametrize("env", ["local", "test"])
+    def test_development_environments_still_run_keyless(self, env: str) -> None:
+        """The whole point of the stubs. Breaking this breaks a fresh clone."""
+        settings = build(env=env)
+        assert settings.asr_driver == "stub"
+        assert settings.tts_driver == "stub"
+        assert settings.translation_driver == "stub"
+
+    def test_accepts_production_with_sarvam_asr(self) -> None:
+        settings = production()
+        assert settings.asr_driver == "sarvam"
+        assert settings.is_production
+
+    def test_names_every_stub_driver_at_once(self) -> None:
+        """One failed boot, not one per driver.
+
+        Reporting the first and stopping would make configuring a deployment a
+        sequence of failed starts, each telling you about the next one.
+        """
+        with pytest.raises(ValidationError) as caught:
+            build(env="production", jwt_secret=GOOD_SECRET)
+
+        message = str(caught.value)
+        for variable in (
+            "TOKTOK_ASR_DRIVER",
+            "TOKTOK_TTS_DRIVER",
+            "TOKTOK_TRANSLATION_DRIVER",
+        ):
+            assert variable in message, variable
+
+    def test_the_message_says_what_is_wrong_and_where(self) -> None:
+        with pytest.raises(ValidationError) as caught:
+            production(asr_driver="stub")
+
+        message = str(caught.value)
+        assert "TOKTOK_ASR_DRIVER" in message
+        assert "stub" in message
+        # The environment is named, because the same value is correct locally.
+        assert "production" in message
+        # And the other two, correctly configured, are not blamed.
+        assert "TOKTOK_TTS_DRIVER" not in message
+
+    def test_a_weak_secret_is_reported_before_an_unconfigured_vendor(self) -> None:
+        """Statement order in the guard, asserted.
+
+        A secret anybody can guess is worse news than a missing vendor key, and
+        is the sentence somebody should read first.
+        """
+        with pytest.raises(ValidationError, match="development placeholder"):
+            build(env="production")
+
+    def test_storage_and_llm_drivers_are_not_guarded(self) -> None:
+        """Scope, written down. Changing it should break this test deliberately.
+
+        `storage_driver`'s stub is in-memory and fails loudly on the first
+        restart. `llm_driver` and `push_driver` are declared explicitly in
+        `render.yaml`; guarding them is one entry each in `GUARDED_DRIVERS`.
+        """
+        assert GUARDED_DRIVERS == ("asr_driver", "tts_driver", "translation_driver")
+        settings = production(llm_driver="stub", push_driver="stub")
+        assert settings.llm_driver == "stub"
 
 
 class TestCorsOrigins:
@@ -88,7 +197,7 @@ class TestCorsOrigins:
 
     @pytest.mark.parametrize("env", ["staging", "production"])
     def test_production_has_no_wildcard(self, env: str) -> None:
-        settings = build(env=env, jwt_secret=GOOD_SECRET)
+        settings = production(env=env)
         assert settings.cors_origin_regex is None
 
 
@@ -109,7 +218,7 @@ class TestRealtimeOrigins:
 
     @pytest.mark.parametrize("env", ["local", "staging", "production"])
     def test_every_environment_accepts_any_origin(self, env: str) -> None:
-        settings = build(env=env, jwt_secret=GOOD_SECRET, cors_origins="https://toktok.example")
+        settings = production(env=env, cors_origins="https://toktok.example")
         assert realtime_allowed_origins(settings) == "*"
 
     def test_the_strict_rest_list_does_not_leak_into_realtime(self) -> None:
@@ -121,9 +230,7 @@ class TestRealtimeOrigins:
         origin protects nothing here, and enforcing it only excludes clients
         that have no origin to give.
         """
-        settings = build(
-            env="production", jwt_secret=GOOD_SECRET, cors_origins="https://toktok.example"
-        )
+        settings = production(cors_origins="https://toktok.example")
 
         assert settings.cors_origins == ["https://toktok.example"]
         assert realtime_allowed_origins(settings) != settings.cors_origins
