@@ -82,7 +82,25 @@ class TestSocketContract:
             conversation_id="01J000000000000000000000CD",
         )
         assert payload.type == "text"
-        assert payload.attachment_ids == []
+        assert payload.attachments == []
+        assert payload.voice is None
+
+    def test_message_send_declares_the_fields_the_handler_reads(self) -> None:
+        """The contract is only worth generating if it matches the handler.
+
+        This payload declared `attachment_ids: list[str]` for as long as it has
+        existed, and `on_message_send` has never read such a field — it reads
+        `attachments` and validates each entry as an `AttachmentRef`. So the
+        generated TypeScript described a socket that could not send a file, and
+        both clients cast the payload away to send one.
+
+        Named after the handler's own `data.get` calls, so that renaming a field
+        in one place without the other fails here rather than in somebody's
+        thread.
+        """
+        declared = set(MessageSendPayload.model_fields)
+        assert {"attachments", "voice"} <= declared
+        assert "attachment_ids" not in declared
 
 
 @pytest.mark.integration

@@ -67,7 +67,15 @@ export interface VoiceFlow {
 }
 
 export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
-  const recorder: AudioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  // `isMeteringEnabled` is not part of `HIGH_QUALITY`, and Android's native
+  // default is false — `AudioRecorder.kt` then returns no metering at all. So
+  // `status.metering` below was always `undefined`, `level` was always 0, and
+  // the live bars in the voice sheet never moved however loudly anybody spoke,
+  // despite being the only thing on screen that says the microphone is working.
+  const recorder: AudioRecorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
 
   const [stage, setStage] = useState<VoiceStage>('idle');
   const [error, setError] = useState<string | null>(null);

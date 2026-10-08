@@ -22,7 +22,7 @@
  * prop's own note.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, ZoomIn } from 'react-native-reanimated';
 
@@ -44,6 +44,8 @@ export function Composer({
   editing,
   onSaveEdit,
   onCancelEdit,
+  onAttach,
+  uploading = false,
 }: {
   onSend: (body: string) => void | Promise<void>;
   onTyping?: () => void;
@@ -61,6 +63,16 @@ export function Composer({
   editing?: { id: string; body: string } | null;
   onSaveEdit?: (id: string, body: string) => void | Promise<void>;
   onCancelEdit?: () => void;
+  /**
+   * Open the attach sheet.
+   *
+   * Separate from `onVoice`, which is not the same act: that one opens the
+   * voice router, where you say who a message is for and Tok-Tok delivers it.
+   * This attaches a file to the conversation already on screen.
+   */
+  onAttach?: () => void;
+  /** Shown instead of the paperclip while a file is on its way to storage. */
+  uploading?: boolean;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -167,6 +179,34 @@ export function Composer({
           paddingBottom: insets.bottom + theme.space[3],
         }}
       >
+        {/* Hidden while editing: an edit changes words that were already sent,
+            and the server will not accept an attachment arriving on a `PATCH`.
+            Offering it would be a control that cannot work. */}
+        {onAttach && !editing && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={uploading ? 'Sending a file' : 'Attach a file'}
+            onPress={onAttach}
+            disabled={uploading}
+            hitSlop={8}
+            style={({ pressed }) => ({
+              width: MIN_TOUCH,
+              height: MIN_TOUCH,
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: uploading ? 0.5 : pressed ? 0.6 : 1,
+            })}
+          >
+            {uploading ? (
+              <ActivityIndicator size="small" color={theme.color.inkSoft} />
+            ) : (
+              // A paperclip at this size is a diagonal stroke and nothing more
+              // legible, so the glyph does the work. No icon font, no SVG.
+              <Text style={{ fontSize: 20, color: theme.color.inkSoft }}>＋</Text>
+            )}
+          </Pressable>
+        )}
+
         <View
           style={{
             flex: 1,

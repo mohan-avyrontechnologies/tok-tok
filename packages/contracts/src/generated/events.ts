@@ -6,6 +6,7 @@
  */
 
 export interface SocketPayloadRegistry {
+  AttachmentRef: AttachmentRef;
   ConversationCreatedPayload: ConversationCreatedPayload;
   ConversationJoinPayload: ConversationJoinPayload;
   MessageNewPayload: MessageNewPayload;
@@ -22,7 +23,18 @@ export interface SocketPayloadRegistry {
   RoutingSuggestionPayload: RoutingSuggestionPayload;
   TypingPayload: TypingPayload;
   TypingPingPayload: TypingPingPayload;
+  VoiceNoteInput: VoiceNoteInput;
   VoiceTranscribedPayload: VoiceTranscribedPayload;
+}
+/**
+ * What the client names after uploading.
+ *
+ * Only the key and the original filename: everything else about the object
+ * is read back from storage, because the client's claims are not evidence.
+ */
+export interface AttachmentRef {
+  original_filename?: string | null;
+  storage_key: string;
 }
 /**
  * Someone opened a conversation that includes you.
@@ -63,12 +75,20 @@ export interface MessageReadPayload {
   last_read_seq: number;
 }
 export interface MessageSendPayload {
-  attachment_ids?: string[];
+  attachments?: AttachmentRef[];
   body?: string | null;
   conversation_id: string;
   id: string;
   reply_to_id?: string | null;
   type?: 'text' | 'voice' | 'image' | 'file';
+  voice?: VoiceNoteInput | null;
+}
+export interface VoiceNoteInput {
+  duration_ms: number;
+  /**
+   * @maxItems 512
+   */
+  waveform_peaks?: number[];
 }
 export interface MessageUpdatedPayload {
   body?: string | null;

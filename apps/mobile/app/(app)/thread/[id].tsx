@@ -27,11 +27,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 
+import { AttachSheet, type Chosen } from '@/components/attach-sheet';
+import { AttachmentView } from '@/components/attachments';
 import { Composer } from '@/components/composer';
 import { MessageLanguageActions } from '@/components/message-language';
 import { VoiceSheet } from '@/components/voice-sheet';
 import { Avatar, ConnectionBanner, Screen, Skeleton } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
+import { messageTypeFor } from '@/lib/attachments';
 import { useAuth } from '@/lib/auth';
 import {
   conversationTitle,
@@ -48,6 +51,7 @@ import { useSocket, useSocketEvent } from '@/lib/socket';
 import { renderSystemMessage } from '@/lib/system-messages';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { newId } from '@/lib/ulid';
+import { UploadError, uploadAttachment } from '@/lib/upload';
 
 /** How long a typing indicator survives without another ping. */
 const TYPING_TTL_MS = 4000;
@@ -74,6 +78,10 @@ export default function Thread() {
    * screen is the only place that can hold what they share.
    */
   const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
+  /** Open attach sheet, upload in flight, and anything that went wrong with one. */
+  const [attaching, setAttaching] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   /**
    * Flip the switch, showing the new state immediately.
@@ -275,7 +283,12 @@ export default function Thread() {
         type: 'text',
         body,
         reply_to_id: null,
-        attachment_ids: [],
+        // `attachments`, not `attachment_ids`. The socket handler reads
+        // `data.get("attachments")` and validates each entry as an
+        // `AttachmentRef`; the old key was a field nothing on the server has
+        // ever looked at. Harmless while it was always empty, and a silent way
+        // to drop a file the moment it was not.
+        attachments: [],
       });
 
       if (ack.ok && ack.data) {
@@ -297,6 +310,88 @@ export default function Thread() {
     if (!id || state !== 'connected') return;
     void emit('typing:ping', { conversation_id: id });
   }, [id, state, emit]);
+
+  /**
+   * Upload a chosen file, then send the message that names it.
+   *
+   * ## No optimistic bubble
+   *
+   * Unlike `send`, which puts the text on screen before the server has it. The
+   * wait here is the upload, and by the time there is a storage key to send the
+   * waiting is over — a placeholder would appear and be replaced inside the same
+   * blink. The composer shows the upload instead, which is where the person is
+   * already looking.
+   *
+   * ## Socket first, then HTTP, on the same id
+   *
+   * The same two-path shape the web uses. The id is minted here and reused by
+   * the fallback, so a socket that accepted the message and then failed to
+   * acknowledge it cannot produce the file twice — the server treats the second
+   * arrival as the same message.
+   */
+  const sendFile = useCallback(
+    async (chosen: Chosen) => {
+      if (!id) return;
+      setUploading(true);
+      setSendError(null);
+      try {
+        const uploaded = await uploadAttachment(id, {
+          uri: chosen.uri,
+          mimeType: chosen.mimeType,
+          name: chosen.name,
+          size: chosen.size,
+        });
+
+        const messageId = newId();
+        const messageType = messageTypeFor(uploaded.kind, Boolean(chosen.voice));
+        const attachments = [
+          { storage_key: uploaded.storageKey, original_filename: uploaded.filename },
+        ];
+        const voice = chosen.voice
+          ? { duration_ms: chosen.voice.durationMs, waveform_peaks: chosen.voice.peaks }
+          : null;
+
+        const ack = await emit('message:send', {
+          id: messageId,
+          conversation_id: id,
+          type: messageType,
+          attachments,
+          voice,
+        });
+
+        if (ack.ok && ack.data) {
+          setMessages((current) =>
+            mergeMessages(current, [{ ...(ack.data as PendingMessage), pending: false }]),
+          );
+          return;
+        }
+
+        const { data, error: failed } = await api.POST(
+          '/v1/conversations/{conversation_id}/messages',
+          {
+            params: { path: { conversation_id: id } },
+            body: { id: messageId, type: messageType, attachments, voice },
+          },
+        );
+        if (failed || !data) {
+          setSendError(errorMessage(failed, 'That file did not send.'));
+          return;
+        }
+        setMessages((current) =>
+          mergeMessages(current, [{ ...(data as PendingMessage), pending: false }]),
+        );
+      } catch (cause) {
+        // `UploadError` already carries a sentence worth showing — it is the
+        // only thing `uploadAttachment` throws deliberately.
+        setSendError(
+          cause instanceof UploadError ? cause.message : 'That file could not be sent.',
+        );
+      } finally {
+        setUploading(false);
+      }
+    },
+    [id, emit],
+  );
 
   /**
    * Save a correction.
@@ -562,6 +657,26 @@ export default function Thread() {
           />
         )}
 
+        {/* Why a file failed, above the composer rather than in an Alert: the
+            person is mid-conversation, and a modal for "that PDF is too large"
+            interrupts more than the information is worth. */}
+        {sendError && (
+          <Pressable onPress={() => setSendError(null)} accessibilityRole="alert">
+            <Text
+              style={[
+                typeScale.caption,
+                {
+                  color: theme.color.danger,
+                  paddingHorizontal: theme.space[5],
+                  paddingBottom: theme.space[2],
+                },
+              ]}
+            >
+              {sendError} Tap to dismiss.
+            </Text>
+          </Pressable>
+        )}
+
         <Composer
           onSend={send}
           onTyping={notifyTyping}
@@ -569,6 +684,8 @@ export default function Thread() {
           editing={editing}
           onSaveEdit={saveEdit}
           onCancelEdit={() => setEditing(null)}
+          onAttach={() => setAttaching(true)}
+          uploading={uploading}
         />
       </KeyboardAvoidingView>
 
@@ -577,6 +694,20 @@ export default function Thread() {
           reload afterwards picks up whatever it did. */}
       {speaking && (
         <VoiceSheet onClose={() => setSpeaking(false)} onDelivered={() => void load()} />
+      )}
+
+      {/* Closed before the upload starts, not after it finishes. The sheet's
+          job ends once something has been chosen, and holding it open over an
+          upload would trap the person behind a scrim for as long as their
+          connection took. The composer carries the progress instead. */}
+      {attaching && (
+        <AttachSheet
+          onClose={() => setAttaching(false)}
+          onChosen={(chosen) => {
+            setAttaching(false);
+            void sendFile(chosen);
+          }}
+        />
       )}
     </Screen>
   );
@@ -671,17 +802,35 @@ function Bubble({
               opacity: message.pending ? 0.65 : 1,
             }}
           >
-            <Text
-              style={[
-                typeScale.body,
-                {
-                  color: deleted ? theme.color.inkSoft : theme.color.ink,
-                  fontStyle: deleted ? 'italic' : 'normal',
-                },
-              ]}
-            >
-              {deleted ? 'This message was deleted' : shown}
-            </Text>
+            {/* The text, when there is any. An attachment-only message has an
+                empty body, and an empty `Text` still takes a line's height —
+                which under a picture reads as a gap somebody left by mistake. */}
+            {(deleted || shown.length > 0) && (
+              <Text
+                style={[
+                  typeScale.body,
+                  {
+                    color: deleted ? theme.color.inkSoft : theme.color.ink,
+                    fontStyle: deleted ? 'italic' : 'normal',
+                  },
+                ]}
+              >
+                {deleted ? 'This message was deleted' : shown}
+              </Text>
+            )}
+
+            {/* The files. Hidden once deleted: the server purges the bytes on
+                delete so the links would 404, and showing a picture frame for
+                something withdrawn would contradict the line above. */}
+            {!deleted &&
+              (message.attachments ?? []).map((attachment) => (
+                <AttachmentView
+                  key={attachment.id}
+                  attachment={attachment}
+                  voice={message.voice}
+                  mine={mine}
+                />
+              ))}
 
             {/* Only on somebody else's text, and only once it has really been
                 sent. Translating your own message is a round trip to read back

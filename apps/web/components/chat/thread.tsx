@@ -203,7 +203,10 @@ export function Thread({
         conversation_id: conversationId,
         type: "text",
         body,
-        attachment_ids: [],
+        // `attachments`, which is what the socket handler actually reads.
+        // This was `attachment_ids` — a field no server code has ever looked
+        // at, and the reason the file path below had to cast its payload away.
+        attachments: [],
       });
 
       if (ack.ok && ack.data) {
@@ -272,7 +275,7 @@ export function Thread({
               waveform_peaks: outgoing.voice.peaks,
             }
           : null,
-      } as never);
+      });
 
       if (ack.ok && ack.data) {
         setMessages((current) =>
@@ -304,7 +307,7 @@ export function Thread({
                   waveform_peaks: outgoing.voice.peaks,
                 }
               : null,
-          } as never,
+          },
         },
       );
 

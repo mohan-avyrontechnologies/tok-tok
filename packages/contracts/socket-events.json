@@ -8,6 +8,31 @@
   "schema": {
     "additionalProperties": false,
     "definitions": {
+      "AttachmentRef": {
+        "additionalProperties": false,
+        "description": "What the client names after uploading.\n\nOnly the key and the original filename: everything else about the object\nis read back from storage, because the client's claims are not evidence.",
+        "properties": {
+          "original_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "storage_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "storage_key"
+        ],
+        "title": "AttachmentRef",
+        "type": "object"
+      },
       "ConversationCreatedPayload": {
         "additionalProperties": false,
         "description": "Someone opened a conversation that includes you.\n\nSockets join their conversation rooms at connect time, so a conversation\ncreated afterwards has no room membership for anyone who was already\nonline. This tells them to join, which is what makes \"message someone for\nthe first time\" arrive live rather than on their next reload.",
@@ -152,9 +177,9 @@
       "MessageSendPayload": {
         "additionalProperties": false,
         "properties": {
-          "attachment_ids": {
+          "attachments": {
             "items": {
-              "type": "string"
+              "$ref": "#/definitions/AttachmentRef"
             },
             "type": "array"
           },
@@ -195,6 +220,17 @@
               "file"
             ],
             "type": "string"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/VoiceNoteInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -603,6 +639,28 @@
         "title": "TypingPingPayload",
         "type": "object"
       },
+      "VoiceNoteInput": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_ms": {
+            "exclusiveMinimum": 0,
+            "maximum": 600000,
+            "type": "integer"
+          },
+          "waveform_peaks": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 512,
+            "type": "array"
+          }
+        },
+        "required": [
+          "duration_ms"
+        ],
+        "title": "VoiceNoteInput",
+        "type": "object"
+      },
       "VoiceTranscribedPayload": {
         "additionalProperties": false,
         "properties": {
@@ -634,6 +692,9 @@
       }
     },
     "properties": {
+      "AttachmentRef": {
+        "$ref": "#/definitions/AttachmentRef"
+      },
       "ConversationCreatedPayload": {
         "$ref": "#/definitions/ConversationCreatedPayload"
       },
@@ -682,11 +743,15 @@
       "TypingPingPayload": {
         "$ref": "#/definitions/TypingPingPayload"
       },
+      "VoiceNoteInput": {
+        "$ref": "#/definitions/VoiceNoteInput"
+      },
       "VoiceTranscribedPayload": {
         "$ref": "#/definitions/VoiceTranscribedPayload"
       }
     },
     "required": [
+      "AttachmentRef",
       "ConversationCreatedPayload",
       "ConversationJoinPayload",
       "MessageNewPayload",
@@ -703,6 +768,7 @@
       "RoutingSuggestionPayload",
       "TypingPayload",
       "TypingPingPayload",
+      "VoiceNoteInput",
       "VoiceTranscribedPayload"
     ],
     "title": "SocketPayloadRegistry",

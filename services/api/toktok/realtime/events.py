@@ -17,6 +17,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from toktok.modules.messages.schemas import AttachmentRef, VoiceNoteInput
+
 
 class ServerEvent(StrEnum):
     """Events the server emits."""
@@ -174,7 +176,17 @@ class MessageSendPayload(SocketPayload):
     type: Literal["text", "voice", "image", "file"] = "text"
     body: str | None = None
     reply_to_id: str | None = None
-    attachment_ids: list[str] = Field(default_factory=list)
+    # Storage keys, matching `SendMessageRequest` over HTTP — the same two
+    # fields, because it is the same act by a different transport.
+    #
+    # This said `attachment_ids: list[str]` until now, and `on_message_send`
+    # has never read such a field: it reads `attachments` and validates each
+    # entry as an `AttachmentRef`. So the published contract described a socket
+    # that could not send a file, and the web had to cast its payload to
+    # `never` to send one at all. Declared properly, both clients get the
+    # checking this package exists to provide.
+    attachments: list[AttachmentRef] = Field(default_factory=list)
+    voice: VoiceNoteInput | None = None
 
 
 class MessageReadPayload(SocketPayload):
