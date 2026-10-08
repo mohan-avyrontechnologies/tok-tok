@@ -16,14 +16,19 @@
  * The microphone is wired to its own affordance but not to a recorder yet:
  * voice routing already exists as `POST /v1/ai/transcribe` and `/v1/ai/route`,
  * and this app will call those rather than growing a second implementation.
+ *
+ * It also serves as the editor for a message already sent, which is why the
+ * `editing` prop exists and why the banner it draws is not optional — see that
+ * prop's own note.
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, ZoomIn } from 'react-native-reanimated';
 
 import { Waveform } from '@/components/brand';
 import { MIN_TOUCH } from '@/components/ui';
+import { isNoOpEdit } from '@/lib/message-revision';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 /** Beyond this the input scrolls instead of growing. */
@@ -36,16 +41,45 @@ export function Composer({
   onSend,
   onTyping,
   onVoice,
+  editing,
+  onSaveEdit,
+  onCancelEdit,
 }: {
   onSend: (body: string) => void | Promise<void>;
   onTyping?: () => void;
   onVoice?: () => void;
+  /**
+   * The message being corrected, or null when composing a new one.
+   *
+   * Editing reuses this input rather than opening a modal, because that is
+   * where the phone's keyboard already is and where the person already knows
+   * how to type. The cost is that the composer now has two meanings, which is
+   * why the banner above it is not optional: an input holding somebody's old
+   * words with no explanation is an input that sends them again as a new
+   * message.
+   */
+  editing?: { id: string; body: string } | null;
+  onSaveEdit?: (id: string, body: string) => void | Promise<void>;
+  onCancelEdit?: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const [value, setValue] = useState('');
   const [height, setHeight] = useState(0);
   const lastPing = useRef(0);
+
+  // Load the old words when an edit begins, and clear them when it ends. Keyed
+  // on the id rather than on truthiness, so choosing a different message to
+  // edit while one is already open replaces the draft instead of keeping the
+  // first one.
+  const editingId = editing?.id ?? null;
+  useEffect(() => {
+    setValue(editing?.body ?? '');
+    setHeight(0);
+    // Deliberately keyed on the id alone: including `editing` would re-run on
+    // every render that rebuilds the object and throw away what they had typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingId]);
 
   const hasText = value.trim().length > 0;
 
@@ -64,6 +98,24 @@ export function Composer({
   function submit() {
     const body = value.trim();
     if (!body) return;
+
+    if (editing && onSaveEdit) {
+      const { id } = editing;
+      // Unchanged text is a cancel, not a request. The server would accept it
+      // and stamp `edited_at`, which would put "edited" on a message nobody
+      // edited.
+      if (isNoOpEdit(body, editing.body)) {
+        onCancelEdit?.();
+        return;
+      }
+      // Deliberately not cleared here, unlike the send path. The input is the
+      // only copy of the correction, and clearing it now would lose their words
+      // if the request fails. The effect above empties it when `editing` goes
+      // null, which the screen does once the server has actually accepted it.
+      void onSaveEdit(id, body);
+      return;
+    }
+
     // Cleared before the await so the next message can be typed immediately;
     // the optimistic bubble is already on screen by then.
     setValue('');
@@ -74,93 +126,129 @@ export function Composer({
   return (
     <View
       style={{
-        flexDirection: 'row',
-        alignItems: 'flex-end',
-        gap: theme.space[2],
-        paddingHorizontal: theme.space[3],
-        paddingTop: theme.space[3],
-        paddingBottom: insets.bottom + theme.space[3],
         backgroundColor: theme.color.surface,
         borderTopWidth: 1,
         borderTopColor: theme.color.ruleSoft,
       }}
     >
+      {/* Not optional. Without it the input is holding old words for no visible
+          reason, and the obvious reading of that is "I am writing a new
+          message", which sends the correction as a second one. */}
+      {editing && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: theme.space[2],
+            paddingHorizontal: theme.space[4],
+            paddingTop: theme.space[3],
+          }}
+        >
+          <Text
+            style={[typeScale.caption, { color: theme.color.accent, flexShrink: 1 }]}
+            numberOfLines={1}
+          >
+            Editing your message
+          </Text>
+          <Pressable hitSlop={12} onPress={() => onCancelEdit?.()}>
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>Cancel</Text>
+          </Pressable>
+        </View>
+      )}
+
       <View
         style={{
-          flex: 1,
-          minHeight: MIN_TOUCH,
-          maxHeight: MAX_INPUT_HEIGHT,
-          borderRadius: theme.radius.xl,
-          borderWidth: 1,
-          borderColor: theme.color.rule,
-          backgroundColor: theme.color.ground,
-          justifyContent: 'center',
-          paddingHorizontal: theme.space[4],
+          flexDirection: 'row',
+          alignItems: 'flex-end',
+          gap: theme.space[2],
+          paddingHorizontal: theme.space[3],
+          paddingTop: theme.space[3],
+          paddingBottom: insets.bottom + theme.space[3],
         }}
       >
-        <TextInput
-          value={value}
-          onChangeText={change}
-          placeholder="Message"
-          placeholderTextColor={theme.color.inkSoft}
-          cursorColor={theme.color.accent}
-          selectionColor={theme.color.accent}
-          multiline
-          onContentSizeChange={(event) => setHeight(event.nativeEvent.contentSize.height)}
-          style={[
-            typeScale.body,
-            {
-              color: theme.color.ink,
-              paddingTop: theme.space[3],
-              paddingBottom: theme.space[3],
-              height: Math.min(Math.max(height, 24) + theme.space[6], MAX_INPUT_HEIGHT),
-            },
-          ]}
-        />
-      </View>
+        <View
+          style={{
+            flex: 1,
+            minHeight: MIN_TOUCH,
+            maxHeight: MAX_INPUT_HEIGHT,
+            borderRadius: theme.radius.xl,
+            borderWidth: 1,
+            borderColor: theme.color.rule,
+            backgroundColor: theme.color.ground,
+            justifyContent: 'center',
+            paddingHorizontal: theme.space[4],
+          }}
+        >
+          <TextInput
+            value={value}
+            onChangeText={change}
+            placeholder="Message"
+            placeholderTextColor={theme.color.inkSoft}
+            cursorColor={theme.color.accent}
+            selectionColor={theme.color.accent}
+            multiline
+            onContentSizeChange={(event) => setHeight(event.nativeEvent.contentSize.height)}
+            style={[
+              typeScale.body,
+              {
+                color: theme.color.ink,
+                paddingTop: theme.space[3],
+                paddingBottom: theme.space[3],
+                height: Math.min(Math.max(height, 24) + theme.space[6], MAX_INPUT_HEIGHT),
+              },
+            ]}
+          />
+        </View>
 
-      {hasText ? (
-        <Animated.View entering={ZoomIn.springify().damping(26).stiffness(420)}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Send"
-            onPress={submit}
-            style={({ pressed }) => ({
-              width: MIN_TOUCH,
-              height: MIN_TOUCH,
-              borderRadius: MIN_TOUCH / 2,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: theme.color.accent,
-              transform: [{ scale: pressed ? 0.94 : 1 }],
-            })}
-          >
-            {/* A paper plane as a rotated chevron: no icon font, no SVG
-                dependency, and it reads correctly at this size. */}
-            <Text style={{ color: '#FFFFFF', fontSize: 20, marginLeft: 2, marginTop: -1 }}>➤</Text>
-          </Pressable>
-        </Animated.View>
-      ) : (
-        <Animated.View entering={FadeIn.duration(160)}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Record a voice message"
-            onPress={onVoice}
-            disabled={!onVoice}
-            style={({ pressed }) => ({
-              width: MIN_TOUCH,
-              height: MIN_TOUCH,
-              borderRadius: MIN_TOUCH / 2,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: theme.color.accentWash,
-              opacity: onVoice ? (pressed ? 0.8 : 1) : 0.45,
-            })}
-          >
-            <Waveform height={16} color={theme.color.accentInk} animated={false} />
-          </Pressable>
-        </Animated.View>
-      )}
+        {hasText ? (
+          <Animated.View entering={ZoomIn.springify().damping(26).stiffness(420)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={editing ? 'Save edit' : 'Send'}
+              onPress={submit}
+              style={({ pressed }) => ({
+                width: MIN_TOUCH,
+                height: MIN_TOUCH,
+                borderRadius: MIN_TOUCH / 2,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.color.accent,
+                transform: [{ scale: pressed ? 0.94 : 1 }],
+              })}
+            >
+              {/* A paper plane as a rotated chevron: no icon font, no SVG
+                  dependency, and it reads correctly at this size. A tick while
+                  editing, because the same glyph for "send" and "save" is the
+                  button telling you it will do the thing you are trying not to
+                  do. */}
+              <Text style={{ color: '#FFFFFF', fontSize: 20, marginLeft: 2, marginTop: -1 }}>
+                {editing ? '✓' : '➤'}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        ) : (
+          <Animated.View entering={FadeIn.duration(160)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Record a voice message"
+              onPress={onVoice}
+              disabled={!onVoice}
+              style={({ pressed }) => ({
+                width: MIN_TOUCH,
+                height: MIN_TOUCH,
+                borderRadius: MIN_TOUCH / 2,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.color.accentWash,
+                opacity: onVoice ? (pressed ? 0.8 : 1) : 0.45,
+              })}
+            >
+              <Waveform height={16} color={theme.color.accentInk} animated={false} />
+            </Pressable>
+          </Animated.View>
+        )}
+      </View>
     </View>
   );
 }

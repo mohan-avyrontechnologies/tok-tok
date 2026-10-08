@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -30,7 +31,7 @@ import { Composer } from '@/components/composer';
 import { MessageLanguageActions } from '@/components/message-language';
 import { VoiceSheet } from '@/components/voice-sheet';
 import { Avatar, ConnectionBanner, Screen, Skeleton } from '@/components/ui';
-import { api } from '@/lib/api';
+import { api, errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import {
   conversationTitle,
@@ -42,6 +43,7 @@ import {
   type ConversationSummary,
   type PendingMessage,
 } from '@/lib/chat';
+import { canRevise } from '@/lib/message-revision';
 import { useSocket, useSocketEvent } from '@/lib/socket';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { newId } from '@/lib/ulid';
@@ -64,6 +66,13 @@ export default function Thread() {
   const [hasMore, setHasMore] = useState(false);
   const [peerTyping, setPeerTyping] = useState(false);
   const [assistOn, setAssistOn] = useState(false);
+  /**
+   * The message currently being corrected, held here rather than in the
+   * composer because the long-press that starts an edit happens in a bubble and
+   * the input that finishes it is the composer — the two are siblings, so the
+   * screen is the only place that can hold what they share.
+   */
+  const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
 
   /**
    * Flip the switch, showing the new state immediately.
@@ -170,7 +179,19 @@ export default function Thread() {
     setMessages((current) =>
       current.map((m) =>
         m.id === payload.id
-          ? { ...m, body: payload.body ?? m.body, deleted_at: payload.deleted_at ?? m.deleted_at }
+          ? {
+              ...m,
+              // Replaced rather than merged, which matters on a delete: the
+              // server deliberately nulls the body, and `?? m.body` would keep
+              // the text it just erased sitting in this app's memory. The web
+              // handler has always done it this way.
+              body: payload.body ?? null,
+              deleted_at: payload.deleted_at ?? null,
+              // Carried for the same reason the web carries it: without this the
+              // bubble never says "edited", and a correction reads as though the
+              // message was always worded that way.
+              edited_at: payload.edited_at ?? null,
+            }
           : m,
       ),
     );
@@ -275,6 +296,69 @@ export default function Thread() {
     if (!id || state !== 'connected') return;
     void emit('typing:ping', { conversation_id: id });
   }, [id, state, emit]);
+
+  /**
+   * Save a correction.
+   *
+   * Over HTTP rather than the socket, because `PATCH /v1/messages/{id}` is
+   * where the rule lives and there is no `message:edit` event to send. Nothing
+   * is updated locally: the server broadcasts `message:updated`, which the
+   * handler above already merges, so an edit made here and an edit made from
+   * the web arrive by exactly the same path.
+   */
+  const saveEdit = useCallback(async (messageId: string, body: string) => {
+    const { error } = await api.PATCH('/v1/messages/{message_id}', {
+      params: { path: { message_id: messageId } },
+      body: { body },
+    });
+    if (error) {
+      // Left in the editor on purpose. The bubble still shows the old words,
+      // which is the truth — the edit did not happen — and the composer still
+      // holds the new ones, so a retry is one tap rather than retyping.
+      Alert.alert('Could not save that edit', errorMessage(error, 'Try again in a moment.'));
+      return;
+    }
+    // Closing the editor is what empties the input; see the composer's effect.
+    setEditing(null);
+  }, []);
+
+  /**
+   * Withdraw a message, after asking.
+   *
+   * A soft delete is reversible in the database and irreversible to the reader:
+   * the other person may already have seen it, and the bubble becomes "This
+   * message was deleted" for both of them. On a phone that is one stray
+   * long-press away, so it asks first — and `Alert` is the right weight here,
+   * unlike on the web, because there is no hover state to make a two-step
+   * inline confirmation discoverable.
+   */
+  const confirmDelete = useCallback((messageId: string) => {
+    Alert.alert(
+      'Delete this message?',
+      'It will be removed for everybody in this conversation.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              const { error } = await api.DELETE('/v1/messages/{message_id}', {
+                params: { path: { message_id: messageId } },
+              });
+              if (error) {
+                Alert.alert(
+                  'Could not delete that',
+                  errorMessage(error, 'Try again in a moment.'),
+                );
+              }
+            })();
+          },
+        },
+      ],
+      { cancelable: true },
+    );
+  }, []);
 
   // --- rendering -----------------------------------------------------------
   /**
@@ -418,12 +502,21 @@ export default function Thread() {
                 grouped={item.grouped}
                 dayLabel={item.dayLabel}
                 readByOthers={item.message.seq > 0 && item.message.seq <= lastReadByOthers}
+                onEdit={(message) => setEditing({ id: message.id, body: message.body ?? '' })}
+                onDelete={confirmDelete}
               />
             )}
           />
         )}
 
-        <Composer onSend={send} onTyping={notifyTyping} onVoice={() => setSpeaking(true)} />
+        <Composer
+          onSend={send}
+          onTyping={notifyTyping}
+          onVoice={() => setSpeaking(true)}
+          editing={editing}
+          onSaveEdit={saveEdit}
+          onCancelEdit={() => setEditing(null)}
+        />
       </KeyboardAvoidingView>
 
       {/* Voice routing addresses its own message, so it is not scoped to
@@ -442,15 +535,24 @@ function Bubble({
   grouped,
   dayLabel,
   readByOthers,
+  onEdit,
+  onDelete,
 }: {
   message: PendingMessage;
   mine: boolean;
   grouped: boolean;
   dayLabel: string | null;
   readByOthers: boolean;
+  onEdit: (message: PendingMessage) => void;
+  onDelete: (messageId: string) => void;
 }) {
   const theme = useTheme();
   const deleted = Boolean(message.deleted_at);
+  // Long-press is the phone's convention for "what can I do with this one",
+  // and it costs no screen space — there is no hover here to reveal a toolbar
+  // on, and a visible row of controls under every bubble you sent would be
+  // louder than the messages.
+  const revisable = canRevise(message, mine);
   // Held on the bubble rather than in the thread's message list: a translation
   // is per-reader and per-glance, not a property of the message, and putting it
   // in the list would mean a refetch silently discarding what somebody asked
@@ -458,6 +560,31 @@ function Bubble({
   const [translation, setTranslation] = useState<string | null>(null);
 
   const shown = translation ?? message.body ?? '';
+
+  /**
+   * What a long press offers.
+   *
+   * An `Alert` rather than a bottom sheet: two choices do not need a new
+   * surface, and this is the same control the delete confirmation uses, so the
+   * whole interaction stays in one visual language.
+   */
+  function offerActions() {
+    if (!revisable) return;
+    // The text is quoted back because a long press in a dense thread is easy to
+    // land on the wrong bubble, and the next tap may be Delete. Truncated so a
+    // long message cannot push the buttons off a small screen.
+    const quoted = message.body ?? '';
+    Alert.alert(
+      'Your message',
+      quoted.length > 120 ? `${quoted.slice(0, 120)}…` : quoted,
+      [
+        { text: 'Edit', onPress: () => onEdit(message) },
+        { text: 'Delete', style: 'destructive', onPress: () => onDelete(message.id) },
+        { text: 'Cancel', style: 'cancel' },
+      ],
+      { cancelable: true },
+    );
+  }
 
   return (
     <View>
@@ -471,7 +598,12 @@ function Bubble({
             marginTop: grouped ? 2 : theme.space[3],
           }}
         >
-          <View
+          <Pressable
+            onLongPress={offerActions}
+            // Without this the whole bubble reports itself as a button to
+            // TalkBack even when there is nothing to do with it.
+            accessibilityRole={revisable ? 'button' : undefined}
+            accessibilityHint={revisable ? 'Long press to edit or delete' : undefined}
             style={{
               backgroundColor: mine ? theme.color.bubbleSelf : theme.color.bubbleOther,
               borderRadius: theme.radius.bubble,
@@ -554,6 +686,15 @@ function Bubble({
               <Text style={[typeScale.caption, { color: theme.color.inkSoft, fontSize: 10 }]}>
                 {formatTime(message.created_at)}
               </Text>
+              {/* The web bubble has said this since the endpoint existed. A
+                  correction that leaves no trace reads as though the message was
+                  always worded that way, which is the one thing an edit must
+                  not be able to do. */}
+              {message.edited_at && !deleted && (
+                <Text style={[typeScale.caption, { color: theme.color.inkSoft, fontSize: 10 }]}>
+                  edited
+                </Text>
+              )}
               {mine && (
                 <Text
                   style={{
@@ -571,7 +712,7 @@ function Bubble({
                 </Text>
               )}
             </View>
-          </View>
+          </Pressable>
         </View>
       </Animated.View>
 

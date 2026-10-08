@@ -358,6 +358,46 @@ class TestDeletingRemovesEveryObject:
         assert await storage.head_object(storage_key=thumbnail_key) is None
 
 
+class TestEditingMedia:
+    async def test_a_caption_on_an_image_cannot_be_edited(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Both clients hide Edit on anything but text, on the strength of this.
+
+        `MessageService.edit` refuses a non-text message outright, so the web
+        bubble and the Android long-press both check `type == "text"` before
+        offering the action. If that rule ever relaxed, those checks would
+        silently become wrong in the other direction — the UI withholding
+        something the server would now allow — so the rule is pinned here rather
+        than left as an implementation detail of the service.
+        """
+        abhilash, _, conversation_id = await two_people(client, second_device)
+        issued = (
+            await ticket(client, abhilash, conversation_id, "image/png", len(PNG_BYTES))
+        ).json()
+        await upload(issued, PNG_BYTES, "image/png")
+        sent = await client.post(
+            f"/v1/conversations/{conversation_id}/messages",
+            json={
+                "type": "image",
+                "body": "the lgoin screen",
+                "attachments": [{"storage_key": issued["storage_key"]}],
+            },
+            headers=auth_headers(abhilash),
+        )
+        assert sent.status_code == 201, sent.text
+
+        response = await client.patch(
+            f"/v1/messages/{sent.json()['id']}",
+            json={"body": "the login screen"},
+            headers=auth_headers(abhilash),
+        )
+        assert response.status_code == 422
+        # The typo stands, which is the point: the caption is part of a record
+        # that includes bytes somebody may already have downloaded.
+        assert sent.json()["body"] == "the lgoin screen"
+
+
 class TestDownloads:
     async def test_members_get_a_link(
         self, client: AsyncClient, second_device: AsyncClient

@@ -23,6 +23,7 @@ import {
 import { AttachmentView } from "@/components/chat/attachments";
 import { Composer, type OutgoingFile } from "@/components/chat/composer";
 import { useI18n, useT } from "@/lib/i18n";
+import { MessageActions } from "@/components/chat/message-actions";
 import { MessageLanguageActions } from "@/components/chat/message-language";
 import { useSocket, useSocketEvent } from "@/lib/socket";
 import { renderSystemMessage } from "@/lib/system-messages";
@@ -530,7 +531,7 @@ function Bubble({
     <div className={`flex ${mine ? "justify-end" : "justify-start"} py-0.5`}>
       <div
         className={[
-          "tt-bubble max-w-[min(34rem,78%)] rounded-bubble px-3.5 py-2 text-[15px] leading-relaxed",
+          "tt-bubble group max-w-[min(34rem,78%)] rounded-bubble px-3.5 py-2 text-[15px] leading-relaxed",
           mine
             ? "bg-bubble-self text-ink"
             : "border border-rule bg-bubble-other text-ink",
@@ -567,6 +568,19 @@ function Bubble({
               onTranslated={(text) => onTranslated(text)}
               onClear={onClearTranslation}
             />
+          )}
+        {/* Yours, sent, and a text message.
+            `type === "text"` mirrors `MessageService.edit`, which refuses
+            anything else outright: an image with a caption has a body, so
+            without this it would offer Edit and then come back "Only text
+            messages can be edited" after the person had already chosen it.
+            A pending bubble has no server-side id to edit at all. */}
+        {mine &&
+          message.type === "text" &&
+          !message.pending &&
+          !message.failed &&
+          message.body && (
+            <MessageActions messageId={message.id} body={message.body} />
           )}
         {/* What Tok-Tok noticed, on the message that caused it.
             Visible to both people on purpose: a promise tracked on one
