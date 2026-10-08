@@ -45,6 +45,7 @@ import {
 } from '@/lib/chat';
 import { canRevise } from '@/lib/message-revision';
 import { useSocket, useSocketEvent } from '@/lib/socket';
+import { renderSystemMessage } from '@/lib/system-messages';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { newId } from '@/lib/ulid';
 
@@ -377,6 +378,25 @@ export default function Thread() {
     });
   }, [messages]);
 
+  /**
+   * Names for system messages.
+   *
+   * Built from the member list, so somebody removed from the group no longer
+   * resolves — which is why `renderSystemMessage` falls back to "Someone"
+   * rather than rendering a blank. The message about their removal outlives
+   * their membership, and that is the one case where a name is unavailable.
+   */
+  const memberName = useCallback(
+    (id: string | undefined) =>
+      conversation?.members.find((m) => m.user_id === id)?.display_name ?? 'Someone',
+    [conversation],
+  );
+
+  /** The language these events are narrated in — see `lib/system-messages.ts`. */
+  const language = user?.preferred_language ?? 'en-IN';
+
+  const isGroup = conversation?.type === 'group';
+
   const lastReadByOthers = useMemo(() => {
     if (!conversation) return 0;
     const others = conversation.members.filter((m) => m.user_id !== viewerId);
@@ -414,22 +434,48 @@ export default function Thread() {
           <Skeleton width={140} height={16} />
         ) : (
           <>
-            <Avatar name={title} size={36} online={online} />
-            <View style={{ flex: 1 }}>
-              <Text numberOfLines={1} style={[typeScale.bodyMedium, { color: theme.color.ink }]}>
-                {title}
-              </Text>
-              {peerTyping ? (
-                <Animated.Text
-                  entering={FadeIn.duration(160)}
-                  style={[typeScale.caption, { color: theme.color.accentInk }]}
-                >
-                  typing…
-                </Animated.Text>
-              ) : online ? (
-                <Text style={[typeScale.caption, { color: theme.color.presence }]}>Online</Text>
-              ) : null}
-            </View>
+            {/* For a group the whole identity block opens the group screen,
+                which is the phone convention and gives a comfortably large
+                target. For a direct conversation there is nothing behind it, so
+                it stays inert rather than offering a tap that does nothing. */}
+            <Pressable
+              accessibilityRole={isGroup ? 'button' : undefined}
+              accessibilityLabel={isGroup ? `${title}. Group details.` : undefined}
+              accessibilityHint={isGroup ? 'Opens members and settings' : undefined}
+              disabled={!isGroup}
+              onPress={() => router.push(`/(app)/group/${id}` as never)}
+              style={{
+                flex: 1,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: theme.space[3],
+              }}
+            >
+              <Avatar name={title} size={36} online={online} />
+              <View style={{ flex: 1 }}>
+                <Text numberOfLines={1} style={[typeScale.bodyMedium, { color: theme.color.ink }]}>
+                  {title}
+                </Text>
+                {peerTyping ? (
+                  <Animated.Text
+                    entering={FadeIn.duration(160)}
+                    style={[typeScale.caption, { color: theme.color.accentInk }]}
+                  >
+                    typing…
+                  </Animated.Text>
+                ) : online ? (
+                  <Text style={[typeScale.caption, { color: theme.color.presence }]}>Online</Text>
+                ) : isGroup ? (
+                  // Doubles as the hint that this row is tappable: a member
+                  // count is the thing somebody wants from a group header, and
+                  // seeing it invites the tap that shows the rest.
+                  <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                    {conversation?.members.length ?? 0}{' '}
+                    {conversation?.members.length === 1 ? 'member' : 'members'}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
 
             {/* Whether Tok-Tok reads this conversation for commitments.
                 In the header rather than behind a menu: it decides what
@@ -496,15 +542,22 @@ export default function Thread() {
               ) : null
             }
             renderItem={({ item }) => (
-              <Bubble
-                message={item.message}
-                mine={item.message.sender_id === viewerId}
-                grouped={item.grouped}
-                dayLabel={item.dayLabel}
-                readByOthers={item.message.seq > 0 && item.message.seq <= lastReadByOthers}
-                onEdit={(message) => setEditing({ id: message.id, body: message.body ?? '' })}
-                onDelete={confirmDelete}
-              />
+              item.message.type === 'system' ? (
+                <SystemRow
+                  text={renderSystemMessage(item.message, memberName, language)}
+                  dayLabel={item.dayLabel}
+                />
+              ) : (
+                <Bubble
+                  message={item.message}
+                  mine={item.message.sender_id === viewerId}
+                  grouped={item.grouped}
+                  dayLabel={item.dayLabel}
+                  readByOthers={item.message.seq > 0 && item.message.seq <= lastReadByOthers}
+                  onEdit={(message) => setEditing({ id: message.id, body: message.body ?? '' })}
+                  onDelete={confirmDelete}
+                />
+              )
             )}
           />
         )}
@@ -716,6 +769,62 @@ function Bubble({
         </View>
       </Animated.View>
 
+      {dayLabel && (
+        <View style={{ alignItems: 'center', paddingVertical: theme.space[4] }}>
+          <Text
+            style={[
+              typeScale.caption,
+              {
+                color: theme.color.inkSoft,
+                textTransform: 'uppercase',
+                letterSpacing: 0.8,
+              },
+            ]}
+          >
+            {dayLabel}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+/**
+ * Something that happened to the conversation rather than in it.
+ *
+ * Centred, small and unattributed, because it is not anybody's utterance — it
+ * is the timeline describing itself. Before this existed a system message
+ * rendered as an ordinary bubble with no text in it, since the server writes
+ * `body: null` and puts the whole event in `meta`.
+ *
+ * An empty `text` draws only the day separator: `renderSystemMessage` returns ''
+ * for an event this build does not recognise, and a blank line is the right
+ * amount of space to give something it cannot describe.
+ */
+function SystemRow({ text, dayLabel }: { text: string; dayLabel: string | null }) {
+  const theme = useTheme();
+  return (
+    <View>
+      {text.length > 0 && (
+        <Animated.View entering={FadeIn.duration(200)}>
+          <Text
+            style={[
+              typeScale.caption,
+              {
+                color: theme.color.inkSoft,
+                textAlign: 'center',
+                paddingVertical: theme.space[2],
+                paddingHorizontal: theme.space[5],
+              },
+            ]}
+          >
+            {text}
+          </Text>
+        </Animated.View>
+      )}
+
+      {/* Below the row in tree order, which is above it on screen — the list is
+          inverted. Same arrangement as `Bubble`. */}
       {dayLabel && (
         <View style={{ alignItems: 'center', paddingVertical: theme.space[4] }}>
           <Text

@@ -22,9 +22,19 @@ import { useTheme, type as typeScale } from '@/lib/theme';
 export function NewChatSheet({
   onClose,
   onOpened,
+  onWantGroup,
 }: {
   onClose: () => void;
   onOpened: (conversationId: string) => void;
+  /**
+   * Switch to making a group instead.
+   *
+   * Groups hang off this sheet rather than off a third button in the header,
+   * because talking to one person is overwhelmingly the common case and it
+   * should keep the shortest path. One extra tap for the rarer thing beats
+   * three buttons where there were two.
+   */
+  onWantGroup?: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -128,6 +138,19 @@ export function NewChatSheet({
               style={{ flex: 1 }}
             />
           </View>
+
+          {onWantGroup && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={onWantGroup}
+              hitSlop={10}
+              style={{ alignSelf: 'center' }}
+            >
+              <Text style={[typeScale.label, { color: theme.color.accentInk }]}>
+                Create or join a group instead
+              </Text>
+            </Pressable>
+          )}
         </Animated.View>
       </KeyboardAvoidingView>
     </View>

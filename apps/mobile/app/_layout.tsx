@@ -14,11 +14,13 @@ import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Notifications from 'expo-notifications';
+import * as Linking from 'expo-linking';
 import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 
 import * as alarms from '@/lib/alarms';
 import { AlertsProvider } from '@/lib/alerts';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import * as pendingJoin from '@/lib/pending-join';
 import * as push from '@/lib/push';
 import { SocketProvider } from '@/lib/socket';
 import { useTheme } from '@/lib/theme';
@@ -108,8 +110,32 @@ function RootNavigator() {
     // compile error rather than the `undefined` the check wants.
     if (status === 'authenticated' && hasShareIntent && pathname !== '/import-call') {
       router.replace('/(app)/import-call');
+      return;
+    }
+
+    // An invite link tapped by somebody who was not signed in. Same mechanism
+    // as the share intent directly above, and for the same reason: the redirect
+    // to sign-in would otherwise discard what the app was opened for. The code
+    // was stashed by the effect below while `status` was still anonymous, and is
+    // taken — not peeked — so this cannot fire twice.
+    if (status === 'authenticated' && pendingJoin.isWaiting()) {
+      const code = pendingJoin.take();
+      if (code) router.replace(`/(app)/join/${code}` as never);
     }
   }, [status, segments, pathname, router, hasShareIntent]);
+
+  // Stash a join code *only* while nobody is signed in.
+  //
+  // When somebody is already signed in, expo-router resolves `toktok://join/...`
+  // to the join route by itself and there is nothing to hold. Remembering it in
+  // that case would be actively wrong: the effect above would replace to the
+  // same route a second time, and the two would take turns forever.
+  const url = Linking.useURL();
+  useEffect(() => {
+    if (status !== 'anonymous') return;
+    const code = pendingJoin.joinCodeFrom(url);
+    if (code) pendingJoin.remember(code);
+  }, [status, url]);
 
   return (
     <>

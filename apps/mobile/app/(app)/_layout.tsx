@@ -183,8 +183,22 @@ export default function AppLayout() {
           ),
         }}
       />
-      {/* The thread is reached from the list, not the tab bar. */}
+      {/* Everything below is reached from somewhere else, not the tab bar.
+          `href: null` is what keeps it out: `Tabs` gives every route in this
+          directory a button unless told otherwise, and an undeclared route
+          becomes a sixth or seventh slot with no icon — which both looks broken
+          and squeezes the five that belong there. The comment at the top of this
+          file says five is the most a bottom bar can hold; this is what holds
+          the app to it. */}
       <Tabs.Screen name="thread/[id]" options={{ href: null }} />
+      {/* Opened by the thread header, for a group. */}
+      <Tabs.Screen name="group/[id]" options={{ href: null }} />
+      {/* Opened by a `toktok://join/<code>` link. */}
+      <Tabs.Screen name="join/[code]" options={{ href: null }} />
+      {/* Opened by the share intent in the root navigator. This was missing:
+          `import-call` arrived after the list above was written and nothing
+          hid it. */}
+      <Tabs.Screen name="import-call" options={{ href: null }} />
     </Tabs>
   );
 }

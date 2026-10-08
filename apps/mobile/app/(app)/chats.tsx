@@ -6,7 +6,7 @@
  * was missed while the socket was down. Both matter more on a phone than in a
  * browser tab, because a phone spends most of its life with the socket closed.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
   Pressable,
@@ -15,12 +15,13 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { Waveform } from '@/components/brand';
 import { Avatar, ConnectionBanner, Divider, EmptyState, Screen, Skeleton } from '@/components/ui';
 import { NewChatSheet } from '@/components/new-chat-sheet';
+import { NewGroupSheet } from '@/components/new-group-sheet';
 import { VoiceSheet } from '@/components/voice-sheet';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -38,13 +39,14 @@ export default function Chats() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
-  const { state, epoch } = useSocket();
+  const { emit, state, epoch } = useSocket();
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [online, setOnline] = useState<Record<string, boolean>>({});
-  const [composing, setComposing] = useState(false);
+  /** Which sheet the + button has open, if any. */
+  const [composing, setComposing] = useState<'none' | 'chat' | 'group'>('none');
   const [speaking, setSpeaking] = useState(false);
 
   const load = useCallback(async () => {
@@ -60,10 +62,21 @@ export default function Chats() {
     }
   }, []);
 
-  // Re-runs on every reconnect, which is the resync path.
-  useEffect(() => {
-    void load();
-  }, [load, epoch]);
+  // On focus, and on every reconnect — the two moments this list can be wrong.
+  //
+  // Focus rather than mount, because this is a tab: it stays mounted the whole
+  // time the app is open, so a plain mount effect ran exactly once per launch.
+  // Anything that changed the set of conversations from another screen left a
+  // row that was quietly false — most visibly after leaving a group, where the
+  // group you had just left stayed in the list and tapping it went nowhere.
+  //
+  // `epoch` is still a dependency: a reconnect means messages were missed, and
+  // the list has to be refetched rather than patched.
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load, epoch]),
+  );
 
   useSocketEvent('message:new', (payload) => {
     setConversations((current) => {
@@ -95,7 +108,20 @@ export default function Chats() {
     });
   });
 
-  useSocketEvent('conversation:created', () => void load());
+  // Joining the room is the half that matters, and it was missing.
+  //
+  // Sockets enter their conversation rooms at connect time, so a conversation
+  // created *after* that is one this socket has never joined. Reloading the list
+  // made the new group appear, but nothing in it would arrive live — no preview,
+  // no unread badge — until the thread was opened (which joins) or the socket
+  // reconnected. Groups are the common way to end up in a conversation you did
+  // not start, which is why it shows up here. The web has always done both.
+  useSocketEvent('conversation:created', (payload) => {
+    void (async () => {
+      await emit('conversation:join', { conversation_id: payload.conversation_id });
+      await load();
+    })();
+  });
 
   useSocketEvent('presence:update', (payload) => {
     setOnline((current) => ({ ...current, [payload.user_id]: payload.status === 'online' }));
@@ -141,7 +167,7 @@ export default function Chats() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Start a new chat"
-          onPress={() => setComposing(true)}
+          onPress={() => setComposing('chat')}
           hitSlop={10}
           style={({ pressed }) => ({
             width: 40,
@@ -200,11 +226,26 @@ export default function Chats() {
         <VoiceSheet onClose={() => setSpeaking(false)} onDelivered={() => void load()} />
       )}
 
-      {composing && (
+      {composing === 'chat' && (
         <NewChatSheet
-          onClose={() => setComposing(false)}
+          onClose={() => setComposing('none')}
+          onWantGroup={() => setComposing('group')}
           onOpened={(conversationId) => {
-            setComposing(false);
+            setComposing('none');
+            void load();
+            router.push(`/(app)/thread/${conversationId}`);
+          }}
+        />
+      )}
+
+      {composing === 'group' && (
+        <NewGroupSheet
+          onClose={() => setComposing('none')}
+          onOpened={(conversationId) => {
+            setComposing('none');
+            // Reloaded as well as navigated to: `conversation:created` reaches
+            // the other members over the socket, but the person who just made
+            // the group is the one case where the list has to be told locally.
             void load();
             router.push(`/(app)/thread/${conversationId}`);
           }}
@@ -233,15 +274,27 @@ function ConversationRow({
   const unread = conversation.unread_count > 0;
 
   const preview = conversation.last_message;
+  // `MessagePreview` carries no `meta`, so the sentence a system message turns
+  // into cannot be built here — only in the thread, which has the event. A
+  // generic label is the honest answer, and the same one the web list gives.
+  // Without it a group whose last event was "Abhilash added Uday" read as "No
+  // messages yet", because the server writes `body: null` on a system message.
   const previewText = preview?.deleted_at
     ? 'Message deleted'
-    : preview?.type === 'voice'
-      ? 'Voice message'
-      : preview?.type === 'image'
-        ? 'Photo'
-        : preview?.type === 'file'
-          ? 'Document'
-          : (preview?.body ?? 'No messages yet');
+    : preview?.type === 'system'
+      ? 'Group updated'
+      : preview?.type === 'voice'
+        ? 'Voice message'
+        : preview?.type === 'image'
+          ? 'Photo'
+          : preview?.type === 'file'
+            ? 'Document'
+            : (preview?.body ??
+              // A brand-new group has no messages at all. Its size is more use
+              // than "No messages yet", and it says the group is real.
+              (conversation.type === 'group'
+                ? `${conversation.members.length} ${conversation.members.length === 1 ? 'member' : 'members'}`
+                : 'No messages yet'));
 
   return (
     <Animated.View
