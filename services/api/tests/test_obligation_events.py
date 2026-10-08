@@ -348,19 +348,19 @@ class TestThePolicyLookup:
 
         async with session_scope() as db:
             engine = ObligationEngine(db, StubLlmProvider())
-            policies = await engine._policies_for(
+            policies = await engine._prefs_for(
                 {early["user"]["id"], night["user"]["id"], plain["user"]["id"]}
             )
 
-        assert policies[early["user"]["id"]].quiet_start_hour == 20
-        assert policies[early["user"]["id"]].quiet_end_hour == 7
+        assert policies[early["user"]["id"]].policy.quiet_start_hour == 20
+        assert policies[early["user"]["id"]].policy.quiet_end_hour == 7
         # Disabled is a window of zero length, which is never quiet.
         assert not machine.is_quiet(
-            dt.datetime(2026, 1, 1, 3, tzinfo=dt.UTC), policies[night["user"]["id"]]
+            dt.datetime(2026, 1, 1, 3, tzinfo=dt.UTC), policies[night["user"]["id"]].policy
         )
         # An untouched account gets the values that used to be hardcoded.
-        assert policies[plain["user"]["id"]].quiet_start_hour == 21
-        assert policies[plain["user"]["id"]].quiet_end_hour == 8
+        assert policies[plain["user"]["id"]].policy.quiet_start_hour == 21
+        assert policies[plain["user"]["id"]].policy.quiet_end_hour == 8
 
     async def test_nobody_is_no_query_at_all(self, client: Any) -> None:
         from toktok.db.session import session_scope
@@ -368,7 +368,7 @@ class TestThePolicyLookup:
         from toktok.providers.stubs import StubLlmProvider
 
         async with session_scope() as db:
-            assert await ObligationEngine(db, StubLlmProvider())._policies_for(set()) == {}
+            assert await ObligationEngine(db, StubLlmProvider())._prefs_for(set()) == {}
 
     async def test_the_sweep_resolves_one_policy_per_owner(self, client: Any) -> None:
         """The N+1 the obvious implementation would have.
@@ -397,13 +397,13 @@ class TestThePolicyLookup:
         calls: list[set[str]] = []
         async with session_scope() as db:
             engine = ObligationEngine(db, StubLlmProvider())
-            original = engine._policies_for
+            original = engine._prefs_for
 
-            async def counted(owner_ids: set[str]) -> Any:
-                calls.append(set(owner_ids))
-                return await original(owner_ids)
+            async def counted(user_ids: set[str]) -> dict[str, Any]:
+                calls.append(set(user_ids))
+                return await original(user_ids)
 
-            engine._policies_for = counted  # type: ignore[method-assign]
+            engine._prefs_for = counted  # type: ignore[method-assign]
             await engine.sweep(settings=get_settings(), now=NOW + dt.timedelta(days=30))
 
         assert len(calls) == 1, "the sweep asked more than once"

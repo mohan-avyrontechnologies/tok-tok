@@ -335,3 +335,46 @@ async def reassign_obligation(
     # person who just handed the task on finds out their own list changed.
     await _changed(sio, obligation, "reassigned", actor_id=user_id)
     return _out(obligation)
+
+
+@router.post(
+    "/{obligation_id}/accept",
+    response_model=ObligationOut,
+    summary="Yes, I will do this",
+)
+async def accept_obligation(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """The owner's alone to say.
+
+    `complete` is open to either party, because the person waiting often
+    learns first that a thing was delivered. Accepting is different: it is
+    consent, and consent recorded on somebody else's behalf is not consent.
+
+    Until now this could only be inferred from a chat reply — a model reading
+    "ok, will do", which is right most of the time. This is what the rest of
+    the time looks like.
+    """
+    obligation = await service.accept(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "accepted", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post(
+    "/{obligation_id}/decline",
+    response_model=ObligationOut,
+    summary="No, I am not going to do this",
+)
+async def decline_obligation(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """Terminal, and deliberately not the same as cancelling.
+
+    Cancelled means the reason for the task stopped existing. Declined means
+    somebody was asked and said no — the work is still undone and nobody is
+    doing it, which is the one thing the person waiting actually needs to
+    know. Collapsing the two would lose it.
+    """
+    obligation = await service.decline(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "declined", actor_id=user_id)
+    return _out(obligation)

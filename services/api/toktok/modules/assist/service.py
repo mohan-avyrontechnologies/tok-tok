@@ -90,6 +90,23 @@ class AssistService:
         self.llm = llm
         self.reminders = reminders
 
+    @property
+    def schedules_its_own_reminders(self) -> bool:
+        """Whether this path still *delivers*, or only records.
+
+        Keyed on `obligations_notify` rather than on a switch of its own, and
+        that is the point: one setting, two paths, and no arrangement in which
+        both are nudging or neither is. Two systems confidently reminding the
+        same person about the same promise is worse than either alone; nobody
+        being reminded at all is worse than both.
+
+        When the obligation engine is delivering, this path keeps reading
+        messages and keeps writing `message_intents` — that is the audit trail
+        and the mark the thread shows beside a message — and stops creating
+        reply watches and reminders. The reading was never the duplicated part.
+        """
+        return not self.reminders.settings.obligations_notify
+
     # -- closing what a reply settles -------------------------------------
     async def close_watches(self, *, conversation_id: str, sender_id: str) -> int:
         """Anything this person owed in this conversation is now answered.
@@ -218,6 +235,10 @@ class AssistService:
         self, message: Message, conversation: Conversation, summary: str
     ) -> None:
         """Note that somebody is waiting, and nudge if they stay waiting."""
+        if not self.schedules_its_own_reminders:
+            # Retired. The obligation engine has read the same message and is
+            # tracking the same question, with a state this path never had.
+            return
         awaited_id = await self._other_member(conversation, message.sender_id)
         if awaited_id is None:
             # A group: the question was asked of the room, and guessing who
@@ -264,6 +285,11 @@ class AssistService:
         it. Reminding the person waiting first would make an assistant that
         is better at complaining than at helping.
         """
+        if not self.schedules_its_own_reminders:
+            # Retired, as above. The obligation engine's `promised` state and
+            # its lead-time schedule replace the two reminders this created.
+            return
+
         due_at = _as_instant(raw_due, timezone=timezone)
         if due_at is None:
             return

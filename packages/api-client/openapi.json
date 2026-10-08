@@ -8211,6 +8211,54 @@
         ]
       }
     },
+    "/v1/obligations/{obligation_id}/accept": {
+      "post": {
+        "description": "The owner's alone to say.\n\n`complete` is open to either party, because the person waiting often\nlearns first that a thing was delivered. Accepting is different: it is\nconsent, and consent recorded on somebody else's behalf is not consent.\n\nUntil now this could only be inferred from a chat reply — a model reading\n\"ok, will do\", which is right most of the time. This is what the rest of\nthe time looks like.",
+        "operationId": "accept_obligation_v1_obligations__obligation_id__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Yes, I will do this",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
     "/v1/obligations/{obligation_id}/cancel": {
       "post": {
         "description": "Dropped rather than finished — the distinction survives in the state,\nso a cancelled task is never counted as work delivered.",
@@ -8302,6 +8350,54 @@
           }
         ],
         "summary": "It is done",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/decline": {
+      "post": {
+        "description": "Terminal, and deliberately not the same as cancelling.\n\nCancelled means the reason for the task stopped existing. Declined means\nsomebody was asked and said no — the work is still undone and nobody is\ndoing it, which is the one thing the person waiting actually needs to\nknow. Collapsing the two would lose it.",
+        "operationId": "decline_obligation_v1_obligations__obligation_id__decline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "No, I am not going to do this",
         "tags": [
           "obligations"
         ]

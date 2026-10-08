@@ -32,7 +32,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core import obligations as machine
-from toktok.core.errors import NotFoundError, ValidationError
+from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import Obligation, ObligationEvent, Profile, Reminder
 from toktok.logging import get_logger
@@ -303,6 +303,49 @@ class ObligationService:
     async def cancel(self, *, user_id: str, obligation_id: str) -> Obligation:
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
         return await self.apply(obligation, "cancelled", actor="person", actor_id=user_id)
+
+    async def accept(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """Yes, I will do this.
+
+        The owner's alone to say, unlike `complete` — the person waiting can
+        observe that something was delivered, but they cannot agree on
+        somebody else's behalf, and an obligation accepted by the person who
+        assigned it would be a record of consent that never happened.
+
+        Until now this could only be inferred from a chat reply. A model
+        reading "ok, will do" is right most of the time and this is what the
+        rest of the time looks like: one tap, by the only person entitled to
+        make it.
+        """
+        obligation = await self._owned_by(user_id=user_id, obligation_id=obligation_id)
+        return await self.apply(obligation, "accepted", actor="person", actor_id=user_id)
+
+    async def decline(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """No, I am not going to do this.
+
+        Terminal, and deliberately distinct from `cancelled`. Cancelled means
+        the reason for the task stopped existing; declined means somebody was
+        asked and said no. Collapsing them would lose the only information
+        anybody needs from this state — that the work is still undone and
+        nobody is doing it — and the person waiting has to be able to tell
+        "never mind" from "not me".
+
+        The owner's alone, for the same reason as `accept`.
+        """
+        obligation = await self._owned_by(user_id=user_id, obligation_id=obligation_id)
+        return await self.apply(obligation, "declined", actor="person", actor_id=user_id)
+
+    async def _owned_by(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """The obligation, if this person is the one on the hook for it.
+
+        `for_user` admits either party, which is right for completing and
+        correcting. Accepting and declining are answers, and an answer given on
+        somebody else's behalf is not an answer.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.owner_id != user_id:
+            raise PermissionDeniedError("Only the person asked can answer this.")
+        return obligation
 
     async def update(
         self, *, user_id: str, obligation_id: str, fields: dict[str, object]

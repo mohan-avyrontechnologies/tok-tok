@@ -74,7 +74,14 @@ _COMMITMENT = re.compile(
     r"\b(?:"
     rf"i{APOS}?ll|i\s+will|i\s+am\s+going\s+to|i{APOS}?m\s+going\s+to|"
     r"i\s+can\s+(?:do|get|have|send|finish|share)|"
-    rf"let\s+me|i\s+shall|i{APOS}?ll\s+try|will\s+send|will\s+share|will\s+finish"
+    rf"let\s+me|i\s+shall|i{APOS}?ll\s+try|will\s+send|will\s+share|will\s+finish|"
+    # The most explicit promise there is, and it was missing. "I promise to
+    # finish the API docs by Thursday" matched nothing above — `i will` and
+    # `i'll` were covered and the plain verb was not — so the one phrasing
+    # somebody uses when they want to be held to something was the one
+    # phrasing that never reached a model. Found by the safety corpus asserting
+    # the opposite direction: that a genuine commitment does trip the gate.
+    r"i\s+promise|promise\s+to|i\s+commit\s+to|you\s+have\s+my\s+word"
     r")\b",
     _FLAGS,
 )

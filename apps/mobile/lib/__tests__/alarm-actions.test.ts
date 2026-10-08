@@ -65,7 +65,13 @@ jest.mock("../api", () => ({
   },
 }));
 
-import { ACTIONS, CATEGORIES, SNOOZE_MINUTES, respondToActions } from "../alarms";
+import {
+  ACTIONS,
+  CATEGORIES,
+  CHANNELS,
+  SNOOZE_MINUTES,
+  respondToActions,
+} from "../alarms";
 
 const notifications = jest.requireMock("expo-notifications") as Record<string, never>;
 const mockListeners = notifications.__listeners as unknown as Array<
@@ -210,5 +216,80 @@ describe("unsubscribing", () => {
     const stop = respondToActions();
     stop();
     expect(mockRemove).toHaveBeenCalled();
+  });
+});
+
+describe("obligations wear the same two buttons", () => {
+  it("completes an obligation rather than a reminder", async () => {
+    // The payload is what says which table the thing lives in. Sending a
+    // reminder complete for an obligation id would 404 silently.
+    respondToActions();
+    fire(ACTIONS.done, { type: "obligation", obligation_id: "obl_1" });
+    await settle();
+
+    expect(mockPOST).toHaveBeenCalledWith("/v1/obligations/{obligation_id}/complete", {
+      params: { path: { obligation_id: "obl_1" } },
+    });
+  });
+
+  it("snoozes an obligation", async () => {
+    respondToActions();
+    fire(ACTIONS.snooze, { type: "obligation", obligation_id: "obl_1" });
+    await settle();
+
+    expect(mockPOST).toHaveBeenCalledWith("/v1/obligations/{obligation_id}/snooze", {
+      params: { path: { obligation_id: "obl_1" } },
+      body: { minutes: SNOOZE_MINUTES },
+    });
+  });
+
+  it("does not also call the reminder endpoint", async () => {
+    respondToActions();
+    fire(ACTIONS.done, { type: "obligation", obligation_id: "obl_1" });
+    await settle();
+
+    const paths = mockPOST.mock.calls.map((call: unknown[]) => call[0]);
+    expect(paths).not.toContain("/v1/reminders/{reminder_id}/complete");
+    expect(paths).toHaveLength(1);
+  });
+
+  it("prefers the obligation when both ids somehow arrive", async () => {
+    // The more specific claim wins. A payload carrying both is a server bug
+    // rather than a case to split evenly.
+    respondToActions();
+    fire(ACTIONS.done, { obligation_id: "obl_1", reminderId: "rem_1" });
+    await settle();
+
+    expect(mockPOST).toHaveBeenCalledWith("/v1/obligations/{obligation_id}/complete", {
+      params: { path: { obligation_id: "obl_1" } },
+    });
+    expect(mockPOST).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an obligation payload with no id", async () => {
+    respondToActions();
+    fire(ACTIONS.done, { type: "obligation" });
+    await settle();
+
+    expect(mockPOST).not.toHaveBeenCalled();
+  });
+});
+
+describe("the channels and categories the server names", () => {
+  it("declares a channel for obligations", () => {
+    // `OBLIGATION_CHANNEL` in the worker's sweep names this exact string. A
+    // channel the device has never created falls back to a silent default,
+    // which is a push that arrives with no sound and no explanation.
+    expect(CHANNELS.obligation).toBe("obligations-v1");
+  });
+
+  it("declares a category for obligations", () => {
+    expect(CATEGORIES.obligation).toBe("obligation-actions-v1");
+  });
+
+  it("gives obligations their own category, not the reminder one", () => {
+    // The handler routes on the payload, but two categories keep the two
+    // kinds independently versionable.
+    expect(CATEGORIES.obligation).not.toBe(CATEGORIES.reminder);
   });
 });

@@ -6,16 +6,20 @@ Three entry points, all of them feeding the one engine:
     a recording        -> read_recording()
     the clock          -> sweep()
 
-## Why this runs beside the old path rather than replacing it
+## The path that *can* notify, once somebody says so
 
-Phase 1 writes obligations *as well as* reply watches and reminders. Nothing
-here is authoritative yet and nothing here notifies anybody — `sweep()`
-transitions states and schedules, and stops short of delivery. That is
-deliberate: the old engine is still sending reminders, and a second system
-confidently nudging the same person about the same thing would be worse than
-either system alone. The comparison comes first; the switchover is Phase 2.
+Everything needed to deliver is here: the sweep produces `Nudge` values, the
+worker sends them, quiet hours defer them and an escalation reaches whoever is
+waiting. None of it runs yet. `obligations_notify` is off by default and this
+engine does what it has done for three phases — moves states, reschedules, and
+logs what it *would* have said.
 
-Which is why `obligations_notify` exists as a setting and defaults to off.
+That switch is the single one, read by both halves. On, this engine delivers
+and `AssistService` stops scheduling: it still reads messages and still writes
+`message_intents`, because that is the audit trail and the mark shown beside a
+message, and the reading was never the duplicated part. Off, the old
+arrangement is exactly what runs. There is no value that makes both nudge or
+neither.
 
 ## The one extra model call, and when it is skipped
 
@@ -37,6 +41,7 @@ pass over every acceptance in the product.
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -44,6 +49,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.config import Settings
 from toktok.core import obligations as machine
+from toktok.core import reminders as reminder_rules
+from toktok.core import resolver
 from toktok.core.commitments import triage
 from toktok.db.models import (
     Conversation,
@@ -58,6 +65,7 @@ from toktok.logging import get_logger
 from toktok.modules.assist.service import assist_is_on
 from toktok.modules.obligations.schemas import EXTRACTION_SCHEMA, passes, system_prompt
 from toktok.modules.obligations.service import ObligationService
+from toktok.modules.reminders.service import ReminderService
 from toktok.providers.interfaces import LlmProvider
 
 log = get_logger(__name__)
@@ -72,6 +80,60 @@ _AS_EVENT: dict[str, machine.Event] = {
 
 #: Kinds that start something new rather than move something existing.
 _OPENS = ("assignment", "question", "promise")
+
+#: Which state changes are worth telling the owner about, and what to call the
+#: reason. The two moments somebody actually needs: it is nearly due, and it is
+#: late. A nudge cap reached is not in here — that is an escalation, which
+#: goes to the other party.
+_REASON_FOR_EVENT: dict[str, str] = {
+    "deadline_approaching": "deadline_approaching",
+    "deadline_passed": "deadline_passed",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Nudge:
+    """One thing to say, to one person, about one obligation.
+
+    Produced by the sweep and consumed by the worker, which does the sending
+    outside the sweep's transaction. A value rather than a row so the delivery
+    half needs no database at all: everything a socket event and a push
+    notification require is already here.
+    """
+
+    user_id: str
+    obligation_id: str
+    kind: str
+    state: str
+    task: str
+    deadline_at: dt.datetime | None
+    deadline_label: str
+    #: 'owner' or 'waiting' — what this obligation *means* to the recipient.
+    role: str
+    reason: str
+    counterparty: str | None
+    #: Read off the recipient's own preferences by the sweep, so the delivery
+    #: half does not need a second query to find out whether to stay quiet.
+    notify_obligations: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Prefs:
+    """What one person has asked for, as the sweep needs it.
+
+    The policy carries their quiet window; the flag is their opt-out from
+    being chased about commitments at all. Loaded together because the sweep
+    resolves both for the same set of people and two queries for one fact
+    would be one too many.
+    """
+
+    policy: machine.Policy
+    notify_obligations: bool = True
+
+
+#: What somebody who has never touched their settings gets. Identical to the
+#: values that were hardcoded before preferences existed.
+DEFAULT_PREFS = Prefs(policy=machine.DEFAULT_POLICY, notify_obligations=True)
 
 
 class ObligationEngine:
@@ -265,29 +327,96 @@ class ObligationEngine:
         return await self._by_name(named, among=others)
 
     async def _by_name(self, named: str, *, among: list[str]) -> str:
-        """Match a spoken name to one of these people, or give up.
+        """Match a written name to one of these people, or give up.
 
-        Exactly one match or nothing. Two people called Priya in a group is an
-        ordinary situation, and picking the first is how somebody gets reminded
-        about work that was never theirs.
+        Through `core/resolver.py`, which is the same five-signal matcher voice
+        routing uses — exact, phonetic across scripts, trigram overlap, and the
+        separation check that makes two people called Priya produce nothing.
+
+        This used to be a casefold comparison against the display name and its
+        first word. That is correct for "Uday" against "Uday Kumar" and wrong
+        for everything this product exists for: `ఉదయ్`, `Udai`, a surname on
+        its own, a nickname somebody actually goes by. The resolver already
+        handled all of those for spoken names and was not reachable from here,
+        so the strongest matcher in the codebase was sitting unused next to the
+        weakest one.
+
+        Two differences from voice routing, both deliberate.
+
+        **`name_variants` are included.** They are the spellings a person has
+        said they answer to, and they are the single biggest lever on
+        proper-name accuracy — the whole reason the field exists.
+
+        **The auto-send bar is deliberately not applied.** `resolve` refuses a
+        lone good-but-not-certain match at 0.82, because voice routing's next
+        act is to *send a message to that person* and the cost of being wrong
+        is a private thought delivered to a stranger. Nothing is sent here: the
+        cost of being wrong is a row in somebody's list that they can cancel in
+        one tap, and the cost of refusing is losing the assignment entirely. So
+        `auto_send_confidence` is lowered to `MIN_CONFIDENCE`, which collapses
+        that one branch and leaves every other refusal exactly where it was.
+
+        What still refuses, and must keep refusing:
+
+        * **Two people with the same name.** The separation check is untouched,
+          so two Priyas in a group produce `ambiguous` and no row — maximum
+          confidence in two different people at once is the most dangerous
+          state this matcher can be in.
+        * **A name nobody has.** "Rahul", "Speaker 2", "the team" all score 0
+          and come back `unresolved`.
+        * **A weak match.** Below 0.55 is still nothing.
+
+        Measured, rather than assumed: against a display name of "Uday Kumar",
+        "Uday" scores 0.90, "Udai" 0.74, and both `ఉదయ్` and `उदय` 0.74 — the
+        cross-script cases the old comparison could not match at all. "Udhay"
+        scores 0.18 and is *not* matched; the aspirated spelling breaks the
+        metaphone, and that is a resolver limitation rather than a bar to
+        lower, because 0.18 is indistinguishable from noise.
         """
         if not among:
             return ""
-        wanted = named.strip().casefold()
+
+        spoken = named.strip()
+        if not spoken:
+            return ""
+
         rows = await self.db.execute(
-            select(Profile.user_id, Profile.display_name).where(Profile.user_id.in_(among))
-        )
-        hits = [
-            user_id
-            for user_id, display in rows
-            if display
-            and (
-                display.casefold() == wanted
-                # A first name is how people are addressed in chat.
-                or display.casefold().split(" ")[0] == wanted
+            select(Profile.user_id, Profile.display_name, Profile.name_variants).where(
+                Profile.user_id.in_(among)
             )
+        )
+        candidates = [
+            resolver.Candidate(
+                target_id=user_id,
+                target_type="user",
+                display_name=display or "",
+                name_variants=tuple(variants or ()),
+            )
+            for user_id, display, variants in rows
+            if display
         ]
-        return hits[0] if len(hits) == 1 else ""
+        if not candidates:
+            return ""
+
+        resolution = resolver.resolve(
+            spoken,
+            candidates,
+            # See the docstring: nothing is sent, so the bar that exists to
+            # protect an unprompted send is the wrong one. Every other refusal
+            # — separation, minimum confidence — is left as it is.
+            auto_send_confidence=resolver.MIN_CONFIDENCE,
+        )
+        if resolution.decision != "confident" or resolution.best is None:
+            # Logged without the name: a message body is somebody's
+            # conversation, and a name is the most identifying part of it.
+            log.info(
+                "obligation.name_unresolved",
+                decision=resolution.decision,
+                candidates=len(candidates),
+                confidence=round(resolution.best.confidence, 3) if resolution.best else 0.0,
+            )
+            return ""
+        return resolution.best.candidate.target_id
 
     # -- recordings -------------------------------------------------------
 
@@ -367,8 +496,8 @@ class ObligationEngine:
         )
         return created
 
-    async def _policies_for(self, owner_ids: set[str]) -> dict[str, machine.Policy]:
-        """One policy per person, from one query.
+    async def _prefs_for(self, user_ids: set[str]) -> dict[str, Prefs]:
+        """One set of preferences per person, from one query.
 
         Only the quiet window varies per person today. The rest of `Policy` —
         nudge intervals, lead times, caps — is the product's judgement and is
@@ -376,12 +505,11 @@ class ObligationEngine:
         tuned to zero is one that reminds nobody of anything, and that is a
         decision to make once rather than per account.
 
-        `notify_obligations` is read here too even though nothing yet consults
-        it, because the set of people whose policy this sweep resolves is
-        exactly the set delivery will need the answer for, and loading it
-        twice would be two queries for one fact.
+        Covers everybody who might be *told*, not just the owners. An
+        escalation goes to whoever is waiting, and reading their opt-out after
+        the batch had been resolved would be the N+1 this exists to avoid.
         """
-        if not owner_ids:
+        if not user_ids:
             return {}
         rows = await self.db.execute(
             select(
@@ -389,15 +517,19 @@ class ObligationEngine:
                 User.quiet_hours_enabled,
                 User.quiet_start_hour,
                 User.quiet_end_hour,
-            ).where(User.id.in_(owner_ids))
+                User.notify_obligations,
+            ).where(User.id.in_(user_ids))
         )
         return {
-            user_id: machine.policy_for(
-                quiet_hours_enabled=enabled,
-                quiet_start_hour=start,
-                quiet_end_hour=end,
+            user_id: Prefs(
+                policy=machine.policy_for(
+                    quiet_hours_enabled=enabled,
+                    quiet_start_hour=start,
+                    quiet_end_hour=end,
+                ),
+                notify_obligations=notify,
             )
-            for user_id, enabled, start, end in rows
+            for user_id, enabled, start, end, notify in rows
         }
 
     async def _known_to(self, user_id: str) -> list[str]:
@@ -417,23 +549,38 @@ class ObligationEngine:
 
     # -- the clock --------------------------------------------------------
 
-    async def sweep(self, *, settings: Settings, now: dt.datetime | None = None) -> dict[str, int]:
-        """Move what the passage of time has changed.
+    async def sweep(
+        self, *, settings: Settings, now: dt.datetime | None = None
+    ) -> tuple[dict[str, int], list[Nudge]]:
+        """Move what the passage of time has changed, and say who to tell.
 
         Deadlines approaching, deadlines gone, nudge caps reached. States and
-        schedules only — delivery is a separate concern and in Phase 1 it is
-        switched off, so this runs against production data and tells us what
-        the new engine *would* have said without anybody's phone buzzing.
+        schedules are decided here; nothing is delivered here. The caller gets
+        a list of `Nudge` and does the sending, outside this transaction —
+        which is the same arrangement the reminder sweep uses and for the same
+        reason: a slow push vendor must not hold row locks on obligations that
+        requests are waiting to read.
+
+        Quiet hours are applied to the *schedule* rather than to delivery. An
+        obligation whose next nudge lands at two in the morning has its nudge
+        moved to eight; it is not held in a queue until then. That keeps a
+        single meaning for `next_reminder_at` — the moment this will be
+        mentioned — rather than two, one of which is a lie by up to seven
+        hours.
         """
         now = now or dt.datetime.now(dt.UTC)
-        counts = {"due_soon": 0, "overdue": 0, "gave_up": 0, "nudged": 0}
+        counts = {"due_soon": 0, "overdue": 0, "gave_up": 0, "nudged": 0, "escalated": 0}
+        nudges: list[Nudge] = []
 
         due = await self.service.due(now=now)
-        # One query for every owner's preferences, not one per row. The sweep
-        # is the only place in the product that touches an unbounded number of
-        # people in a single pass, so it is the one place where resolving a
-        # policy lazily would turn a tidy loop into a thousand round trips.
-        policies = await self._policies_for({o.owner_id for o in due})
+        # One query for everybody involved, not one per row. The sweep is the
+        # only place in the product that touches an unbounded number of people
+        # in a single pass, so it is the one place where resolving preferences
+        # lazily would turn a tidy loop into a thousand round trips. Owners and
+        # whoever is waiting on them, because an escalation addresses the
+        # second group and needs their opt-out too.
+        involved = {o.owner_id for o in due} | {w for o in due if (w := _first_waiting(o))}
+        prefs = await self._prefs_for(involved)
 
         for obligation in due:
             state = machine.state_of(obligation.state)
@@ -442,7 +589,7 @@ class ObligationEngine:
             # This person's quiet window, not the default one. Every other
             # interval in the policy is still the product's to set; the hours
             # somebody does not want to be disturbed in are theirs.
-            policy = policies.get(obligation.owner_id, machine.DEFAULT_POLICY)
+            policy = prefs.get(obligation.owner_id, DEFAULT_PREFS).policy
 
             if deadline is not None and deadline <= now and machine.can(state, "deadline_passed"):
                 event = "deadline_passed"
@@ -462,12 +609,29 @@ class ObligationEngine:
                 counts["gave_up"] += 1
 
             if event is not None:
-                await self.service.apply(obligation, event, actor="sweep", now=now)
+                moved = await self.service.apply(obligation, event, actor="sweep", now=now)
+                # A state change is worth saying out loud: "this is due in an
+                # hour" and "this is now late" are the two moments somebody
+                # actually needs to hear about, and they are exactly the ones a
+                # reminder coming round on schedule is not.
+                reason = _REASON_FOR_EVENT.get(event)
+                if reason is not None:
+                    nudges.append(
+                        await self._nudge(
+                            moved, reason=reason, audience="owner", now=now, prefs=prefs
+                        )
+                    )
+                elif event in ("nudge_cap_reached", "overdue_cap_reached"):
+                    # Given up on. The owner has been told enough times; the
+                    # person waiting has not been told at all, and is the one
+                    # who can now do something about it.
+                    escalation = await self._escalation(moved, now=now, prefs=prefs)
+                    if escalation is not None:
+                        nudges.append(escalation)
+                        counts["escalated"] += 1
                 continue
 
-            # Nothing changed state: this is a reminder coming round. The
-            # count moves and the next one is scheduled; whether anybody is
-            # told is `obligations_notify`, which is off in Phase 1.
+            # Nothing changed state: this is a reminder coming round.
             obligation.reminder_count += 1
             plan = machine.schedule_for(
                 state=state,
@@ -477,16 +641,167 @@ class ObligationEngine:
                 now=now,
                 policy=policy,
             )
-            obligation.next_reminder_at = plan.next_reminder_at
+            obligation.next_reminder_at = _not_in_quiet_hours(
+                plan.next_reminder_at, zone=obligation.timezone, policy=policy
+            )
             counts["nudged"] += 1
+            nudges.append(
+                await self._nudge(
+                    obligation,
+                    reason="awaiting_response",
+                    audience="owner",
+                    now=now,
+                    prefs=prefs,
+                )
+            )
+
+            if plan.escalate:
+                escalation = await self._escalation(obligation, now=now, prefs=prefs)
+                if escalation is not None:
+                    nudges.append(escalation)
+                    counts["escalated"] += 1
 
         await self.db.flush()
-        if counts["nudged"] and not settings.obligations_notify:
-            log.info("obligation.sweep_silent", **counts)
-        return counts
+
+        if not settings.obligations_notify:
+            # Nothing is delivered. Kept as a log line rather than as an empty
+            # list, because what the engine *would* have said is the evidence
+            # for turning it on — and because a caller handed nothing has no
+            # way to tell "nothing was due" from "delivery is switched off".
+            if nudges:
+                log.info("obligation.sweep_silent", would_notify=len(nudges), **counts)
+            return counts, []
+
+        return counts, nudges
+
+    async def _nudge(
+        self,
+        obligation: Obligation,
+        *,
+        reason: str,
+        audience: str,
+        now: dt.datetime,
+        prefs: dict[str, Prefs],
+    ) -> Nudge:
+        """One thing to say, to one person.
+
+        `audience` decides who hears it and therefore what it means — the
+        owner is being asked to act, the person waiting is being told it is
+        late. Same row, opposite readings; see `ObligationDuePayload.role`.
+        """
+        owner_name = await self._display_name(obligation.owner_id)
+        assigner_name = (
+            await self._display_name(obligation.assigner_id) if obligation.assigner_id else None
+        )
+        if audience == "owner":
+            recipient, counterparty, role = obligation.owner_id, assigner_name, "owner"
+        else:
+            recipient, counterparty, role = _first_waiting(obligation), owner_name, "waiting"
+
+        return Nudge(
+            user_id=recipient,
+            obligation_id=obligation.id,
+            kind=obligation.kind,
+            state=obligation.state,
+            task=obligation.task,
+            deadline_at=obligation.deadline_at,
+            deadline_label=_deadline_label(obligation, now=now),
+            role=role,
+            reason=reason,
+            counterparty=counterparty,
+            # The recipient's own opt-out, not the owner's. Somebody who has
+            # turned obligation nudges off should not start receiving them
+            # because a task they assigned went late.
+            notify_obligations=prefs.get(recipient, DEFAULT_PREFS).notify_obligations,
+        )
+
+    async def _escalation(
+        self, obligation: Obligation, *, now: dt.datetime, prefs: dict[str, Prefs]
+    ) -> Nudge | None:
+        """Tell whoever is waiting, once, that this is not happening.
+
+        Once is the whole design. `escalated_at` is the record of it, and a
+        row that already carries one is skipped — an escalation that repeated
+        would make Tok-Tok a nag about somebody else's work, which is the one
+        thing more annoying than nagging about your own.
+
+        Returns None when there is nobody waiting. A promise made unprompted
+        has no assigner and nobody to escalate to; the owner has already been
+        told as often as the policy allows, and telling them again under a
+        different name would be the same nag with a new label.
+        """
+        if obligation.escalated_at is not None:
+            return None
+        if not _first_waiting(obligation):
+            return None
+
+        obligation.escalated_at = now
+        return await self._nudge(
+            obligation, reason="escalation", audience="waiting", now=now, prefs=prefs
+        )
+
+    async def _display_name(self, user_id: str) -> str | None:
+        profile = await self.db.scalar(
+            select(Profile.display_name).where(Profile.user_id == user_id)
+        )
+        return profile
 
 
 # -- small helpers ---------------------------------------------------------
+
+
+def _first_waiting(obligation: Obligation) -> str:
+    """Who is owed an answer, or "" when nobody is.
+
+    The assigner first, then anybody else watching. A promise made unprompted
+    has neither, and that absence is meaningful rather than missing data: there
+    is no one to escalate to because no one asked.
+    """
+    if obligation.assigner_id:
+        return obligation.assigner_id
+    waiting = [w for w in (obligation.waiting_ids or []) if w and w != obligation.owner_id]
+    return waiting[0] if waiting else ""
+
+
+def _not_in_quiet_hours(
+    moment: dt.datetime | None, *, zone: str, policy: machine.Policy
+) -> dt.datetime | None:
+    """Move a scheduled nudge out of this person's quiet window.
+
+    `defer_past_quiet` is pure and, as its docstring insists, compares hours
+    without converting — a quiet-hours rule applied in the wrong timezone is
+    worse than none at all. So the conversion happens here, where the zone is
+    known: the instant is read in the owner's local time, deferred if it falls
+    in the window, and written back as UTC.
+
+    None passes through. A finished obligation, or one with no deadline to
+    remind about, has nothing to move.
+    """
+    if moment is None:
+        return None
+    try:
+        local = moment.astimezone(reminder_rules.resolve_zone(zone))
+    except Exception:
+        # An unloadable zone must not cost somebody their reminder. Left where
+        # it is rather than deferred by a guess.
+        log.warning("obligation.unknown_zone", zone=zone)
+        return moment
+    deferred = machine.defer_past_quiet(local, policy)
+    return deferred.astimezone(dt.UTC)
+
+
+def _deadline_label(obligation: Obligation, *, now: dt.datetime) -> str:
+    """The deadline as a person reads it, in their own zone.
+
+    Rendered server-side so every client agrees about what "today" means — the
+    same reason `ReminderService.describe_due` exists, and this defers to it
+    rather than growing a second opinion about date formatting.
+    """
+    if obligation.deadline_at is None:
+        # Not a failure. A question nobody has answered has no due date at
+        # all, and saying so is better than an empty space.
+        return obligation.deadline_text or "no deadline"
+    return ReminderService.describe_due(obligation.deadline_at, obligation.timezone)
 
 
 def _describe(open_items: list[Obligation]) -> str:

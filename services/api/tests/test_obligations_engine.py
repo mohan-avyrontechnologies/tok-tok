@@ -518,6 +518,13 @@ class TestAMeetingBecomesObligations:
         assert created[0].next_reminder_at is not None
 
 
+async def db_state(obligation_id: str) -> str:
+    async with session_scope() as db:
+        found = await db.get(Obligation, obligation_id)
+        assert found is not None
+        return str(found.state)
+
+
 class TestTheClock:
     async def test_a_passed_deadline_becomes_overdue(self, client: AsyncClient) -> None:
         a = await register(client, email="a-clk1@example.com", display_name="A")
@@ -540,7 +547,7 @@ class TestTheClock:
             obligation_id = created.id
 
         async with session_scope() as db:
-            counts = await ObligationEngine(db, FakeLlm()).sweep(settings=get_settings())
+            counts, _ = await ObligationEngine(db, FakeLlm()).sweep(settings=get_settings())
         assert counts["overdue"] >= 1
 
         async with session_scope() as db:
@@ -585,15 +592,46 @@ class TestTheClock:
             assert found.state == "unacknowledged"
             assert found.next_reminder_at is None
 
-    async def test_the_sweep_tells_nobody_anything_in_phase_one(self, client: AsyncClient) -> None:
-        """The deliberate restraint of Phase 1.
+    async def test_delivery_is_still_switched_off_by_default(self, client: AsyncClient) -> None:
+        """The deployed arrangement, pinned.
 
-        The old reply-watch path is still sending the reminders people rely on.
-        Two systems nudging the same person about the same task would be worse
-        than either alone, so this one moves state and stays quiet until the
-        old path is retired in the same change that turns it on.
+        Everything behind this switch is built and tested — delivery, quiet
+        hours, escalation, and the corpus in `test_obligation_safety.py` that
+        makes "ordinary conversation nudges nobody" a tested claim. The switch
+        itself is deliberately untouched: flipping it is the moment real phones
+        start buzzing, and that is chosen rather than inherited from a merge.
+
+        Asserted rather than assumed, because a default that drifted on by
+        accident would start nudging everybody and stop the reminders they
+        currently rely on, in one deploy, with nothing anywhere saying so.
         """
         assert get_settings().obligations_notify is False
+
+    async def test_the_sweep_still_moves_state_with_delivery_off(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Turning it off is a complete revert, not a broken engine.
+
+        The states and the schedule were always safe to compute — that is what
+        ran for two phases. Only the delivery half is switched.
+        """
+        from tests.test_obligations import NOW, an_assignment
+
+        a = await register(client, email="a-sw@example.com", display_name="A")
+        b = await register(second_device, email="b-sw@example.com", display_name="B")
+        obligation_id = await an_assignment(
+            assigner=a["user"]["id"], owner=b["user"]["id"], source_id="msg-switch"
+        )
+
+        async with session_scope() as db:
+            counts, nudges = await ObligationEngine(db, FakeLlm()).sweep(
+                settings=get_settings().model_copy(update={"obligations_notify": False}),
+                now=NOW + dt.timedelta(days=30),
+            )
+
+        assert nudges == []
+        assert any(counts.values()), "the sweep should still have done its other job"
+        assert (await db_state(obligation_id)) != "waiting_for_response" or counts["nudged"]
 
     async def test_a_finished_obligation_is_never_swept(self, client: AsyncClient) -> None:
         a = await register(client, email="a-clk4@example.com", display_name="A")

@@ -89,7 +89,15 @@ const REMINDER_ID = "reminderId";
  * registered per install and a phone that saw an earlier set of actions keeps
  * them; a new id is the only way to ship a change.
  */
-export const CATEGORIES = { reminder: "reminder-actions-v1" } as const;
+export const CATEGORIES = {
+  reminder: "reminder-actions-v1",
+  // Obligations get their own, carrying the same two buttons. A separate id
+  // rather than a shared one because the handler has to know which API to
+  // call — completing a reminder and completing an obligation are different
+  // endpoints on different tables — and the action identifiers alone cannot
+  // say which.
+  obligation: "obligation-actions-v1",
+} as const;
 
 /** What the action identifiers mean. Read back off the response. */
 export const ACTIONS = { done: "done", snooze: "snooze" } as const;
@@ -121,6 +129,16 @@ export const CHANNELS = {
   // their notification settings, one of them dead.
   reminder: "reminders-v2",
   message: "messages",
+  // Obligations: a notch below reminders, deliberately. A reminder is a
+  // moment somebody asked to be interrupted at; an obligation nudge is the
+  // assistant forming an opinion about their work. Giving both MAX importance
+  // and the alarm stream is how an assistant becomes the thing people switch
+  // off — so this is HIGH, on the notification stream, like a message.
+  //
+  // Named by `OBLIGATION_CHANNEL` in the worker's obligation sweep. A channel
+  // the device has never created falls back to a silent default, which is
+  // what this entry exists to prevent.
+  obligation: "obligations-v1",
 } as const;
 
 /** Channel ids this app used to create, deleted on sight. */
@@ -187,6 +205,21 @@ export function prepare(): Promise<boolean> {
           Notifications.AndroidNotificationVisibility.PRIVATE,
         bypassDnd: false,
       });
+
+      await Notifications.setNotificationChannelAsync(CHANNELS.obligation, {
+        // "Commitments" rather than "Obligations": this string appears in the
+        // person's own notification settings, and one of those two words is
+        // what people actually call it.
+        name: "Commitments",
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: "default",
+        vibrationPattern: [0, 250],
+        // PRIVATE, like messages: the task came out of somebody's
+        // conversation and a lock screen is not the place for it.
+        lockscreenVisibility:
+          Notifications.AndroidNotificationVisibility.PRIVATE,
+        bypassDnd: false,
+      });
     }
 
     // Registered on every platform, not just Android: the category is what
@@ -201,6 +234,22 @@ export function prepare(): Promise<boolean> {
     // The result either way is a reminder that rings without buttons, and
     // refusing to prepare notifications at all over that would trade the
     // whole feature for one of its conveniences.
+    const actions = [
+      {
+        identifier: ACTIONS.done,
+        buttonTitle: "Done",
+        // The whole point: answering from the shade. Dragging somebody into
+        // the app to confirm what they already told us would make the button
+        // slower than not having one.
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: ACTIONS.snooze,
+        buttonTitle: `Snooze ${SNOOZE_MINUTES}m`,
+        options: { opensAppToForeground: false },
+      },
+    ];
+
     try {
       await Notifications.setNotificationCategoryAsync(CATEGORIES.reminder, [
         {
@@ -217,6 +266,9 @@ export function prepare(): Promise<boolean> {
           options: { opensAppToForeground: false },
         },
       ]);
+      // The same two buttons for an obligation. Its own category because the
+      // handler reads the category to decide which API to call.
+      await Notifications.setNotificationCategoryAsync(CATEGORIES.obligation, actions);
     } catch {
       // Rings without buttons. See above.
     }
@@ -429,6 +481,33 @@ export function respondToActions(): () => void {
       const data = response.notification.request.content.data as
         | Record<string, unknown>
         | undefined;
+
+      // An obligation and a reminder wear the same two buttons and live in
+      // different tables, so the payload is what says which endpoint to call.
+      // Checked first: an obligation push carries no reminder id at all, and
+      // falling through to the reminder branch would send a complete for an
+      // id that does not exist there.
+      const obligationId = data?.obligation_id;
+      if (typeof obligationId === "string" && obligationId) {
+        void (async () => {
+          try {
+            if (action === ACTIONS.done) {
+              await api.POST("/v1/obligations/{obligation_id}/complete", {
+                params: { path: { obligation_id: obligationId } },
+              });
+            } else {
+              await api.POST("/v1/obligations/{obligation_id}/snooze", {
+                params: { path: { obligation_id: obligationId } },
+                body: { minutes: SNOOZE_MINUTES },
+              });
+            }
+          } catch {
+            // Nowhere to report it. The row is still in the list.
+          }
+        })();
+        return;
+      }
+
       // Two spellings, both in the wild. A local alarm writes `reminderId`
       // (see `REMINDER_ID`); the server's push payload writes `reminder_id`.
       // Reading either is cheaper than renaming one and breaking every

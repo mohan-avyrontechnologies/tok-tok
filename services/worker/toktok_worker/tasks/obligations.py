@@ -19,11 +19,31 @@ from __future__ import annotations
 
 from typing import Any
 
+import socketio
+from redis.asyncio import Redis
+from sqlalchemy import select
+
 from toktok.config import get_settings
+from toktok.db.models import Device, User
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
-from toktok.modules.obligations.engine import ObligationEngine
-from toktok.providers.registry import get_llm_provider
+from toktok.modules.obligations.engine import Nudge, ObligationEngine
+from toktok.providers.interfaces import PushProvider
+from toktok.providers.registry import get_llm_provider, get_push_provider
+from toktok.realtime import presence
+from toktok.realtime.broadcast import broadcast_obligation_due
+from toktok_worker.tasks.push import prune
+
+
+def _emitter() -> socketio.AsyncRedisManager:
+    """A write-only handle on the same Socket.IO bus the API serves.
+
+    The worker has no HTTP server and no connected clients of its own. Going
+    through the Redis manager is what lets it emit into a room whose sockets
+    are attached to an entirely different process.
+    """
+    return socketio.AsyncRedisManager(get_settings().redis_url, write_only=True)
+
 
 log = get_logger(__name__)
 
@@ -51,16 +71,200 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
 
 
 async def sweep_obligations(ctx: dict[str, Any]) -> dict[str, int]:
-    """Everything the passage of time has changed.
+    """Everything the passage of time has changed, and everybody it concerns.
 
     Runs every five minutes rather than every minute. The reminder sweep needs
     the minute because a reminder set for 10:00 arriving at 10:05 is late; the
     smallest interval in this policy is fifteen minutes, so a minute of
     resolution would be four-fifths of the work done for nothing.
+
+    Two phases, and the split is the point. The sweep decides inside a
+    transaction and returns what to say; delivery happens after it, with the
+    rows committed and the locks released. A push vendor taking four seconds
+    must not be four seconds during which nobody can read their own list.
     """
     settings = get_settings()
     async with session_scope() as db:
-        counts = await ObligationEngine(db, get_llm_provider()).sweep(settings=settings)
-    if any(counts.values()):
-        log.info("obligation.swept", notify=settings.obligations_notify, **counts)
-    return counts
+        counts, nudges = await ObligationEngine(db, get_llm_provider()).sweep(settings=settings)
+
+    delivered: dict[str, int] = {}
+    if nudges:
+        delivered = await _deliver(nudges, ctx)
+
+    if any(counts.values()) or delivered:
+        log.info(
+            "obligation.swept",
+            notify=settings.obligations_notify,
+            **counts,
+            **delivered,
+        )
+    return {**counts, **delivered}
+
+
+# The Android channel obligations arrive on. A notch below reminders: a
+# reminder is a moment the person asked to be interrupted at, an obligation
+# nudge is the assistant forming an opinion about their work. Giving both MAX
+# importance is how an assistant becomes the thing people turn off.
+#
+# Must match `CHANNELS.obligation` in apps/mobile/lib/alarms.ts. A channel name
+# the device does not know falls back to a silent default, so these two strings
+# have to agree across the two codebases.
+OBLIGATION_CHANNEL = "obligations-v1"
+
+# The category carrying Done and Snooze for an obligation. Same caveat as the
+# reminder one: proven on locally scheduled notifications, unverified on a
+# remote payload — see `REMINDER_CATEGORY` in tasks/reminders.py.
+OBLIGATION_CATEGORY = "obligation-actions-v1"
+
+#: What a nudge is titled, by why it is being sent. The title is the whole of
+#: what most people read, so it says what has happened rather than naming the
+#: product: "Due soon" is information, "Tok-Tok" is not.
+_TITLES = {
+    "awaiting_response": "Waiting on you",
+    "deadline_approaching": "Due soon",
+    "deadline_passed": "Overdue",
+    "escalation": "No response yet",
+}
+
+
+def _title(nudge: Nudge) -> str:
+    if nudge.role == "waiting":
+        # Addressed to the person who is owed it, so the subject is the other
+        # person rather than the task.
+        who = nudge.counterparty or "Someone"
+        if nudge.reason == "escalation":
+            return f"{who} has not replied"
+        return f"Waiting on {who}"
+    return _TITLES.get(nudge.reason, "Tok-Tok")
+
+
+def _body(nudge: Nudge) -> str:
+    """The task, and when it is due, in that order.
+
+    The task first because it is what identifies the thing; the deadline second
+    because a person who recognises the task already knows roughly when it is.
+    A notification body is read in about a second and the first few words are
+    all of it.
+    """
+    if nudge.deadline_at is None:
+        return nudge.task
+    return f"{nudge.task} - {nudge.deadline_label}"
+
+
+async def _deliver(nudges: list[Nudge], ctx: dict[str, Any]) -> dict[str, int]:
+    """Send each nudge, in app and on the phone.
+
+    Outside the sweep's transaction, deliberately: the rows are committed and
+    the locks released before any network call, so a slow push vendor cannot
+    hold obligations that requests are waiting to read. The same arrangement
+    the reminder sweep uses, and the same reason.
+
+    Everything here is best effort and nothing here is retried. A nudge that
+    failed to send has already been recorded as sent — `reminder_count` moved
+    and `next_reminder_at` was rescheduled inside the transaction — and the
+    alternative is a sweep that redelivers the same nudge to everybody who did
+    receive it the first time. The next scheduled nudge is the recovery.
+    """
+    sent = 0
+    skipped = 0
+    failed = 0
+
+    emitter = _emitter()
+    push = get_push_provider()
+    redis: Redis = ctx["redis"]
+
+    for nudge in nudges:
+        if not nudge.notify_obligations:
+            # Their decision, made in settings. Not a failure and not worth a
+            # warning; counted so the log can say why a quiet sweep was quiet.
+            skipped += 1
+            continue
+
+        try:
+            await broadcast_obligation_due(
+                emitter,
+                user_id=nudge.user_id,
+                obligation_id=nudge.obligation_id,
+                kind=nudge.kind,
+                state=nudge.state,
+                task=nudge.task,
+                deadline_at=nudge.deadline_at,
+                deadline_label=nudge.deadline_label,
+                role=nudge.role,
+                reason=nudge.reason,
+                counterparty=nudge.counterparty,
+            )
+        except Exception as exc:
+            # An unreachable socket bus must not stop the push half, and must
+            # not stop the rest of the batch.
+            log.warning(
+                "obligation.socket_failed",
+                obligation_id=nudge.obligation_id,
+                error=type(exc).__name__,
+            )
+
+        try:
+            await _push_nudge(push, redis, nudge)
+            sent += 1
+        except Exception as exc:
+            failed += 1
+            log.warning(
+                "obligation.push_failed",
+                obligation_id=nudge.obligation_id,
+                error=type(exc).__name__,
+            )
+
+    return {"sent": sent, "skipped": skipped, "failed": failed}
+
+
+async def _push_nudge(provider: PushProvider, redis: Redis, nudge: Nudge) -> None:
+    """Push to this person's devices, and only when they are not looking.
+
+    Somebody with the app open has already been told: the socket event above
+    put it on screen. A system notification arriving on top of that is the
+    point at which an assistant becomes an irritation.
+
+    `tag` is the obligation's id, so a row nudged twice — once as due soon,
+    once as overdue — leaves one entry in the shade rather than two. Android
+    replaces a notification sharing a tag; the second one is the current state
+    of the same thing, not a new fact.
+
+    Tokens the provider reports as permanently invalid are deleted, for the
+    reason `prune` documents: a device that was uninstalled will never accept
+    another notification, and keeping its token means paying for a call that
+    cannot succeed on every future nudge.
+    """
+    if await presence.is_online(redis, nudge.user_id):
+        return
+
+    async with session_scope() as db:
+        tokens = list(
+            (
+                await db.scalars(select(Device.push_token).where(Device.user_id == nudge.user_id))
+            ).all()
+        )
+        # Their own switch, checked here as well as in the sweep. The sweep
+        # read it when the batch was resolved; a person who turned push off in
+        # the seconds since should not be the last one to find out.
+        quiet = await db.scalar(select(User.notify_push).where(User.id == nudge.user_id))
+
+    if not tokens or quiet is False:
+        # No registered device, or push declined. The socket event is the whole
+        # of delivery for this person, which is the normal case on web.
+        return
+
+    result = await provider.send(
+        tokens=tokens,
+        title=_title(nudge),
+        body=_body(nudge),
+        data={
+            "type": "obligation",
+            "obligation_id": nudge.obligation_id,
+            "role": nudge.role,
+            "reason": nudge.reason,
+            "categoryId": OBLIGATION_CATEGORY,
+        },
+        channel=OBLIGATION_CHANNEL,
+        tag=nudge.obligation_id,
+    )
+    await prune(result.invalid_tokens)

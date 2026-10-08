@@ -248,22 +248,36 @@ class Settings(BaseSettings):
     # means no push and no reminders. See toktok/embedded_worker.py.
     run_worker_in_api: bool = False
 
-    # --- the obligation engine (Phase 1) ---
-    # Whether the obligation engine may notify anybody.
+    # --- the obligation engine ---
+    # Which of the two commitment paths delivers. One setting, both paths, and
+    # deliberately not two: with both on, the same person is nudged twice about
+    # the same promise; with both off, nobody is reminded of anything.
     #
-    # Off, and in Phase 1 there is no delivery path behind it at all: the sweep
-    # moves states and reschedules, and the only thing it produces is a log
-    # line. That is the point of the phase — the new engine runs beside the old
-    # reply-watch-and-reminder path so the two can be compared on real
-    # conversations, and with both notifying, the same person would be nudged
-    # twice about the same task and the product would be worse than before the
-    # work started.
+    #   True  — the obligation engine nudges. `AssistService` keeps reading
+    #           messages and keeps writing `message_intents`, which is the
+    #           audit trail and the mark the thread shows, and stops creating
+    #           reply watches and reminders. See
+    #           `AssistService.schedules_its_own_reminders`.
+    #   False — the arrangement up to Phase 2: the old path reminds, the
+    #           obligation engine records silently and the sweep logs what it
+    #           would have said.
     #
-    # Delivery is its own phase, later, and retires the old path in the same
-    # change so this never switches on a second set of reminders alongside the
-    # first. Phase 2 is read-only by design: it shows people what the engine
-    # has recorded without anything buzzing, which is what makes it safe to
-    # ship before the week of comparison this flag is waiting on.
+    # Off by default, deliberately, even though everything behind it is built
+    # and tested. Phase 3 wrote the delivery path, the escalation, the quiet
+    # hours and the corpus that makes "ordinary conversation nudges nobody" a
+    # tested claim — and then left the switch alone, because flipping it is the
+    # moment real phones start buzzing and that is a decision to take on
+    # purpose rather than to inherit from a merge.
+    #
+    # So the deployed behaviour is unchanged by Phase 3: the old path still
+    # schedules exactly what it scheduled before, the obligation engine still
+    # records silently, and the sweep still logs what it would have said. The
+    # switchover is one line, whenever somebody chooses it.
+    #
+    # Turning it on is complete in both directions. Both halves read this one
+    # setting, so the old path stops scheduling in the same breath as the new
+    # one starts, and turning it back off restores the old arrangement
+    # immediately — there is no value that leaves both nudging or neither.
     obligations_notify: bool = False
 
     # --- the obligation views (Phase 2) ---

@@ -1123,6 +1123,34 @@ export interface paths {
         patch: operations["update_obligation_v1_obligations__obligation_id__patch"];
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Yes, I will do this
+         * @description The owner's alone to say.
+         *
+         *     `complete` is open to either party, because the person waiting often
+         *     learns first that a thing was delivered. Accepting is different: it is
+         *     consent, and consent recorded on somebody else's behalf is not consent.
+         *
+         *     Until now this could only be inferred from a chat reply — a model reading
+         *     "ok, will do", which is right most of the time. This is what the rest of
+         *     the time looks like.
+         */
+        post: operations["accept_obligation_v1_obligations__obligation_id__accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/{obligation_id}/cancel": {
         parameters: {
             query?: never;
@@ -1158,6 +1186,31 @@ export interface paths {
          * @description Either party may say so, and the log records which one did.
          */
         post: operations["complete_obligation_v1_obligations__obligation_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * No, I am not going to do this
+         * @description Terminal, and deliberately not the same as cancelling.
+         *
+         *     Cancelled means the reason for the task stopped existing. Declined means
+         *     somebody was asked and said no — the work is still undone and nobody is
+         *     doing it, which is the one thing the person waiting actually needs to
+         *     know. Collapsing the two would lose it.
+         */
+        post: operations["decline_obligation_v1_obligations__obligation_id__decline_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5509,6 +5562,37 @@ export interface operations {
             };
         };
     };
+    accept_obligation_v1_obligations__obligation_id__accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cancel_obligation_v1_obligations__obligation_id__cancel_post: {
         parameters: {
             query?: never;
@@ -5541,6 +5625,37 @@ export interface operations {
         };
     };
     complete_obligation_v1_obligations__obligation_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decline_obligation_v1_obligations__obligation_id__decline_post: {
         parameters: {
             query?: never;
             header?: never;

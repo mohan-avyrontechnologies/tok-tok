@@ -85,12 +85,25 @@ async def say(client: AsyncClient, session: dict[str, Any], conversation_id: str
     return str(response.json()["id"])
 
 
-async def run_engine(message_id: str, llm: FakeLlm) -> MessageIntent | None:
-    """The worker's job, without the worker."""
+async def run_engine(
+    message_id: str, llm: FakeLlm, *, obligations_notify: bool = False
+) -> MessageIntent | None:
+    """The worker's job, without the worker.
+
+    `obligations_notify=False` by default, which is this file's subject: the
+    reply-watch-and-reminder path as it behaves when it is the one delivering.
+    It is retired in the default configuration — the obligation engine nudges
+    instead — but turning the switch back off is the product's complete and
+    immediate revert, so "the old path still works" has to stay a tested
+    claim rather than an assumption about code nobody exercises.
+
+    `TestTheOldPathIsRetired` below covers the other setting.
+    """
+    settings = get_settings().model_copy(update={"obligations_notify": obligations_notify})
     async with session_scope() as db:
         message = await db.get(Message, message_id)
         assert message is not None
-        service = AssistService(db, llm, ReminderService(db, get_settings(), llm))
+        service = AssistService(db, llm, ReminderService(db, settings, llm))
         await service.close_watches(
             conversation_id=message.conversation_id, sender_id=message.sender_id or ""
         )
@@ -607,3 +620,173 @@ class TestTheMarkerIsVisible:
         message = next(m for m in page.json()["messages"] if m["id"] == message_id)
 
         assert message["assist"] is None
+
+
+class TestTheOldPathIsRetired:
+    """What `obligations_notify=True` does to this path. The switchover.
+
+    One setting decides which of the two commitment paths delivers, and the
+    property that matters is that it is genuinely *one*: there is no value that
+    leaves both scheduling and none that leaves neither. Two systems nudging
+    the same person about the same promise is the failure this ordering was
+    designed to avoid; nobody nudging at all is the failure of getting the
+    ordering wrong.
+
+    The reading is not what was duplicated, so the reading does not stop.
+    `message_intents` is still written — it is the audit trail, and the mark
+    the thread shows beside a message — and the tests below assert that it
+    survives, because retiring the visible half of the feature along with the
+    scheduling would have been a silent regression in the UI.
+    """
+
+    async def test_a_question_creates_no_reminder_and_no_watch(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(
+            client, mohan, conversation["id"], "Abhi, have you completed the login logic?"
+        )
+        intent = await run_engine(message_id, FakeLlm(A_QUESTION), obligations_notify=True)
+
+        assert await reminders_for(abhi["user"]["id"]) == []
+        assert await reminders_for(mohan["user"]["id"]) == []
+        async with session_scope() as db:
+            assert (await db.scalars(select(ReplyWatch))).all() == []
+
+        # Still read, still recorded. The obligation engine is tracking the
+        # same question with a state this path never had.
+        assert intent is not None
+        assert intent.kind == "reply_required"
+
+    async def test_a_promise_creates_neither_of_its_two_reminders(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
+        message_id = await say(
+            client, mohan, conversation["id"], "I will finish the application by tomorrow"
+        )
+        intent = await run_engine(message_id, FakeLlm(a_promise(due)), obligations_notify=True)
+
+        # The heads-up before and the chase after: both the old path's, both
+        # now the obligation engine's lead-time schedule.
+        assert await reminders_for(mohan["user"]["id"]) == []
+        assert await reminders_for(abhi["user"]["id"]) == []
+
+        assert intent is not None
+        assert intent.kind == "promise"
+
+    async def test_the_mark_beside_the_message_survives(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The line between an assistant and surveillance is whether the
+        person can see it happen, and that is this field."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        message_id = await say(
+            client, mohan, conversation["id"], "have you finished the login logic?"
+        )
+        await run_engine(message_id, FakeLlm(A_QUESTION), obligations_notify=True)
+
+        page = await client.get(
+            f"/v1/conversations/{conversation['id']}/messages", headers=auth_headers(mohan)
+        )
+        message = next(m for m in page.json()["messages"] if m["id"] == message_id)
+        assert message["assist"] is not None
+        assert message["assist"]["kind"] == "reply_required"
+
+    async def test_a_reply_still_closes_what_the_old_path_left_open(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The in-flight case, and the reason retirement is a guard rather than
+        a deletion.
+
+        A watch opened while the switch was off has to keep being closeable
+        after it is turned on, or somebody is nudged for ever about a question
+        they answered during the changeover.
+        """
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(client, mohan, abhi["user"]["id"])
+
+        # Asked under the old arrangement.
+        asked = await say(client, mohan, conversation["id"], "have you completed the login logic?")
+        await run_engine(asked, FakeLlm(A_QUESTION), obligations_notify=False)
+        async with session_scope() as db:
+            assert (await db.scalars(select(ReplyWatch))).one().status == "open"
+
+        # Answered after the switchover.
+        replied = await say(second_device, abhi, conversation["id"], "yes, pushed it this morning")
+        await run_engine(
+            replied,
+            FakeLlm({"kind": "none", "confidence": 0.9, "summary": "", "due_at": None}),
+            obligations_notify=True,
+        )
+
+        async with session_scope() as db:
+            watch = (await db.scalars(select(ReplyWatch))).one()
+            assert watch.status == "answered"
+        assert (await reminders_for(abhi["user"]["id"]))[0].status == "cancelled"
+
+    async def test_a_reminder_somebody_set_themselves_is_untouched(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Only the commitments read out of chat move. "Remind me to call the
+        dentist" has no assigner, no acceptance and nobody waiting, and the
+        obligation engine deliberately does not claim it."""
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        await register(second_device, email="abhi@example.com", display_name="Abhi")
+
+        created = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Call the dentist",
+                "due_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=1)).isoformat(),
+            },
+            headers=auth_headers(mohan),
+        )
+        assert created.status_code == 201, created.text
+
+        mine = await reminders_for(mohan["user"]["id"])
+        assert len(mine) == 1
+        assert mine[0].source_message_id is None
+        assert mine[0].status == "pending"
+
+    @pytest.mark.parametrize("notify", [True, False])
+    async def test_exactly_one_path_schedules(
+        self, client: AsyncClient, second_device: AsyncClient, notify: bool
+    ) -> None:
+        """The whole claim, in one assertion, both ways round.
+
+        A dated promise under each setting: the old path schedules when it is
+        the one delivering and does not when it is not. There is no setting
+        under which both do, and none under which neither does — the
+        obligation engine's half of that is asserted in
+        `test_obligation_delivery.py`, which can count what it sends.
+        """
+        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
+        await register(second_device, email="abhi@example.com", display_name="Abhi")
+        conversation = await open_direct(
+            client,
+            mohan,
+            (await register(client, email="third@example.com", display_name="Third"))["user"]["id"],
+        )
+
+        due = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
+        message_id = await say(
+            client, mohan, conversation["id"], "I will finish the application by tomorrow"
+        )
+        await run_engine(message_id, FakeLlm(a_promise(due)), obligations_notify=notify)
+
+        scheduled = [r for r in await reminders_for(mohan["user"]["id"]) if r.source_message_id]
+        assert bool(scheduled) is (not notify), (
+            f"obligations_notify={notify} left {len(scheduled)} old-path reminders"
+        )
