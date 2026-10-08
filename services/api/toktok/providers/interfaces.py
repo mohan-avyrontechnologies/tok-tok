@@ -298,3 +298,41 @@ class PushProvider(Protocol):
         # entry when the device also scheduled it locally.
         tag: str | None = None,
     ) -> PushResult: ...
+
+
+# ---------------------------------------------------------------------------
+# Email
+# ---------------------------------------------------------------------------
+@runtime_checkable
+class MailProvider(Protocol):
+    """Sending one message to one person.
+
+    Deliberately the narrowest surface that covers what this product does with
+    email, which is exactly one thing: hand somebody a link they asked for
+    because they cannot sign in. No templates, no attachments, no bulk — those
+    are a marketing tool's problems and adding them here would invite the
+    product to grow a mailing list.
+
+    Both a plain-text and an HTML body, because a reset link has to survive a
+    client that renders neither well. The text part is not a fallback nobody
+    reads; it is what a terminal mail client and most spam filters see.
+    """
+
+    name: str
+
+    async def send(
+        self,
+        *,
+        to: str,
+        subject: str,
+        text: str,
+        html: str | None = None,
+    ) -> None:
+        """Deliver it, or raise.
+
+        Raising is the contract. A caller that needs to know whether a reset
+        link went out cannot be handed a silent failure — though note that
+        `request_reset` deliberately does not tell the *user* either way, for
+        reasons that have nothing to do with this interface.
+        """
+        ...

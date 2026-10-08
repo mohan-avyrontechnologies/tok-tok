@@ -21,6 +21,7 @@ from toktok.providers.google import GoogleLlmProvider, GoogleTranslationProvider
 from toktok.providers.interfaces import (
     AsrProvider,
     LlmProvider,
+    MailProvider,
     PushProvider,
     StorageProvider,
     TranslationProvider,
@@ -28,9 +29,11 @@ from toktok.providers.interfaces import (
 )
 from toktok.providers.s3 import S3StorageProvider
 from toktok.providers.sarvam import SarvamAsrProvider, SarvamTtsProvider
+from toktok.providers.smtp import SmtpMailProvider
 from toktok.providers.stubs import (
     StubAsrProvider,
     StubLlmProvider,
+    StubMailProvider,
     StubPushProvider,
     StubStorageProvider,
     StubTranslationProvider,
@@ -122,6 +125,18 @@ def get_push_provider() -> PushProvider:
 
 
 @lru_cache(maxsize=1)
+def get_mail_provider() -> MailProvider:
+    settings = get_settings()
+    match settings.mail_driver:
+        case "stub":
+            return StubMailProvider()
+        case "smtp":
+            return SmtpMailProvider(settings)
+        case driver:
+            raise UnknownDriverError("mail", driver)
+
+
+@lru_cache(maxsize=1)
 def get_storage_provider() -> StorageProvider:
     settings: Settings = get_settings()
     match settings.storage_driver:
@@ -142,5 +157,6 @@ def reset_provider_cache() -> None:
         get_translation_provider,
         get_push_provider,
         get_storage_provider,
+        get_mail_provider,
     ):
         fn.cache_clear()

@@ -80,6 +80,17 @@ export default function SignIn() {
       />
 
       <Button label="Sign in" onPress={() => void submit()} loading={busy} disabled={!ready} />
+
+      {/* Below the button rather than beside the field: it is the thing you
+          reach for *after* the password did not work, and putting it next to
+          the input invites a tap meant for the keyboard. */}
+      <Link href="/(auth)/forgot-password" asChild>
+        <Pressable hitSlop={12} style={{ alignSelf: 'center' }}>
+          <Text style={[typeScale.body, { color: theme.color.inkSoft }]}>
+            Forgotten your password?
+          </Text>
+        </Pressable>
+      </Link>
     </AuthShell>
   );
 }

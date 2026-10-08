@@ -145,6 +145,28 @@ class AuthSession(BaseModel):
     user: UserSummary
 
 
+class ForgotPasswordRequest(BaseModel):
+    """ "I cannot sign in." The only thing the server needs is where to write.
+
+    No password field, deliberately: somebody who knew their password would not
+    be here, and accepting one would invite a client to send the old one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: str) -> str:
+        """Lower-cased and trimmed, matching how registration stored it.
+
+        Without this, "Abhilash@Example.com" looks like an address nobody has
+        and the person is told nothing while quietly receiving nothing.
+        """
+        return value.strip().casefold()
+
+
 class PasswordResetRequest(BaseModel):
     """Spend a reset link. Deliberately unauthenticated — the token is the
     credential, which is the whole point of being locked out."""

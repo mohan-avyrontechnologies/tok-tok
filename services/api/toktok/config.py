@@ -65,7 +65,7 @@ STUB_DRIVER = "stub"
 GUARDED_DRIVERS: tuple[str, ...] = ("asr_driver", "tts_driver", "translation_driver")
 
 Environment = Literal["local", "test", "staging", "production"]
-ProviderDriver = Literal["stub", "anthropic", "google", "sarvam", "firebase", "s3"]
+ProviderDriver = Literal["stub", "anthropic", "google", "sarvam", "firebase", "s3", "smtp"]
 
 
 class Settings(BaseSettings):
@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     push_driver: ProviderDriver = "stub"
     translation_driver: ProviderDriver = "stub"
     storage_driver: ProviderDriver = "s3"
+    # Email. One message, to one person, when they cannot sign in — see
+    # providers/smtp.py. The stub logs it, which is what makes the
+    # forgot-password flow testable on a machine with no relay.
+    mail_driver: ProviderDriver = "stub"
 
     # --- Sarvam (speech) ---
     # Absent by default so the stack still boots keyless. The adapter refuses
@@ -169,6 +173,36 @@ class Settings(BaseSettings):
     # 24 kHz is bulbul:v3's default and the lowest rate that still sounds like
     # a person rather than a telephone. Speech is the whole point here.
     sarvam_tts_sample_rate: int = 24_000
+
+    # --- email (SMTP) ---
+    # SMTP rather than a transactional email API: a relay is something
+    # every host already has, and at one message per forgotten password a
+    # vendor account and a second key would buy nothing.
+    #
+    # The compose file already runs Mailpit on 1025 with no TLS and no
+    # auth, which is why the defaults are what they are: `npm run
+    # infra:up` plus `TOKTOK_MAIL_DRIVER=smtp` is a working outbox at
+    # http://localhost:8025.
+    smtp_host: str | None = "localhost"
+    smtp_port: int = 1025
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    # Off by default because Mailpit does not offer STARTTLS. Any managed
+    # relay on 587 needs it on, and sending credentials over a connection
+    # that never negotiated it is how a reset link ends up in a log
+    # somewhere between here and the recipient.
+    smtp_use_tls: bool = False
+    # Short. Somebody is watching a form submit, and a relay that has not
+    # answered in ten seconds is not about to.
+    smtp_timeout_seconds: float = 10.0
+    # The envelope sender. A relay will refuse a message without one, and
+    # most will refuse one whose domain they do not host.
+    mail_from: str | None = "no-reply@toktok.local"
+    mail_from_name: str = "Tok-Tok"
+    # Where a reset link points. The API cannot know its own front end —
+    # the two are separate services and the web app moves ports locally —
+    # so the base of the URL is configuration rather than a guess.
+    web_base_url: str = "http://localhost:3000"
 
     # --- Anthropic (intent, and the judgement the rules decline) ---
     # Absent by default so the stack boots keyless on the rule-based parser,

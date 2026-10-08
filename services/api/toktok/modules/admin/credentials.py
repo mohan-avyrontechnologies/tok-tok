@@ -26,6 +26,7 @@ from typing import Any, cast
 from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.config import Settings
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
 from toktok.core.security import (
@@ -35,6 +36,7 @@ from toktok.core.security import (
 )
 from toktok.db.models import PasswordReset, RefreshToken, User
 from toktok.logging import get_logger
+from toktok.providers.interfaces import MailProvider
 
 log = get_logger(__name__)
 
@@ -167,6 +169,71 @@ class CredentialService:
         log.info("admin.reset_link_issued", actor_id=actor.id, user_id=user_id)
         return raw, expires_at
 
+    async def request_reset(self, *, email: str, mail: MailProvider, settings: Settings) -> None:
+        """Somebody says they cannot sign in. Mail them a link, or do nothing.
+
+        Returns None either way, and that is the design rather than laziness.
+        An endpoint that answered "no such account" would be a membership
+        oracle: anybody could feed it a list of addresses and learn which of
+        them belong to real people here, which is the first step of both a
+        credential-stuffing run and a targeted phishing message. So the caller
+        gets the same answer for an address we have and one we do not, and the
+        user-facing copy says "if that address has an account" rather than
+        "sent".
+
+        The timing is deliberately *not* equalised. Doing so properly means
+        hashing a password against a dummy record and sending a real message to
+        nowhere, and the difference it protects — a few milliseconds of database
+        lookup, inside the noise of a network round trip and an SMTP
+        handshake — is not the channel anybody would actually use. The
+        enumeration this closes is the one in the response body, which is the
+        one that was open.
+
+        A failed send raises, so the API returns 502 and the log says why. The
+        alternative is a person waiting on a mail that was never going to come.
+        That failure is not an enumeration leak: it happens for an address we
+        *do* have, and reveals only that email is broken.
+        """
+        user = await self.db.scalar(select(User).where(User.email == email.strip().casefold()))
+        if user is None or not user.is_active:
+            log.info("auth.reset_requested_for_unknown_address")
+            return
+
+        # One live link at a time, the same rule `issue_reset_link` keeps: two
+        # outstanding tickets means the older one is a loose end nobody is
+        # tracking, and a person who clicks the first mail after requesting a
+        # second should be told to ask again rather than let in.
+        await self.db.execute(
+            update(PasswordReset)
+            .where(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None))
+            .values(used_at=func.now())
+        )
+
+        raw = new_refresh_token_value()
+        expires_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=RESET_TOKEN_TTL_HOURS)
+        self.db.add(
+            PasswordReset(
+                id=new_id(),
+                user_id=user.id,
+                token_hash=hash_refresh_token(raw),
+                expires_at=expires_at,
+                # Nobody issued it but the person themselves. The column is
+                # nullable for exactly this case, which the schema anticipated
+                # before the flow existed.
+                issued_by_id=None,
+            )
+        )
+        await self.db.flush()
+
+        link = f"{settings.web_base_url.rstrip('/')}/reset-password?token={raw}"
+        await mail.send(
+            to=user.email or email,
+            subject="Reset your Tok-Tok password",
+            text=_reset_text(link, hours=RESET_TOKEN_TTL_HOURS),
+            html=_reset_html(link, hours=RESET_TOKEN_TTL_HOURS),
+        )
+        log.info("auth.reset_link_mailed", user_id=user.id)
+
     async def redeem(self, *, token: str, new_password: str) -> User:
         """Spend a reset ticket and set the password it was issued for.
 
@@ -223,3 +290,45 @@ class CredentialService:
 
         log.info("auth.password_changed", user_id=user.id, sessions_revoked=revoked)
         return revoked
+
+
+def _reset_text(link: str, *, hours: int) -> str:
+    """Plain text first, and not as a courtesy.
+
+    It is what a terminal client renders, what most spam filters read, and what
+    survives a mail app that strips HTML. The link sits on its own line because
+    that is what makes it selectable in a client that does not linkify.
+    """
+    return "\n".join(
+        [
+            "Somebody asked to reset the password for this Tok-Tok account.",
+            "",
+            "Open this link to choose a new one:",
+            link,
+            "",
+            f"The link works once and expires in {hours} hours.",
+            "",
+            "If this was not you, nothing has changed and you can ignore this",
+            "message. Your password is still the one you had.",
+            "",
+        ]
+    )
+
+
+def _reset_html(link: str, *, hours: int) -> str:
+    """Deliberately almost no markup.
+
+    No images, no external stylesheet, no tracking pixel. A password reset is
+    the one message a person is right to be suspicious of, and the more it
+    looks like marketing the less it looks trustworthy. Inline styles because
+    that is the only kind an email client reliably honours.
+    """
+    return (
+        '<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">'
+        "<p>Somebody asked to reset the password for this Tok-Tok account.</p>"
+        f'<p><a href="{link}">Choose a new password</a></p>'
+        f"<p>The link works once and expires in {hours} hours.</p>"
+        "<p>If this was not you, nothing has changed and you can ignore this "
+        "message. Your password is still the one you had.</p>"
+        "</div>"
+    )

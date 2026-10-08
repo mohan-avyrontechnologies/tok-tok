@@ -27,6 +27,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 
 import { Composer } from '@/components/composer';
+import { MessageLanguageActions } from '@/components/message-language';
 import { VoiceSheet } from '@/components/voice-sheet';
 import { Avatar, ConnectionBanner, Screen, Skeleton } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -450,6 +451,13 @@ function Bubble({
 }) {
   const theme = useTheme();
   const deleted = Boolean(message.deleted_at);
+  // Held on the bubble rather than in the thread's message list: a translation
+  // is per-reader and per-glance, not a property of the message, and putting it
+  // in the list would mean a refetch silently discarding what somebody asked
+  // for. The original is always one tap away.
+  const [translation, setTranslation] = useState<string | null>(null);
+
+  const shown = translation ?? message.body ?? '';
 
   return (
     <View>
@@ -487,8 +495,21 @@ function Bubble({
                 },
               ]}
             >
-              {deleted ? 'This message was deleted' : (message.body ?? '')}
+              {deleted ? 'This message was deleted' : shown}
             </Text>
+
+            {/* Only on somebody else's text, and only once it has really been
+                sent. Translating your own message is a round trip to read back
+                what you just typed, and a pending bubble has no server-side id
+                to translate yet. */}
+            {!mine && !deleted && !message.pending && (message.body ?? '').trim().length > 0 && (
+              <MessageLanguageActions
+                messageId={message.id}
+                translation={translation}
+                onTranslated={setTranslation}
+                onClear={() => setTranslation(null)}
+              />
+            )}
 
             {/* What Tok-Tok noticed, on the message that caused it.
                 Visible to both people on purpose: a promise tracked on one

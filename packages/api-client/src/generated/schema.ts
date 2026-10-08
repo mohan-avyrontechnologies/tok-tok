@@ -455,6 +455,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/password/forgot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask for a password reset link
+         * @description Unauthenticated, and deliberately uninformative.
+         *
+         *     202 whether or not that address has an account. Answering "no such user"
+         *     would turn this into a membership oracle: feed it a list of addresses and
+         *     learn which belong to real people here, which is the opening move of both a
+         *     credential-stuffing run and a targeted phishing message.
+         *
+         *     Rate-limited on the sign-in bucket. Without it this is a way to make the
+         *     server send mail to an arbitrary address on demand, which is a spam relay
+         *     with extra steps even though the body is fixed.
+         *
+         *     202 rather than 204: something was accepted and may yet happen
+         *     asynchronously from the caller's point of view. There is nothing to return.
+         */
+        post: operations["forgot_password_v1_auth_password_forgot_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/password/reset": {
         parameters: {
             query?: never;
@@ -2228,6 +2260,20 @@ export interface components {
         EditMessageRequest: {
             /** Body */
             body: string;
+        };
+        /**
+         * ForgotPasswordRequest
+         * @description "I cannot sign in." The only thing the server needs is where to write.
+         *
+         *     No password field, deliberately: somebody who knew their password would not
+         *     be here, and accepting one would invite a client to send the old one.
+         */
+        ForgotPasswordRequest: {
+            /**
+             * Email
+             * Format: email
+             */
+            email: string;
         };
         /** GroupMembersRequest */
         GroupMembersRequest: {
@@ -4245,6 +4291,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    forgot_password_v1_auth_password_forgot_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {

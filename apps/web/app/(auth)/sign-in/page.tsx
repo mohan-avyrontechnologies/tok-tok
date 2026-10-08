@@ -92,11 +92,16 @@ export default function SignInPage() {
         </div>
       </form>
 
-      {/* No self-service "email me a link" here: Tok-Tok sends no mail yet,
-          so a form that promised one would be a lie. An administrator issues
-          the link, and this says who to ask. */}
+      {/* This said "ask an administrator" for three phases, which was honest:
+          there was no mail transport in the product and a form promising a link
+          would have been a lie. There is one now. */}
       <p className="tt-reveal text-center text-[13px] text-ink-soft" style={reveal(380)}>
-        Forgotten it? Ask an administrator for a reset link.
+        <Link
+          href="/forgot-password"
+          className="underline-offset-4 transition-opacity hover:underline hover:opacity-80"
+        >
+          Forgotten your password?
+        </Link>
       </p>
 
       <p className="tt-reveal text-center text-[14px] text-ink-mid" style={reveal(440)}>

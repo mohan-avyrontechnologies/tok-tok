@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from toktok.logging import get_logger
 from toktok.providers.interfaces import (
     PresignedUpload,
     PushResult,
@@ -19,6 +20,8 @@ from toktok.providers.interfaces import (
     Translation,
     Word,
 )
+
+log = get_logger(__name__)
 
 
 class StubAsrProvider:
@@ -200,3 +203,23 @@ class StubStorageProvider:
     async def delete_object(self, *, storage_key: str) -> None:
         self._objects.pop(storage_key, None)
         self._types.pop(storage_key, None)
+
+
+class StubMailProvider:
+    """Logs the message instead of sending it.
+
+    The only stub in this file that is genuinely useful in development rather
+    than merely harmless: a reset link printed in the API log is exactly what
+    somebody testing the flow on their own machine needs, and it beats making
+    them read a Mailpit inbox for a feature that is two screens long.
+
+    The link is in `text`, so logging the body is logging the credential. That
+    is the right trade for a driver whose whole purpose is local development —
+    and it is why this must never be the configured driver anywhere a real
+    person has an account. Production selects `smtp`.
+    """
+
+    name = "stub"
+
+    async def send(self, *, to: str, subject: str, text: str, html: str | None = None) -> None:
+        log.info("mail.not_sent", to=to, subject=subject, body=text)

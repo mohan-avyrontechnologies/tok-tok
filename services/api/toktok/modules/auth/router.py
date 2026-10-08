@@ -8,6 +8,8 @@ is what keeps one backend serving three clients.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Request, Response, status
 
 from toktok.api.deps import CurrentUser, CurrentUserId, DbSession, SettingsDep
@@ -19,6 +21,7 @@ from toktok.modules.auth.schemas import (
     AuthSession,
     ChangePasswordRequest,
     ClientPlatform,
+    ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
     PasswordResetRequest,
@@ -27,9 +30,16 @@ from toktok.modules.auth.schemas import (
     UserSummary,
 )
 from toktok.modules.auth.service import AuthService, IssuedSession, to_summary
+from toktok.providers.interfaces import MailProvider
+from toktok.providers.registry import get_mail_provider
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+
+#: The mail transport, for the one message this module sends. Resolved
+#: through the registry so the driver is configuration — the stub logs the
+#: link, which is what makes this flow testable with no relay at all.
+MailDep = Annotated[MailProvider, Depends(get_mail_provider)]
 REFRESH_COOKIE = "toktok_refresh"
 # Scoped to the refresh and logout paths: no other request should ever carry
 # this cookie, so nothing else can be tricked into acting on it.
@@ -205,3 +215,32 @@ async def change_password(body: ChangePasswordRequest, db: DbSession, user: Curr
         current_password=body.current_password,
         new_password=body.new_password,
     )
+
+
+@router.post(
+    "/password/forgot",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(login_rate_limit)],
+    summary="Ask for a password reset link",
+)
+async def forgot_password(
+    body: ForgotPasswordRequest,
+    db: DbSession,
+    settings: SettingsDep,
+    mail: MailDep,
+) -> None:
+    """Unauthenticated, and deliberately uninformative.
+
+    202 whether or not that address has an account. Answering "no such user"
+    would turn this into a membership oracle: feed it a list of addresses and
+    learn which belong to real people here, which is the opening move of both a
+    credential-stuffing run and a targeted phishing message.
+
+    Rate-limited on the sign-in bucket. Without it this is a way to make the
+    server send mail to an arbitrary address on demand, which is a spam relay
+    with extra steps even though the body is fixed.
+
+    202 rather than 204: something was accepted and may yet happen
+    asynchronously from the caller's point of view. There is nothing to return.
+    """
+    await CredentialService(db).request_reset(email=body.email, mail=mail, settings=settings)

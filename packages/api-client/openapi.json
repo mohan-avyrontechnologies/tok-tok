@@ -1470,6 +1470,22 @@
         "title": "EditMessageRequest",
         "type": "object"
       },
+      "ForgotPasswordRequest": {
+        "additionalProperties": false,
+        "description": "\"I cannot sign in.\" The only thing the server needs is where to write.\n\nNo password field, deliberately: somebody who knew their password would not\nbe here, and accepting one would invite a client to send the old one.",
+        "properties": {
+          "email": {
+            "format": "email",
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "ForgotPasswordRequest",
+        "type": "object"
+      },
       "GroupMembersRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6125,6 +6141,46 @@
           }
         ],
         "summary": "Change your own password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/password/forgot": {
+      "post": {
+        "description": "Unauthenticated, and deliberately uninformative.\n\n202 whether or not that address has an account. Answering \"no such user\"\nwould turn this into a membership oracle: feed it a list of addresses and\nlearn which belong to real people here, which is the opening move of both a\ncredential-stuffing run and a targeted phishing message.\n\nRate-limited on the sign-in bucket. Without it this is a way to make the\nserver send mail to an arbitrary address on demand, which is a spam relay\nwith extra steps even though the body is fixed.\n\n202 rather than 204: something was accepted and may yet happen\nasynchronously from the caller's point of view. There is nothing to return.",
+        "operationId": "forgot_password_v1_auth_password_forgot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgotPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ask for a password reset link",
         "tags": [
           "auth"
         ]
