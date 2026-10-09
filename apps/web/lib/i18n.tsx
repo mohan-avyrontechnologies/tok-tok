@@ -381,6 +381,43 @@ interface I18nValue {
   t: Translator;
 }
 
+/** Substitute `{name}` placeholders. Shared so the translators cannot drift. */
+function fill(
+  template: string,
+  params?: Record<string, string | number>,
+): string {
+  if (!params) return template;
+  return Object.entries(params).reduce(
+    (text, [name, replacement]) =>
+      text.replaceAll(`{${name}}`, String(replacement)),
+    template,
+  );
+}
+
+/**
+ * English, allocated once.
+ *
+ * Module-level rather than rebuilt per render, and that is load-bearing. A
+ * translator closes over nothing but a module constant, so a fresh closure
+ * each render is waste — but it is also a hazard, because `t` ends up in
+ * dependency arrays. `reminder-panel` had exactly that: `refresh` memoised on
+ * `[zone, t, fourViews]`, its effect on `[fourViews, refresh]`. A new `t` per
+ * render meant a new `refresh` per render, an effect that re-ran every
+ * render, and a `GET /v1/reminders` per iteration until Chrome ran out of
+ * sockets. A constant ends the whole class of it.
+ */
+const ENGLISH_T: Translator = (key, params) =>
+  // `EN` is `as const`, so the lookup narrows to a union of literals; `fill`
+  // takes it from there.
+  fill(EN[key] ?? key, params);
+
+/**
+ * What `useI18n` answers outside the provider. Also a constant, and for the
+ * same reason — a new object here would give every sign-in screen a `t` that
+ * changes identity on every render.
+ */
+const WITHOUT_PROVIDER: I18nValue = { language: FALLBACK_LANGUAGE, t: ENGLISH_T };
+
 const I18nContext = createContext<I18nValue | null>(null);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
@@ -390,17 +427,10 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const value = useMemo<I18nValue>(() => {
     const catalogue = CATALOGUES[language] ?? CATALOGUES[FALLBACK_LANGUAGE]!;
 
-    const t: Translator = (key, params) => {
-      // Falls through to English rather than showing a raw key: a missing
-      // translation should look like an untranslated app, not a broken one.
-      const template = catalogue[key] ?? EN[key] ?? key;
-      if (!params) return template;
-      return Object.entries(params).reduce(
-        (text, [name, replacement]) =>
-          text.replaceAll(`{${name}}`, String(replacement)),
-        template,
-      );
-    };
+    // Falls through to English rather than showing a raw key: a missing
+    // translation should look like an untranslated app, not a broken one.
+    const t: Translator = (key, params) =>
+      fill(catalogue[key] ?? EN[key] ?? key, params);
 
     return { language, t };
   }, [language]);
@@ -412,8 +442,7 @@ export function useI18n(): I18nValue {
   const context = useContext(I18nContext);
   // Usable outside the provider — the sign-in screens render before there is
   // a user to have a language.
-  if (!context)
-    return { language: FALLBACK_LANGUAGE, t: (key) => EN[key] ?? key };
+  if (!context) return WITHOUT_PROVIDER;
   return context;
 }
 
@@ -437,15 +466,5 @@ export function useT(): Translator {
  * later is a one-line change rather than an archaeology exercise.
  */
 export function useEnglishT(): Translator {
-  return (key, params) => {
-    // Annotated: `EN` is `as const`, so the lookup narrows to a union of
-    // literals and the substitution below cannot widen back to `string`.
-    const template: string = EN[key] ?? key;
-    if (!params) return template;
-    return Object.entries(params).reduce(
-      (text, [name, replacement]) =>
-        text.replaceAll(`{${name}}`, String(replacement)),
-      template,
-    );
-  };
+  return ENGLISH_T;
 }
