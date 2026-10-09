@@ -194,12 +194,15 @@ services:
         value: google
       - key: TOKTOK_GOOGLE_API_KEY
         sync: false
-      # Claude, for intent extraction — the sentences the rule-based router
-      # declines. Optional: without it the router falls back to the explicit
-      # phrases it recognises in English, Hindi and Telugu, which is a smaller
-      # feature rather than a broken one.
-      - key: TOKTOK_ANTHROPIC_API_KEY
-        sync: false
+      # Anthropic is deliberately absent. One vendor does the thinking here:
+      # `TOKTOK_LLM_DRIVER` is `google`, and `get_llm_provider` only builds
+      # the Claude adapter on `case "anthropic"`, so the key would never be
+      # read — a variable Render asks for on every deploy and nothing ever
+      # uses. Intent extraction is Gemini's, through the same client as
+      # everything else.
+      #
+      # To add Claude back: set TOKTOK_LLM_DRIVER to `anthropic` and declare
+      # TOKTOK_ANTHROPIC_API_KEY here. Setting the key alone does nothing.
 
       # --- mail: password reset, and nothing else yet ---
       #
@@ -423,11 +426,6 @@ services:
   #         type: web
   #         name: toktok-api
   #         envVarKey: TOKTOK_GOOGLE_API_KEY
-  #     - key: TOKTOK_ANTHROPIC_API_KEY
-  #       fromService:
-  #         type: web
-  #         name: toktok-api
-  #         envVarKey: TOKTOK_ANTHROPIC_API_KEY
   #     # Storage, for the same reason: the worker reads the audio back out of
   #     # the bucket before it can transcribe anything.
   #     - key: TOKTOK_S3_ENDPOINT_URL
