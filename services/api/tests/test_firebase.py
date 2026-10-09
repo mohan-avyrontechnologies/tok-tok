@@ -58,7 +58,7 @@ def service_account() -> dict[str, str]:
 def settings_with(credentials: str, **overrides: Any) -> Settings:
     base: dict[str, Any] = {"push_driver": "firebase", "firebase_credentials": credentials}
     base.update(overrides)
-    return Settings(**base)
+    return Settings(_env_file=None, **base)
 
 
 class FakeFcm(httpx.AsyncBaseTransport):
@@ -159,7 +159,7 @@ class TestConstruction:
     def test_refuses_to_build_without_a_key(self) -> None:
         """Startup, not the first reminder, is where this should fail."""
         with pytest.raises(ProviderError, match="TOKTOK_FIREBASE_CREDENTIALS"):
-            FirebasePushProvider(Settings(push_driver="firebase"))
+            FirebasePushProvider(Settings(_env_file=None, push_driver="firebase"))
 
     def test_takes_the_project_from_the_key(self, service_account: dict[str, str]) -> None:
         provider = FirebasePushProvider(settings_with(json.dumps(service_account)))

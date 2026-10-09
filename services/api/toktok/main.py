@@ -71,6 +71,23 @@ def create_app(
             # line is the only place the answer is ever stated out loud.
             trust_proxy_headers=settings.trust_proxy_headers,
         )
+        if settings.email_delivery_disabled:
+            # A warning, on every boot, for as long as it is true. The failure
+            # this guards against is silence: `POST /v1/auth/password/forgot`
+            # answers 202 whether or not anything was sent, so an operator who
+            # forgets this is on sees a working endpoint and users who never
+            # receive a link. The one line that says otherwise is this one.
+            log.warning(
+                "mail.delivery_disabled",
+                detail=(
+                    "Email delivery is OFF. Password-reset messages are written "
+                    "to this log as 'mail.not_sent' instead of being sent, so the "
+                    "reset link — which is the credential — is readable by anyone "
+                    "with log access and by nobody else. Temporary: set "
+                    "TOKTOK_MAIL_DRIVER=smtp with a relay and remove "
+                    "TOKTOK_EMAIL_DELIVERY_DISABLED before real use."
+                ),
+            )
         try:
             yield
         finally:

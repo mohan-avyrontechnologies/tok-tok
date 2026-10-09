@@ -208,34 +208,66 @@ services:
       # leaves it unset does not start. The three below are checked at boot too
       # rather than on the first reset attempt, which would be a message
       # nobody sees while somebody sits locked out.
+      #
+      # TESTING PHASE: email delivery is deliberately OFF.
+      #
+      # No relay account exists yet, and one is not being set up until the APK
+      # and the rest of the features have been tested end to end. The guard
+      # would otherwise refuse to start — `TOKTOK_MAIL_DRIVER` is in
+      # `GUARDED_DRIVERS` precisely so a stub cannot be left in by accident —
+      # so the exemption is declared out loud instead of the guard being
+      # weakened.
+      #
+      # What this means while it is on:
+      #
+      #   - `POST /v1/auth/password/forgot` still answers 202, as it always
+      #     does, because answering differently would say whether an account
+      #     exists.
+      #   - the message is written to the API log as `mail.not_sent`, body
+      #     included. The reset link *is* the credential, so during this phase
+      #     a password reset is something only somebody reading the Render
+      #     logs can complete, and nobody else can do at all.
+      #   - startup logs a `mail.delivery_disabled` warning on every boot, so
+      #     this is visible rather than inferred from a missing email.
+      #
+      # To undo: set TOKTOK_MAIL_DRIVER back to `smtp`, uncomment the six
+      # settings below, and delete TOKTOK_EMAIL_DELIVERY_DISABLED. The config
+      # refuses to start with both at once, so the flag cannot survive the
+      # arrival of a real relay.
       - key: TOKTOK_MAIL_DRIVER
-        value: smtp
+        value: stub
+      - key: TOKTOK_EMAIL_DELIVERY_DISABLED
+        value: "true"
+      # --- the relay, for when email comes back on -------------------------
+      # Commented rather than deleted: these are the exact settings to
+      # restore, and the note on each is the part worth keeping.
+      #
       # The relay's hostname — `smtp.resend.com`, `email-smtp.<region>.
       # amazonaws.com`, `smtp.postmarkapp.com`, whichever account exists. The
       # guard refuses `localhost` here.
-      - key: TOKTOK_SMTP_HOST
-        sync: false
+      # - key: TOKTOK_SMTP_HOST
+      #   sync: false
       # 587 for STARTTLS, which is what every managed relay wants. 465 is
       # implicit TLS and is not what the adapter speaks.
-      - key: TOKTOK_SMTP_PORT
-        value: "587"
+      # - key: TOKTOK_SMTP_PORT
+      #   value: "587"
       # On, and not optional on a public network: this connection carries a
       # password-reset link in its body.
-      - key: TOKTOK_SMTP_USE_TLS
-        value: "true"
+      # - key: TOKTOK_SMTP_USE_TLS
+      #   value: "true"
       # Supplied through Render's environment editor, never here. Most managed
       # relays issue a username that is not an email address and a password
       # that is an API token — both belong in the dashboard.
-      - key: TOKTOK_SMTP_USERNAME
-        sync: false
-      - key: TOKTOK_SMTP_PASSWORD
-        sync: false
-      # The envelope sender, on a domain the relay is allowed to send for.
-      # A relay will refuse a message without one, and most refuse one whose
+      # - key: TOKTOK_SMTP_USERNAME
+      #   sync: false
+      # - key: TOKTOK_SMTP_PASSWORD
+      #   sync: false
+      # The envelope sender, on a domain the relay is allowed to send for. A
+      # relay will refuse a message without one, and most refuse one whose
       # domain they do not host — which is why the `.local` default is a boot
       # failure rather than a silent bounce.
-      - key: TOKTOK_MAIL_FROM
-        sync: false
+      # - key: TOKTOK_MAIL_FROM
+      #   sync: false
       - key: TOKTOK_MAIL_FROM_NAME
         value: Tok-Tok
       # Where a reset link points. The API cannot know its own front end, and

@@ -43,7 +43,7 @@ SCHEMA: dict[str, Any] = {
 def settings_with(**overrides: Any) -> Settings:
     base: dict[str, Any] = {"llm_driver": "anthropic", "anthropic_api_key": "sk-ant-not-real"}
     base.update(overrides)
-    return Settings(**base)
+    return Settings(_env_file=None, **base)
 
 
 class FakeClaude(httpx2.AsyncBaseTransport):
@@ -131,7 +131,7 @@ class TestConstruction:
     def test_refuses_to_build_without_a_key(self) -> None:
         """Startup, not the first sentence somebody speaks."""
         with pytest.raises(ProviderError, match="TOKTOK_ANTHROPIC_API_KEY"):
-            AnthropicLlmProvider(Settings(llm_driver="anthropic"))
+            AnthropicLlmProvider(Settings(_env_file=None, llm_driver="anthropic"))
 
     def test_the_registry_resolves_the_driver_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
         settings = settings_with()

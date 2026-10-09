@@ -177,6 +177,22 @@ class Settings(BaseSettings):
     # providers/smtp.py. The stub logs it, which is what makes the
     # forgot-password flow testable on a machine with no relay.
     mail_driver: ProviderDriver = "stub"
+    #: Email delivery is deliberately off, and production may boot without a
+    #: relay.
+    #:
+    #: A temporary arrangement for end-to-end testing, shaped so it cannot
+    #: quietly become a permanent one. It has to be stated out loud — leaving
+    #: `mail_driver` on the stub is still refused on its own, so a forgotten
+    #: variable fails the same way it did before. It excuses that one driver
+    #: and no other. And setting it beside a real relay is refused outright,
+    #: so the act of configuring SMTP forces this to be taken back out.
+    #:
+    #: What it costs, plainly: `StubMailProvider` writes the whole message to
+    #: the log, reset link included. That link *is* the credential, so a
+    #: password reset becomes something only somebody with log access can
+    #: complete, and nobody else can reset a password at all. `main.py` warns
+    #: about it on every boot for that reason.
+    email_delivery_disabled: bool = False
 
     # --- Sarvam (speech) ---
     # Absent by default so the stack still boots keyless. The adapter refuses
@@ -528,6 +544,20 @@ class Settings(BaseSettings):
                     f"driver, with the matching API key."
                 )
 
+            # Both at once is not a configuration, it is a leftover. Refusing
+            # it is what makes the flag temporary: the moment a relay is set
+            # up, the deploy fails until the testing-phase flag comes out, so
+            # there is no arrangement where SMTP is configured and silently
+            # unused.
+            if self.email_delivery_disabled and self.mail_driver == "smtp":
+                raise ValueError(
+                    "TOKTOK_EMAIL_DELIVERY_DISABLED is set while "
+                    "TOKTOK_MAIL_DRIVER is 'smtp'. That pair says both that "
+                    "email is deliberately off and that a relay should carry "
+                    "it. Remove TOKTOK_EMAIL_DELIVERY_DISABLED now that there "
+                    "is somewhere for mail to go."
+                )
+
             # Mail, once it is real, needs somewhere to send from and to point
             # at. Checked at boot rather than on the first password reset: the
             # SMTP adapter refuses to construct without these, but that failure
@@ -595,10 +625,14 @@ class Settings(BaseSettings):
         will be looking for.
         """
         prefix = self.model_config.get("env_prefix", "")
+        # The one documented exemption. Scoped to `mail_driver` on purpose:
+        # the flag says email is off, which is not a reason to accept an
+        # invented transcript or a dropped notification.
+        excused = {"mail_driver"} if self.email_delivery_disabled else frozenset()
         return [
             f"{prefix}{field.upper()}"
             for field in GUARDED_DRIVERS
-            if getattr(self, field) == STUB_DRIVER
+            if field not in excused and getattr(self, field) == STUB_DRIVER
         ]
 
     @property

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import ValidationError
@@ -270,6 +270,90 @@ class TestMailIsRealBeforeAnybodyNeedsIt:
         settings = production()
         assert settings.mail_driver == "smtp"
         assert settings.smtp_host == "smtp.relay.example.com"
+
+
+class TestEmailIsOffOnPurposeForNow:
+    """Email delivery is disabled for the testing phase, and only barely.
+
+    No relay account exists yet; one comes after the APK and the rest of the
+    features have been tested end to end. The honest way to express that is
+    not to weaken the guard above — it is there because a stubbed mailer has
+    no symptom — but to make the exemption something a deployment has to say
+    out loud, scoped to the one driver, and impossible to leave behind.
+
+    These tests are the shape of "temporary". If the flag ever stops being
+    required, stops being narrow, or stops being refused next to a real
+    relay, one of them fails.
+    """
+
+    #: Email off, and no relay settings at all — the deployed arrangement.
+    OFF: ClassVar[dict[str, Any]] = {
+        "mail_driver": "stub",
+        "email_delivery_disabled": True,
+        "smtp_host": None,
+        "mail_from": None,
+    }
+
+    def test_the_arrangement_render_will_run_boots(self) -> None:
+        settings = production(**self.OFF)
+        assert settings.mail_driver == "stub"
+        assert settings.email_delivery_disabled is True
+
+    def test_the_stub_on_its_own_is_still_refused(self) -> None:
+        """The guard is intact: forgetting a relay still fails the boot.
+
+        This is the test that keeps the exemption from being a removal. A
+        deployment that simply leaves `TOKTOK_MAIL_DRIVER` unset — the
+        accident the guard was added for — is rejected exactly as before,
+        because saying nothing is not the same as saying email is off.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_MAIL_DRIVER"):
+            production(mail_driver="stub", smtp_host=None, mail_from=None)
+
+    def test_the_flag_cannot_outlive_the_relay(self) -> None:
+        """Configuring SMTP forces the flag out, rather than ignoring it.
+
+        Without this the finish of the testing phase has a quiet failure in
+        it: somebody adds the relay, leaves the flag, and the deployment
+        keeps writing reset links to the log while looking configured.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_EMAIL_DELIVERY_DISABLED"):
+            production(email_delivery_disabled=True)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("smtp_host", None), ("smtp_host", "localhost"), ("mail_from", "x@toktok.local")],
+    )
+    def test_no_relay_is_demanded_while_email_is_off(self, field: str, value: Any) -> None:
+        """Those checks are about a relay, and there is no relay to check."""
+        assert production(**{**self.OFF, field: value}).mail_driver == "stub"
+
+    @pytest.mark.parametrize("driver", [d for d in GUARDED_DRIVERS if d != "mail_driver"])
+    def test_it_excuses_the_mailer_and_nothing_else(self, driver: str) -> None:
+        """Email being off is not a reason to accept an invented transcript.
+
+        The other five stubs fail differently and worse: they return
+        plausible output instead of nothing, so the request succeeds and the
+        content is fiction.
+        """
+        with pytest.raises(ValidationError, match=driver.upper()):
+            production(**{**self.OFF, driver: "stub"})
+
+    def test_where_the_reset_link_points_still_matters(self) -> None:
+        """The link is logged rather than sent, which does not make it decorative.
+
+        It is still the credential, and an operator reading it out of the log
+        to unlock somebody needs it to point at the deployed web app rather
+        than at whoever ran the deploy.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_WEB_BASE_URL"):
+            production(**self.OFF, web_base_url="http://localhost:3000")
+
+    def test_the_flag_is_not_needed_locally(self) -> None:
+        """Local development already runs the stub; the flag is a production word."""
+        settings = build(env="local")
+        assert settings.email_delivery_disabled is False
+        assert settings.mail_driver == "stub"
 
 
 class TestExactlyOneWorkerArrangement:
