@@ -5,7 +5,7 @@
  * it needs a button that always has the right hit area, a field that never
  * hides behind the keyboard, and one avatar that looks the same everywhere.
  */
-import { forwardRef, useEffect, type ReactNode } from 'react';
+import { forwardRef, useEffect, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -109,17 +109,67 @@ interface FieldProps extends TextInputProps {
   hint?: string;
 }
 
+/**
+ * An eye, open or struck through, drawn rather than imported.
+ *
+ * There is no icon library in this app and no SVG renderer — the tab bar
+ * builds its clock and its record dot out of `View`s for the same reason —
+ * so this is a rounded rectangle for the lid, a dot for the pupil, and a
+ * rotated line when the password is hidden.
+ */
+function EyeGlyph({ revealed, color }: { revealed: boolean; color: string }) {
+  return (
+    <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          width: 19,
+          height: 12,
+          borderRadius: 7,
+          borderWidth: 1.4,
+          borderColor: color,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: color }} />
+      </View>
+      {!revealed && (
+        <View
+          style={{
+            position: 'absolute',
+            width: 22,
+            height: 1.4,
+            backgroundColor: color,
+            transform: [{ rotate: '-45deg' }],
+          }}
+        />
+      )}
+    </View>
+  );
+}
+
 export const Field = forwardRef<TextInput, FieldProps>(function Field(
-  { label, error, hint, style, ...rest },
+  { label, error, hint, style, secureTextEntry, ...rest },
   ref,
 ) {
   const theme = useTheme();
+  // Per field. Two password fields on one screen — a new one and its
+  // confirmation — are separate secrets and reveal separately.
+  const [revealed, setRevealed] = useState(false);
+
+  // Only a field that *starts* secure gets the control. Reading the prop
+  // rather than a separate flag means every existing password field gains
+  // the toggle without being touched, and nothing else does.
+  const isPassword = secureTextEntry === true;
+  const hidden = isPassword && !revealed;
 
   return (
     <View style={{ gap: theme.space[2] }}>
       <Text style={[typeScale.label, { color: theme.color.inkMid }]}>{label}</Text>
+      <View style={{ justifyContent: 'center' }}>
       <TextInput
         ref={ref}
+        secureTextEntry={hidden}
         placeholderTextColor={theme.color.inkSoft}
         // Explicit rather than inherited: Android defaults the cursor to the
         // system accent, which is not ours and clashes on the dark ground.
@@ -135,12 +185,34 @@ export const Field = forwardRef<TextInput, FieldProps>(function Field(
             backgroundColor: theme.color.surface,
             color: theme.color.ink,
             paddingHorizontal: theme.space[4],
+            // Room for the eye, so a long password does not run under it.
+            paddingRight: isPassword ? MIN_TOUCH : theme.space[4],
             paddingVertical: theme.space[3],
           },
           style,
         ]}
         {...rest}
       />
+      {isPassword && (
+        <Pressable
+          onPress={() => setRevealed((value) => !value)}
+          accessibilityRole="button"
+          accessibilityState={{ selected: revealed }}
+          accessibilityLabel={revealed ? 'Hide password' : 'Show password'}
+          hitSlop={8}
+          style={{
+            position: 'absolute',
+            right: 0,
+            width: MIN_TOUCH,
+            height: '100%',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <EyeGlyph revealed={revealed} color={theme.color.inkSoft} />
+        </Pressable>
+      )}
+      </View>
       {error ? (
         <Text style={[typeScale.caption, { color: theme.color.danger }]}>{error}</Text>
       ) : hint ? (
