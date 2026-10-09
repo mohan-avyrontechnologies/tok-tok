@@ -26,6 +26,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
+import { PhotoCaptureButton } from '@/components/photo-capture';
 import { Button, EmptyState, Screen } from '@/components/ui';
 import { useAsking, useDocuments, type DocumentSummary } from '@/lib/documents';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -33,7 +34,8 @@ import { useTheme, type as typeScale } from '@/lib/theme';
 export default function DocumentsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { documents, loading, busy, error, refresh, upload, remove } = useDocuments();
+  const { documents, loading, busy, error, refresh, upload, sendPhoto, remove } =
+    useDocuments();
 
   const [open, setOpen] = useState<DocumentSummary | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -271,6 +273,14 @@ export default function DocumentsScreen() {
           label={busy ? 'Reading the file…' : 'Upload a document'}
           onPress={upload}
           disabled={busy}
+        />
+        {/* Beneath the picker rather than beside it: photographing something
+            is the less common of the two, and a row of two equal buttons
+            would make choosing one a decision rather than a glance. */}
+        <PhotoCaptureButton
+          onUse={sendPhoto}
+          disabled={busy}
+          busyLabel={busy ? 'Reading…' : null}
         />
         {error ? (
           <Text style={[typeScale.caption, { color: theme.color.danger }]}>{error}</Text>

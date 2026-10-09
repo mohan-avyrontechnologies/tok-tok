@@ -15,6 +15,8 @@ import { useCallback, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 
+import { CAPTURE_MIME, capturedPhotoName } from '@toktok/contracts';
+
 import { api, errorMessage, UNREACHABLE } from './api';
 import { newId } from './ulid';
 
@@ -116,6 +118,52 @@ export function useDocuments() {
    * the screen shows meanwhile. Queuing it would return the person to a list
    * with a spinner on it, which is a worse answer than waiting.
    */
+  /**
+   * Send one local file, whatever chose it.
+   *
+   * Split out from the picker so a photograph takes exactly this path. The
+   * alternative — a second upload function for the camera — is how the two
+   * would drift on the parts that are easy to get subtly wrong: the
+   * multipart shape, the error sentence, the optimistic insert.
+   */
+  const send = useCallback(
+    async (file: { uri: string; name: string; type: string }): Promise<DocumentSummary | null> => {
+      setBusy(true);
+      try {
+        const form = new FormData();
+        // The same shape voice uses: Expo's fetch builds the multipart body
+        // itself and its converter accepts only a string, a Blob, or an object
+        // exposing `bytes()` — React Native's classic `{ uri, name, type }`
+        // descriptor is none of those and throws.
+        const handle = new File(file.uri);
+        form.append('file', {
+          name: file.name,
+          type: file.type,
+          bytes: () => handle.bytes(),
+        } as unknown as Blob);
+
+        const result = await api.POST('/v1/documents', {
+          body: {} as never,
+          bodySerializer: () => form,
+        });
+        if (result.error || !result.data) {
+          setError(errorMessage(result.error, 'That file could not be read.'));
+          return null;
+        }
+
+        const document = result.data as DocumentSummary;
+        setDocuments((current) => [document, ...current]);
+        return document;
+      } catch {
+        setError(UNREACHABLE);
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
+
   const upload = useCallback(async (): Promise<DocumentSummary | null> => {
     setError(null);
 
@@ -126,39 +174,31 @@ export function useDocuments() {
     if (picked.canceled || !picked.assets?.length) return null;
 
     const asset = picked.assets[0];
-    setBusy(true);
-    try {
-      const form = new FormData();
-      // The same shape voice uses: Expo's fetch builds the multipart body
-      // itself and its converter accepts only a string, a Blob, or an object
-      // exposing `bytes()` — React Native's classic `{ uri, name, type }`
-      // descriptor is none of those and throws.
-      const file = new File(asset.uri);
-      form.append('file', {
-        name: asset.name || 'document.pdf',
-        type: asset.mimeType || 'application/pdf',
-        bytes: () => file.bytes(),
-      } as unknown as Blob);
+    return send({
+      uri: asset.uri,
+      name: asset.name || 'document.pdf',
+      type: asset.mimeType || 'application/pdf',
+    });
+  }, [send]);
 
-      const result = await api.POST('/v1/documents', {
-        body: {} as never,
-        bodySerializer: () => form,
-      });
-      if (result.error || !result.data) {
-        setError(errorMessage(result.error, 'That file could not be read.'));
-        return null;
-      }
-
-      const document = result.data as DocumentSummary;
-      setDocuments((current) => [document, ...current]);
-      return document;
-    } catch {
-      setError(UNREACHABLE);
-      return null;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  /**
+   * Photograph something and send it.
+   *
+   * Two steps rather than one, because the camera and the upload are
+   * separate decisions: `takePhoto` returns the capture so the screen can
+   * show it and offer Retake, and only `sendPhoto` spends anything.
+   */
+  const sendPhoto = useCallback(
+    async (uri: string): Promise<DocumentSummary | null> => {
+      setError(null);
+      // Named, not left to the camera. The server decides what an image is
+      // from the suffix — `is_image` in documents/service.py — so a capture
+      // without one is handed to the text extractor, finds nothing, and
+      // comes back as a file that could not be read.
+      return send({ uri, name: capturedPhotoName(new Date()), type: CAPTURE_MIME });
+    },
+    [send],
+  );
 
   const remove = useCallback(async (id: string) => {
     // Removed from the list first: the person asked, and waiting on a round
@@ -173,7 +213,7 @@ export function useDocuments() {
     }
   }, []);
 
-  return { documents, loading, busy, error, refresh, upload, remove, setError };
+  return { documents, loading, busy, error, refresh, upload, sendPhoto, remove, setError };
 }
 
 /**

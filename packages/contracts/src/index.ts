@@ -14,3 +14,9 @@ export * from './generated/events';
  * tested against the numbers in `auth/schemas.py`.
  */
 export * from './credentials';
+
+/**
+ * Naming a photograph taken in the app, so the server recognises it as one.
+ * The suffix decides whether it reaches the vision model at all.
+ */
+export * from './capture';

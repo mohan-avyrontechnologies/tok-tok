@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Empty, SectionPage } from '@/components/nav/section-page';
+import { PhotoCaptureButton } from '@/components/documents/photo-capture';
 import { Button } from '@/components/ui/button';
 import { api, errorMessage } from '@/lib/api';
 import { useAsking } from '@/lib/asking';
@@ -269,7 +270,7 @@ export default function DocumentsPage() {
       title="Documents"
       subtitle="Upload a file and ask it questions. Answers come from the document itself."
       action={
-        <>
+        <div className="flex items-start gap-2">
           <input
             ref={picker}
             type="file"
@@ -284,7 +285,11 @@ export default function DocumentsPage() {
           <Button onClick={() => picker.current?.click()} disabled={busy}>
             {busy ? 'Reading the file…' : 'Upload a document'}
           </Button>
-        </>
+          {/* A photograph goes through the same `upload` as a picked file —
+              it is a JPEG with a name, and the server reads it with the same
+              vision pass it already uses for a screenshot. */}
+          <PhotoCaptureButton onUse={upload} disabled={busy} busy={busy} />
+        </div>
       }
     >
       {error && <p className="text-sm text-danger">{error}</p>}
