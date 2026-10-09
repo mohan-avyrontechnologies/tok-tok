@@ -35,6 +35,7 @@ import {
   openSessionGate,
   setAccessToken,
   setTokenRefresher,
+  statusAtLaunch,
   setRefreshToken,
   setStoredUser,
 } from './session';
@@ -75,6 +76,18 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 /** Renew before the token actually dies, so no request races expiry. */
 const REFRESH_MARGIN_SECONDS = 60;
+
+/**
+ * How long a launch will wait for the session gate before letting requests
+ * through regardless.
+ *
+ * Twenty seconds is chosen against a cold start, not a warm request. A
+ * free-tier instance that has gone to sleep takes most of that to answer its
+ * first call, and cutting it short would turn a slow launch into a screenful
+ * of errors — so this is a backstop for a request that has genuinely
+ * stopped, not a timeout for one that is slow.
+ */
+const LAUNCH_GATE_DEADLINE_MS = 20_000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -188,20 +201,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Restore on launch, without making anybody watch it happen.
   //
-  // This used to be `void refresh()` alone, and the navigator held the splash
-  // screen until `status` stopped being 'loading' — so the app opened as
-  // slowly as the server woke, which on a sleeping free instance was up to a
-  // minute of logo.
+  // The keychain already knows whether this person was signed in, and it
+  // answers in milliseconds. So: read it, decide, paint. The refresh happens
+  // behind that, and requests wait on the gate rather than the whole app
+  // waiting on them.
   //
-  // Nothing about that wait was necessary. The keychain already knows whether
-  // this person was signed in, and it answers in milliseconds. So: read it,
-  // decide, paint. The refresh still happens, in the background, and requests
-  // wait on the gate rather than the whole app waiting on them.
+  // This has now been got wrong twice, in the same direction both times, so
+  // it is worth being blunt about the rule: **nothing on screen may wait on
+  // the network at launch.** First it was `await refresh()` with the splash
+  // held until it answered. Then it was a `setStatus` that only ran when a
+  // cached profile happened to exist — which looks like a smaller mistake
+  // and is the same one, because a token with no snapshot went back to
+  // waiting on the network with the splash still up.
   //
-  // The one cost is a session whose refresh token has expired — thirty days
-  // untouched — which now shows the app for a moment before returning to
-  // sign-in. That is the rare case, and it is the right one to make slower.
+  // The cost is a session whose refresh token has expired — thirty days
+  // untouched — which shows the app for a moment before returning to
+  // sign-in. That is the rare case, and the right one to make slower.
   useEffect(() => {
+    // Nothing may queue on the gate for ever either.
+    //
+    // `refresh()` opens it in a `finally`, which is the right place — but a
+    // `finally` never runs if the request never settles, and no fetch in
+    // this app sets a deadline. A sleeping instance can hold a connection
+    // open for the length of its cold start, and every authenticated request
+    // made in that window waits behind it: the app paints, and then every
+    // screen on it spins.
+    //
+    // Generous on purpose. An ordinary cold start is slow and legitimate,
+    // and this must not pre-empt a refresh that is merely taking its time.
+    // When it does fire, requests go out with whatever token there is and
+    // fail in a way somebody can see and retry — which beats a spinner with
+    // no end.
+    const gateDeadline = setTimeout(openSessionGate, LAUNCH_GATE_DEADLINE_MS);
+
     void (async () => {
       const [stored, snapshot] = await Promise.all([
         getRefreshToken(),
@@ -217,16 +249,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (snapshot) {
-        // Believed, provisionally. The refresh below is what confirms it,
-        // and `clearSession` is what undoes it if the token is dead.
-        setUser(snapshot);
-        setStatus('authenticated');
-      }
+      // Believed, provisionally. The refresh below is what confirms it, and
+      // `clearSession` is what undoes it if the token is dead.
+      //
+      // The status comes from the token, not from the snapshot. That
+      // distinction is the whole of the bug this once had: `setStatus` used
+      // to sit inside the `if` below, so a token with no cached profile left
+      // the launch on `loading` and waiting for `refresh()` — and the
+      // navigator holds the splash screen for exactly that state. On a
+      // free-tier instance asleep for fifteen minutes that wait is a cold
+      // start long, with nothing on screen to say so. Clearing the app's data
+      // appeared to fix it only because a launch with no token never makes
+      // the call at all.
+      if (snapshot) setUser(snapshot);
+      setStatus(statusAtLaunch(true));
 
-      await refresh();
+      // Not awaited, for the same reason the status no longer depends on it:
+      // nothing on screen may wait on a request that has no deadline. It
+      // still runs, it still corrects the status to anonymous if the token is
+      // dead, and requests still queue on the gate until it answers.
+      void refresh();
     })();
-    return clearTimer;
+
+    return () => {
+      clearTimeout(gateDeadline);
+      clearTimer();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

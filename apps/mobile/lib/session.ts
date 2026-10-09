@@ -180,3 +180,34 @@ export async function clearStoredSession(): Promise<void> {
   await setRefreshToken(null);
   await setStoredUser(null);
 }
+
+/**
+ * What a cold start should paint, decided before any network call.
+ *
+ * Pure, and separated out because getting it wrong is invisible in review
+ * and total on a phone: the navigator holds the splash screen while the
+ * status is `loading`, so any launch that fails to leave that state is a
+ * blank screen with no error, no log and no way out but clearing the app's
+ * data.
+ *
+ * The rule is that a stored refresh token *is* the evidence of a session.
+ * The cached profile is an optimisation on top — it decides whether a name
+ * and a chat list can be drawn before the server answers, and nothing more.
+ * Treating it as part of the decision is what broke: a token present with no
+ * snapshot left the launch waiting on `refresh()`, and `refresh()` has no
+ * deadline, so on a free-tier instance that had gone to sleep the app sat
+ * blank for the length of a cold start.
+ *
+ * A snapshot goes missing for ordinary reasons — it is written unawaited
+ * after sign-in and the app may be killed first, the keychain write may have
+ * failed, an older build may have stored a shape this one cannot parse. None
+ * of those mean "not signed in", and none of them should cost a launch.
+ *
+ * If the token turns out to be dead, `refresh()` clears the session and the
+ * status becomes `anonymous` a moment later. Showing the app briefly and
+ * then returning to sign-in is the right way round: it is the rare case, and
+ * it is visibly *something* rather than nothing.
+ */
+export function statusAtLaunch(hasRefreshToken: boolean): 'authenticated' | 'anonymous' {
+  return hasRefreshToken ? 'authenticated' : 'anonymous';
+}
