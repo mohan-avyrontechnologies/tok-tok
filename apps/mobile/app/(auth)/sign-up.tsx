@@ -2,14 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { Link } from 'expo-router';
 
+import {
+  PASSWORD_MIN_LENGTH,
+  confirmationProblem,
+  passwordProblem,
+  passwordsReady,
+} from '@toktok/contracts';
+
 import { AuthShell } from '@/components/auth-shell';
 import { LanguagePicker, useLanguages } from '@/components/language-picker';
 import { Button, Field } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
-
-/** Mirrors the server's `Password` constraint, so the rejection happens here. */
-const MIN_PASSWORD = 10;
 
 export default function SignUp() {
   const theme = useTheme();
@@ -18,10 +22,12 @@ export default function SignUp() {
 
   const emailRef = useRef<TextInput>(null);
   const passwordRef = useRef<TextInput>(null);
+  const confirmRef = useRef<TextInput>(null);
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
   const [language, setLanguage] = useState(defaultTag);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,12 +43,11 @@ export default function SignUp() {
     if (busy) return;
     setError(null);
 
-    if (password.length < MIN_PASSWORD) {
-      // Said before the request rather than after: a round trip to be told
-      // the password is short is a round trip that did not need to happen.
-      setError(`Use at least ${MIN_PASSWORD} characters.`);
-      return;
-    }
+    // Said before the request rather than after: a round trip to be told the
+    // password is short is a round trip that did not need to happen. The
+    // rules are shared with the web app and with the server's `Password`
+    // constraint rather than restated here.
+    if (!passwordsReady(password, confirmation)) return;
 
     setBusy(true);
     try {
@@ -59,8 +64,12 @@ export default function SignUp() {
     }
   }
 
+  const passwordIssue = passwordProblem(password);
+  const confirmationIssue = confirmationProblem(password, confirmation);
   const ready =
-    displayName.trim().length > 0 && email.trim().length > 0 && password.length >= MIN_PASSWORD;
+    displayName.trim().length > 0 &&
+    email.trim().length > 0 &&
+    passwordsReady(password, confirmation);
 
   return (
     <AuthShell
@@ -115,10 +124,31 @@ export default function SignUp() {
         autoCapitalize="none"
         autoComplete="new-password"
         secureTextEntry
+        returnKeyType="next"
+        onSubmitEditing={() => confirmRef.current?.focus()}
+        submitBehavior="submit"
+        hint="Length beats punctuation. A short phrase you will remember is fine."
+        // The client-side rule first, then whatever the server said — this
+        // field is where a failed registration has always reported itself,
+        // and leaving only `passwordIssue` here would make a rejected email
+        // silent.
+        error={passwordIssue ?? error}
+      />
+
+      <Field
+        ref={confirmRef}
+        label="Confirm password"
+        value={confirmation}
+        onChangeText={setConfirmation}
+        placeholder="Type it again"
+        autoCapitalize="none"
+        // `new-password` on both, so the keychain offers to generate once and
+        // fills the pair rather than storing this as a second credential.
+        autoComplete="new-password"
+        secureTextEntry
         returnKeyType="go"
         onSubmitEditing={() => void submit()}
-        hint="Length beats punctuation. A short phrase you will remember is fine."
-        error={error}
+        error={confirmationIssue}
       />
 
       <LanguagePicker

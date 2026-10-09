@@ -4,12 +4,17 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 
+import {
+  PASSWORD_MIN_LENGTH,
+  confirmationProblem,
+  passwordProblem,
+  passwordsReady,
+} from '@toktok/contracts';
+
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { LanguageSelect } from '@/components/ui/language-select';
 import { useAuth } from '@/lib/auth';
-
-const MIN_PASSWORD_LENGTH = 10;
 
 /**
  * What someone may choose for themselves when signing up.
@@ -34,6 +39,7 @@ export default function SignUpPage() {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<string>('employee');
   const [department, setDepartment] = useState('');
@@ -47,11 +53,17 @@ export default function SignUpPage() {
 
   // Mirrors the server's rule so the person is told before they submit, not
   // after. The server still enforces it — this is courtesy, not security.
-  const passwordTooShort = password.length > 0 && password.length < MIN_PASSWORD_LENGTH;
+  // Shared with the mobile app rather than restated: both used to declare
+  // their own `10` and neither knew the server also caps at 128.
+  const passwordIssue = passwordProblem(password);
+  const confirmationIssue = confirmationProblem(password, confirmation);
+  const canSubmit = passwordsReady(password, confirmation);
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (passwordTooShort) return;
+    // Belt as well as braces: the button is disabled, and a form can still
+    // be submitted with Enter from a focused field.
+    if (!canSubmit) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -106,10 +118,23 @@ export default function SignUpPage() {
           autoComplete="new-password"
           placeholder="At least 10 characters"
           hint={`A memorable phrase beats a short password with symbols in it.`}
-          error={passwordTooShort ? `Use at least ${MIN_PASSWORD_LENGTH} characters.` : undefined}
+          error={passwordIssue ?? undefined}
           required
           value={password}
           onChange={(event) => setPassword(event.target.value)}
+        />
+        <Field
+          label="Confirm password"
+          type="password"
+          name="confirm-password"
+          // `new-password` on both, so a manager offers to generate once and
+          // fills the pair rather than treating this as a second credential.
+          autoComplete="new-password"
+          placeholder="Type it again"
+          error={confirmationIssue ?? undefined}
+          required
+          value={confirmation}
+          onChange={(event) => setConfirmation(event.target.value)}
         />
         <Field
           label="Mobile number"
@@ -167,7 +192,14 @@ export default function SignUpPage() {
           </div>
         )}
 
-        <Button type="submit" loading={submitting} className="w-full">
+        {/* `noValidate` on the form means the `required` attributes do not
+            stop a submit, so the gate is here and in `handleSubmit`. */}
+        <Button
+          type="submit"
+          loading={submitting}
+          disabled={!canSubmit}
+          className="w-full"
+        >
           {submitting ? 'Creating account' : 'Create account'}
         </Button>
       </form>
