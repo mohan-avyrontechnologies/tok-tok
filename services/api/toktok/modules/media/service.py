@@ -164,6 +164,77 @@ class MediaService:
 
         return await self.storage.presign_download(storage_key=key)
 
+    async def readable(self, *, attachment_id: str, user_id: str) -> tuple[Attachment, bytes]:
+        """An attachment and its bytes, if this person may see it.
+
+        The same authorisation as `download_url`, and for the same reason: a
+        file sent to a conversation belongs to that conversation, so the
+        question is membership rather than who uploaded it. Handing the bytes
+        to somebody who could not already open the message would be the same
+        disclosure as handing them a presigned URL.
+
+        The bytes come back here rather than a URL because the caller is the
+        server itself — an analysis reads the file in-process and sends it to a
+        model. There is no point presigning a link for ourselves.
+
+        Named for what it answers: whether this attachment is readable *by this
+        person*. The tuple is the answer and the file together, so a caller
+        cannot accidentally use one without having asked for the other.
+        """
+        attachment = await self.db.scalar(select(Attachment).where(Attachment.id == attachment_id))
+        if attachment is None:
+            raise NotFoundError("That file does not exist.")
+
+        message = await self.db.scalar(select(Message).where(Message.id == attachment.message_id))
+        if message is None:  # pragma: no cover - cascade keeps these together
+            raise NotFoundError("That file does not exist.")
+
+        await self.conversations.require_member(message.conversation_id, user_id)
+
+        if message.deleted_at is not None:
+            # The sender withdrew it. `MessageService.delete` purges the object,
+            # so there would be nothing to read even if this allowed it — and
+            # analysing a withdrawn message would undo the withdrawal.
+            raise NotFoundError("That file does not exist.")
+
+        try:
+            data = await self.storage.get_object(storage_key=attachment.storage_key)
+        except Exception as exc:
+            # The row says the object is there and storage disagrees. Reported
+            # as missing rather than as a server fault: from the caller's side
+            # the file cannot be read, and which of the two is wrong is not
+            # something they can act on.
+            log.warning(
+                "media.object_unreadable", attachment_id=attachment_id, error=type(exc).__name__
+            )
+            raise NotFoundError("That file could not be read.") from exc
+
+        return attachment, data
+
+    def describable_name(self, attachment: Attachment) -> str:
+        """A filename for the reader, which dispatches on the suffix.
+
+        `extract_text` and `is_image` both decide what a file *is* from its
+        name, and an attachment may not have one — a voice note has none, and
+        several pickers hand over a photo with no filename at all. Without this
+        a perfectly ordinary JPEG would miss the vision route, reach
+        `extract_text`, and be refused as an unreadable type.
+
+        The stored mime type is authoritative here, not the original name:
+        `MediaService` verified it against the object in storage when the
+        message was sent, which is more than can be said for whatever the
+        sending device called the file.
+        """
+        suffix = extension_for(attachment.mime_type)
+        original = (attachment.original_filename or "").strip()
+        if original.lower().endswith(f".{suffix}"):
+            return original
+        if original:
+            # Keep the name somebody recognises, and correct the extension to
+            # the type the bytes actually are.
+            return f"{original}.{suffix}"
+        return f"{attachment.kind}.{suffix}"
+
     async def to_out(self, attachment: Attachment) -> AttachmentOut:
         return AttachmentOut(
             id=attachment.id,

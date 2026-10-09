@@ -282,7 +282,7 @@ class RecordingLlm:
     async def embed(self, texts: list[str], *, task: str = "document") -> list[list[float]]:
         raise AssertionError("the obligation engine must not embed")
 
-    async def read_image(self, image: bytes, **_: Any) -> str:
+    async def read_file(self, data: bytes, **_: Any) -> str:
         raise AssertionError("the obligation engine must not read images")
 
     async def read_audio(self, audio: bytes, **_: Any) -> str:

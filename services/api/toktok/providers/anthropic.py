@@ -182,15 +182,15 @@ class AnthropicLlmProvider:
             output_tokens=response.usage.output_tokens,
         )
 
-    async def read_image(
+    async def read_file(
         self,
-        image: bytes,
+        data: bytes,
         *,
         mime_type: str,
         instruction: str,
         max_tokens: int = 1024,
     ) -> str:
-        """Look at the image and answer in prose.
+        """Look at the data and answer in prose.
 
         Implemented rather than refused — unlike ``embed``. Claude can see,
         so declining would be a false statement about the model dressed up
@@ -224,7 +224,7 @@ class AnthropicLlmProvider:
                                 source=Base64ImageSourceParam(
                                     type="base64",
                                     media_type=_CLAUDE_IMAGE_TYPES[mime_type],
-                                    data=base64.b64encode(image).decode("ascii"),
+                                    data=base64.b64encode(data).decode("ascii"),
                                 ),
                             ),
                             TextBlockParam(type="text", text=instruction),
@@ -238,7 +238,7 @@ class AnthropicLlmProvider:
             raise ProviderError("Claude is busy. Try again in a moment.") from exc
         except anthropic.APIStatusError as exc:
             log.warning("anthropic.image_rejected", status=exc.status_code, error_type=exc.type)
-            raise ProviderError("Could not read that image just now. Try again.") from exc
+            raise ProviderError("Could not read that data just now. Try again.") from exc
         except anthropic.APIConnectionError as exc:
             raise ProviderError("Could not reach Claude. Try again.") from exc
 
@@ -247,13 +247,13 @@ class AnthropicLlmProvider:
             # indexing it raises something that names an index rather than
             # what happened.
             log.info("anthropic.image_refused")
-            raise ProviderError("Claude declined to describe that image.")
+            raise ProviderError("Claude declined to describe that data.")
 
         text = next((block.text for block in response.content if block.type == "text"), "")
         if not text:
             # Empty is not an answer. Indexed, it would make the picture look
             # like a blank page and nothing later could tell the difference.
-            raise ProviderError("Claude returned nothing about that image.")
+            raise ProviderError("Claude returned nothing about that data.")
         return text
 
     async def read_audio(
@@ -267,7 +267,7 @@ class AnthropicLlmProvider:
         """Refuse, and say what to configure instead.
 
         Claude takes images and not audio. This is the ``embed`` case rather
-        than the ``read_image`` one: declining a thing the model genuinely
+        than the ``read_file`` one: declining a thing the model genuinely
         cannot do is honest, and declining one it can is a false statement
         about the model dressed up as a limitation.
         """

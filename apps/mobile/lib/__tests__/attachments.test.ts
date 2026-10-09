@@ -12,6 +12,7 @@
 
 import {
   MAX_BYTES,
+  PICKABLE_DOCUMENT_TYPES,
   MAX_VOICE_DURATION_MS,
   MAX_WAVEFORM_PEAKS,
   attachmentProblem,
@@ -238,5 +239,53 @@ describe('limits agree with the server', () => {
 
   it('caps the waveform at 512 peaks', () => {
     expect(MAX_WAVEFORM_PEAKS).toBe(512);
+  });
+});
+
+
+describe('the legacy Office formats are not offered', () => {
+  /**
+   * They were, and nothing could read them.
+   *
+   * `.doc`, `.xls` and `.ppt` are OLE compound files. They sat on both
+   * allowlists while `extract_text` handled PDF and text only, so one could be
+   * attached, delivered and rendered — and then neither the thread nor the
+   * Documents section could say a word about what was in it. They are refused
+   * by name now, with an instruction to re-save, and removed from here so a
+   * picker cannot offer a file the server will reject a moment later.
+   */
+  it.each([
+    ['doc', 'application/msword'],
+    ['xls', 'application/vnd.ms-excel'],
+    ['ppt', 'application/vnd.ms-powerpoint'],
+  ])('refuses a .%s', (_suffix, mime) => {
+    expect(kindFor(mime)).toBeNull();
+    expect(attachmentProblem(mime, 1000)).toBe('Tok-Tok cannot send that kind of file.');
+  });
+
+  it.each([
+    ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['csv', 'text/csv'],
+  ])('still accepts a .%s', (_suffix, mime) => {
+    expect(kindFor(mime)).toBe('document');
+    expect(attachmentProblem(mime, 1000)).toBeNull();
+  });
+
+  it('offers exactly the document types the server reads', () => {
+    // The two lists are copies of each other, and this is what notices when
+    // one of them moves.
+    expect([...PICKABLE_DOCUMENT_TYPES].sort()).toEqual(
+      [
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'text/csv',
+        'text/markdown',
+        'text/plain',
+      ].sort(),
+    );
   });
 });

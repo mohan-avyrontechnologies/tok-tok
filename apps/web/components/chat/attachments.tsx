@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { components } from '@toktok/api-client';
 
+import { AttachmentAnalysis } from '@/components/chat/attachment-analysis';
 import { formatDuration } from '@/lib/recorder';
 import { attachmentUrl, formatBytes } from '@/lib/upload';
 
@@ -19,9 +20,25 @@ export function AttachmentView({
   voice?: VoiceNote | null;
   mine: boolean;
 }) {
-  if (attachment.kind === 'audio') return <VoicePlayer attachment={attachment} voice={voice} mine={mine} />;
-  if (attachment.kind === 'image') return <ImageView attachment={attachment} />;
-  return <DocumentCard attachment={attachment} mine={mine} />;
+  // The file, and then — for the kinds Tok-Tok can read — the offer to read
+  // it. Composed here rather than at the call site so every place that renders
+  // an attachment gets the action, and so the two cannot drift apart.
+  //
+  // A voice note gets no analysis: `AttachmentAnalysis` returns null for
+  // audio, because its words come from transcription rather than from reading
+  // a file.
+  return (
+    <>
+      {attachment.kind === 'audio' ? (
+        <VoicePlayer attachment={attachment} voice={voice} mine={mine} />
+      ) : attachment.kind === 'image' ? (
+        <ImageView attachment={attachment} />
+      ) : (
+        <DocumentCard attachment={attachment} mine={mine} />
+      )}
+      <AttachmentAnalysis attachment={attachment} />
+    </>
+  );
 }
 
 // ---------------------------------------------------------------------------

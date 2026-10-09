@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Empty, SectionPage } from '@/components/nav/section-page';
 import { Button } from '@/components/ui/button';
 import { api, errorMessage } from '@/lib/api';
+import { useAsking } from '@/lib/asking';
 
 interface DocumentDetail {
   label: string;
@@ -53,18 +54,12 @@ const KIND_LABEL: Record<DocumentDetail['kind'], string> = {
   other: 'Detail',
 };
 
-interface Answer {
-  found: boolean;
-  answer: string;
-  quotes: string[];
-}
+// `Answer` and `Exchange` live in `lib/asking` now, shared with the thread's
+// attachment panel. Two copies were two places for one bug, and this one had
+// it: the exchange id was `Date.now()`, so two questions a millisecond apart
+// shared a key and whichever answer arrived first patched both.
 
-interface Exchange {
-  id: string;
-  question: string;
-  answer: Answer | null;
-  error: string | null;
-}
+
 
 /**
  * What the server will read.
@@ -73,7 +68,13 @@ interface Exchange {
  * chunked and answered exactly like a document, so a screenshot can be
  * asked what its error message says.
  */
-const ACCEPTED = '.pdf,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,application/pdf,text/plain,text/markdown,image/*';
+// Everything `extract_text` can read. Extensions as well as media types,
+// because Windows reports a .md file as `text/plain` and some browsers
+// report a .docx as `application/zip` — matching on either is what makes
+// the dialog show the file somebody is looking at.
+const ACCEPTED =
+  '.pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.gif,.webp,' +
+  'application/pdf,text/plain,text/markdown,text/csv,image/*';
 
 export default function DocumentsPage() {
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -82,9 +83,12 @@ export default function DocumentsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [question, setQuestion] = useState('');
-  const [asking, setAsking] = useState(false);
+
+  // The question history belongs to the hook, and so does its clearing:
+  // nothing on the server stores a question or an answer, which is what
+  // keeps them private per person.
+  const { exchanges, asking, ask, reset } = useAsking(open?.id ?? null);
   const picker = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -123,34 +127,6 @@ export default function DocumentsPage() {
     [],
   );
 
-  const ask = useCallback(async () => {
-    const trimmed = question.trim();
-    if (!trimmed || !open) return;
-
-    const id = `${Date.now()}`;
-    setExchanges((current) => [...current, { id, question: trimmed, answer: null, error: null }]);
-    setQuestion('');
-    setAsking(true);
-
-    const settle = (patch: Partial<Exchange>) =>
-      setExchanges((current) =>
-        current.map((exchange) => (exchange.id === id ? { ...exchange, ...patch } : exchange)),
-      );
-
-    try {
-      const result = await api.POST('/v1/documents/{document_id}/ask', {
-        params: { path: { document_id: open.id } },
-        body: { question: trimmed },
-      });
-      if (result.error || !result.data) {
-        settle({ error: errorMessage(result.error, 'That question could not be answered.') });
-        return;
-      }
-      settle({ answer: result.data as Answer });
-    } finally {
-      setAsking(false);
-    }
-  }, [open, question]);
 
   const remove = useCallback(async (id: string) => {
     setDocuments((current) => current.filter((document) => document.id !== id));
@@ -166,7 +142,7 @@ export default function DocumentsPage() {
           type="button"
           onClick={() => {
             setOpen(null);
-            setExchanges([]);
+            reset();
           }}
           className="-mt-4 self-start text-sm text-accent hover:underline"
         >
@@ -272,7 +248,13 @@ export default function DocumentsPage() {
               rows={3}
               className="w-full rounded-lg border border-rule bg-surface p-3 text-sm text-ink placeholder:text-ink-soft"
             />
-            <Button onClick={() => void ask()} disabled={asking || !question.trim()}>
+            <Button
+              onClick={() => {
+                void ask(question);
+                setQuestion('');
+              }}
+              disabled={asking || !question.trim()}
+            >
               {asking ? 'Reading…' : 'Ask'}
             </Button>
           </div>
@@ -323,7 +305,7 @@ export default function DocumentsPage() {
                   type="button"
                   onClick={() => {
                     setOpen(document);
-                    setExchanges([]);
+                    reset();
                     setQuestion('');
                   }}
                   className="flex min-w-0 flex-1 flex-col items-start gap-1 text-left"

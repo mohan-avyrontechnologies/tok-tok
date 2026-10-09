@@ -60,7 +60,7 @@ class FakeLlm:
     async def embed(self, *args: Any, **kwargs: Any) -> list[list[float]]:
         raise AssertionError("the obligation engine must never embed")
 
-    async def read_image(self, *args: Any, **kwargs: Any) -> str:
+    async def read_file(self, *args: Any, **kwargs: Any) -> str:
         raise AssertionError("the obligation engine must never read images")
 
     async def read_audio(self, *args: Any, **kwargs: Any) -> str:

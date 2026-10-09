@@ -113,9 +113,9 @@ class LlmProvider(Protocol):
         task: Literal["document", "query"] = "document",
     ) -> list[list[float]]: ...
 
-    async def read_image(
+    async def read_file(
         self,
-        image: bytes,
+        data: bytes,
         *,
         mime_type: str,
         # What to do with it. A description for the documents pipeline, a
@@ -126,7 +126,14 @@ class LlmProvider(Protocol):
         instruction: str,
         max_tokens: int = 1024,
     ) -> str:
-        """Read an image and answer in prose.
+        """Read a file the model can look at, and answer in prose.
+
+        Called `read_file` rather than `read_image` because a PDF goes through
+        here too. A scan — pages that are pictures of words — extracts to
+        nothing with a parser, and the only thing that can read it is a model
+        that can see; the mime type is passed through, so the same call serves
+        both. The alternative was rasterising pages, which needs a native
+        library and produces worse results than handing over the PDF.
 
         Returns text, deliberately, rather than a structure. What comes back
         is fed to the same chunker and the same embeddings as a PDF's text,
@@ -150,7 +157,7 @@ class LlmProvider(Protocol):
     ) -> str:
         """Transcribe a recording, with the speakers told apart.
 
-        Prose rather than a structure, like ``read_image``: a transcript is
+        Prose rather than a structure, like ``read_file``: a transcript is
         text, and everything built on top of it — the summary, the points,
         the things people agreed to do — is a second ``extract`` call over
         that text with a schema. Two calls of shapes this provider already

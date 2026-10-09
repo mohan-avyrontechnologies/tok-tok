@@ -34,17 +34,23 @@ const AUDIO_TYPES = [
   'audio/aac',
 ] as const;
 
-/** Mirrors `DOCUMENT_TYPES`. */
+/**
+ * Mirrors `DOCUMENT_TYPES`.
+ *
+ * The legacy binary Office formats are deliberately absent, and were removed
+ * from the server's list at the same time: `application/msword` (.doc),
+ * `application/vnd.ms-excel` (.xls) and `application/vnd.ms-powerpoint` (.ppt)
+ * are OLE compound files that nothing in the product can extract a word from.
+ * Offering them here while `extract_text` refuses them by name would mean a
+ * picker that cheerfully accepts a file and a 422 a moment later.
+ */
 const DOCUMENT_TYPES = [
   'application/pdf',
   'text/plain',
   'text/csv',
   'text/markdown',
-  'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ] as const;
 

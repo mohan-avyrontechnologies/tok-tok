@@ -6880,6 +6880,57 @@
         ]
       }
     },
+    "/v1/documents/attachments/{attachment_id}": {
+      "post": {
+        "description": "Describe or summarise an attachment, and make it answerable.\n\nOn demand rather than automatically. Every picture sent in a conversation\nwould otherwise cost a vision call whether or not anybody wanted one, and\non a chat product most of them nobody does — so this runs when a person\nasks for it by name: \"Understand this image\", \"Summarise this document\".\n\n## Why a second request is free\n\n`attachment_id` is unique on `documents`, so an attachment has at most one\nreading. In a group several people will tap the same picture, and each\nafter the first gets the stored analysis: **200** rather than 201, no model\ncall, no second wording of the same file. The status code is the only\ndifference, and it is there so a client can tell.\n\n## Who may\n\nMembership of the conversation the file was sent to, which\n`MediaService.readable` enforces before a byte is read. Anybody who can\nopen the message can read what is in it; nobody else can, including the\nperson who happens to own the resulting row.\n\nQuestions asked afterwards go to `/documents/{id}/ask` and are not stored\nanywhere, so one member's questions are not visible to another.",
+        "operationId": "analyse_attachment_v1_documents_attachments__attachment_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Already analysed; the stored reading."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a file that was sent in a conversation",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
     "/v1/documents/{document_id}": {
       "delete": {
         "operationId": "delete_document_v1_documents__document_id__delete",

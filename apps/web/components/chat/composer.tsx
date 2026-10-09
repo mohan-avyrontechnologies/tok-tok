@@ -192,7 +192,7 @@ export function Composer({
               ref={fileInput}
               type="file"
               className="sr-only"
-              accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/plain,text/csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
+              accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,text/plain,text/markdown,text/csv,.docx,.xlsx,.pptx"
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) handleFile(file);

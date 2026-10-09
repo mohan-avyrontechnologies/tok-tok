@@ -782,6 +782,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/documents/attachments/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read a file that was sent in a conversation
+         * @description Describe or summarise an attachment, and make it answerable.
+         *
+         *     On demand rather than automatically. Every picture sent in a conversation
+         *     would otherwise cost a vision call whether or not anybody wanted one, and
+         *     on a chat product most of them nobody does — so this runs when a person
+         *     asks for it by name: "Understand this image", "Summarise this document".
+         *
+         *     ## Why a second request is free
+         *
+         *     `attachment_id` is unique on `documents`, so an attachment has at most one
+         *     reading. In a group several people will tap the same picture, and each
+         *     after the first gets the stored analysis: **200** rather than 201, no model
+         *     call, no second wording of the same file. The status code is the only
+         *     difference, and it is there so a client can tell.
+         *
+         *     ## Who may
+         *
+         *     Membership of the conversation the file was sent to, which
+         *     `MediaService.readable` enforces before a byte is read. Anybody who can
+         *     open the message can read what is in it; nobody else can, including the
+         *     person who happens to own the resulting row.
+         *
+         *     Questions asked afterwards go to `/documents/{id}/ask` and are not stored
+         *     anywhere, so one member's questions are not visible to another.
+         */
+        post: operations["analyse_attachment_v1_documents_attachments__attachment_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/groups": {
         parameters: {
             query?: never;
@@ -4880,6 +4923,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnswerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    analyse_attachment_v1_documents_attachments__attachment_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Already analysed; the stored reading. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
                 };
             };
             /** @description Validation Error */

@@ -25,13 +25,16 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+import openpyxl
 import pypdf
-from sqlalchemy import delete, func, select
+from docx import Document as DocxDocument
+from pptx import Presentation
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Document, DocumentChunk
+from toktok.db.models import Attachment, ConversationMember, Document, DocumentChunk, Message
 from toktok.logging import get_logger
 from toktok.providers.interfaces import LlmProvider
 
@@ -45,6 +48,23 @@ log = get_logger(__name__)
 # with thirty labels transcribed runs long, and a description truncated
 # mid-sentence indexes as a document that trails off.
 IMAGE_DESCRIPTION_TOKENS = 2048
+
+#: How much prose a scanned PDF may produce.
+#:
+#: Larger than a single image's budget because a scan is many pages and all of
+#: them have to come back in one reply — this text is the only record of the
+#: file, so anything the model leaves out can never be asked about.
+SCAN_DESCRIPTION_TOKENS = 8192
+
+#: The most that can be handed to a model inside one request.
+#:
+#: Gemini accepts a PDF as an inline part, which is what makes reading a scan
+#: possible with no OCR dependency, but the whole request has to fit in one
+#: message. `MAX_BYTES` allows a 20 MB document, so a large scan has to be
+#: declined rather than attempted — the alternative is the Files API, which
+#: means an upload-then-reference round trip for something a person is waiting
+#: on.
+INLINE_READ_BYTES = 15 * 1024 * 1024
 
 CHUNK_CHARS = 1200
 # Carried from the end of one chunk into the start of the next, so a sentence
@@ -225,6 +245,48 @@ _READ_IMAGE = (
 )
 
 
+#: Container formats whose text this module can read without a model.
+#:
+#: Only the modern zipped ones. The legacy binary formats are listed
+#: separately below precisely so the refusal can name them.
+OFFICE_SUFFIXES = (".docx", ".xlsx", ".pptx")
+
+#: OLE compound files: Word 97-2003 and Excel 97-2003.
+#:
+#: Refused rather than read. The libraries that open these are unmaintained or
+#: only partially correct, and a spreadsheet read wrongly is worse than one
+#: honestly declined — somebody would ask it a question and get a confident
+#: answer drawn from mangled text. The message says what to do instead, which
+#: is the one thing the person can act on.
+LEGACY_OFFICE_SUFFIXES = (".doc", ".xls", ".ppt")
+
+#: How many rows of a spreadsheet are read, per sheet.
+#:
+#: A workbook can hold a million rows and a question is almost never about row
+#: 400,000. The cap keeps one upload from producing a million chunks, and
+#: `details_partial` already exists to say the reading stopped early.
+MAX_SHEET_ROWS = 2_000
+
+
+#: What a scanned document is asked for.
+#:
+#: Transcription first and foremost, because a scan *is* text — somebody
+#: photographed a page of words — and the value is in the words rather than in
+#: a description of the paper. Written to produce prose in reading order so the
+#: chunker has paragraphs to split on, and to say when a passage cannot be made
+#: out rather than inventing a plausible reading of it, which on a bill or a
+#: prescription is the difference between useful and dangerous.
+_READ_SCAN = (
+    "This is a scanned document. Transcribe all of its text, in reading order, "
+    "as plain prose. Keep headings, labels, dates, amounts, reference numbers "
+    "and names exactly as written. Where a table appears, write each row on "
+    "one line. Describe any stamp, signature, photograph or diagram briefly, "
+    "in its place. If a passage is illegible, say so where it occurs rather "
+    "than guessing at it. Do not summarise and do not add anything that is "
+    "not on the page."
+)
+
+
 def is_image(filename: str) -> bool:
     return filename.lower().endswith(IMAGE_SUFFIXES)
 
@@ -235,15 +297,203 @@ def image_mime(filename: str) -> str:
     return _IMAGE_MIME.get(f".{suffix}", "image/png")
 
 
+def _read_docx(data: bytes) -> str:
+    """A Word document's words, in reading order.
+
+    Paragraphs and tables, because a table in a Word file is usually where the
+    numbers are — an invoice total, a schedule, a list of names — and dropping
+    them would make exactly the questions people ask unanswerable.
+
+    Joined on blank lines rather than single ones: the chunker splits on
+    paragraph breaks, so this is what gives a long document sensible seams
+    instead of arbitrary ones.
+    """
+    try:
+        document = DocxDocument(io.BytesIO(data))
+    except Exception as exc:
+        raise ValidationError("That Word document could not be opened.") from exc
+
+    parts: list[str] = [p.text for p in document.paragraphs]
+    for table in document.tables:
+        for row in table.rows:
+            cells = [cell.text.strip() for cell in row.cells]
+            if any(cells):
+                # Tab-separated, so a row stays one line and reads as a row.
+                parts.append("\t".join(cells))
+    return "\n\n".join(part for part in parts if part.strip())
+
+
+def _read_xlsx(data: bytes) -> str:
+    """A workbook's cells, sheet by sheet.
+
+    `data_only=True` asks for the last computed value rather than the formula.
+    A question about a spreadsheet is almost always about the number it shows,
+    and `=SUM(B2:B40)` is not an answer to "what is the total". The cost is
+    that a workbook saved by something which never computed its formulas reads
+    as empty, which is reported as a document with no text rather than as an
+    error.
+
+    Sheet names are included because they are often the only label on a figure
+    — "Q3" or "Salaries" is what makes a column of numbers mean something.
+    """
+    try:
+        workbook = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    except Exception as exc:
+        raise ValidationError("That spreadsheet could not be opened.") from exc
+
+    try:
+        parts: list[str] = []
+        for sheet in workbook.worksheets:
+            rows: list[str] = []
+            for index, row in enumerate(sheet.iter_rows(values_only=True)):
+                if index >= MAX_SHEET_ROWS:
+                    rows.append(f"[rows beyond the first {MAX_SHEET_ROWS} were not read]")
+                    break
+                cells = ["" if value is None else str(value).strip() for value in row]
+                if any(cells):
+                    rows.append("\t".join(cells))
+            if rows:
+                # One paragraph per sheet, headed by its name, so the chunker
+                # keeps a sheet together rather than splitting mid-table.
+                parts.append(f"Sheet: {sheet.title}\n" + "\n".join(rows))
+        return "\n\n".join(parts)
+    finally:
+        # read_only mode holds the zip open until this is called.
+        workbook.close()
+
+
+def _read_pptx(data: bytes) -> str:
+    """A deck's text, slide by slide.
+
+    Every shape that has text, plus speaker notes — which are frequently where
+    the actual argument of a slide lives, the slide itself being three words
+    and a picture.
+    """
+    try:
+        deck = Presentation(io.BytesIO(data))
+    except Exception as exc:
+        raise ValidationError("That presentation could not be opened.") from exc
+
+    parts: list[str] = []
+    for number, slide in enumerate(deck.slides, start=1):
+        lines: list[str] = []
+        for shape in slide.shapes:
+            text = getattr(shape, "text", "")
+            if text and text.strip():
+                lines.append(text.strip())
+        if slide.has_notes_slide:
+            notes = slide.notes_slide.notes_text_frame.text
+            if notes and notes.strip():
+                lines.append(f"Notes: {notes.strip()}")
+        if lines:
+            parts.append(f"Slide {number}\n" + "\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def _read_csv(data: bytes) -> str:
+    """Delimited text, read as text.
+
+    Deliberately not parsed into rows and columns with the `csv` module: the
+    text is going to be chunked and embedded, and a row is already a line.
+    Parsing and re-joining would only risk changing it. What this does need is
+    the same decoding tolerance as any other text file.
+    """
+    return _decode(data)
+
+
+def _decode(data: bytes) -> str:
+    """Bytes to text, trying the encodings people actually have.
+
+    The order and the guard both matter, and both exist because of a specific
+    way this can go wrong.
+
+    `utf-8-sig` before plain UTF-8, because a file Excel exported on Windows
+    starts with a byte-order mark and plain UTF-8 *succeeds* on it rather than
+    failing — it decodes the mark to U+FEFF and hands back text with an
+    invisible character on the front, which then sits at the start of the first
+    chunk and in its embedding. `utf-8-sig` strips a mark when there is one and
+    reads ordinary UTF-8 unchanged when there is not.
+
+    UTF-16 only when the file announces itself with a BOM. Notepad's "Unicode"
+    save produces it, so people do have such files. It is never tried
+    speculatively: UTF-16 decodes any even-length ASCII run into CJK nonsense
+    without complaining, so guessing it would corrupt ordinary text.
+
+    `cp1252` last, and its result is checked rather than trusted. A single-byte
+    encoding can decode very nearly anything, which makes it a poor way to find
+    out whether bytes are text at all — a UTF-16 document comes back as
+    mojibake studded with NUL characters instead of being refused. So a decode
+    containing NUL is rejected: no real text file holds one, and answering
+    questions from mojibake is worse than declining the file.
+    """
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            return data.decode("utf-16")
+        except UnicodeError:
+            # Announced UTF-16 and is not. Fall through rather than refuse
+            # here; the remaining attempts may still make sense of it.
+            pass
+
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if "\x00" in text:
+            # Decoded, but not as text. See the note above.
+            continue
+        return text
+
+    raise ValidationError("That file is not readable as text.")
+
+
+def needs_a_model(filename: str, text: str, size: int) -> bool:
+    """Whether a parsed file deserves a second attempt by something that sees.
+
+    Three conditions, and each is a cost or a correctness decision rather than
+    a detail:
+
+    - The parser found nothing. A file with a text layer has already been read,
+      and reading it again with a model would pay twice for one answer.
+    - It is a PDF. Everything else that reaches here either parsed or is a
+      format no model would do better with — a corrupt .docx is corrupt.
+    - It fits in one request. The model takes a PDF inline, so a file past
+      that is declined rather than attempted and timed out.
+
+    A predicate rather than three conditions inline in `ingest`, because this
+    is the rule that decides whether a request costs money, and it is worth
+    being able to state it exhaustively without a database.
+    """
+    if text.strip():
+        return False
+    if not filename.lower().endswith(".pdf"):
+        return False
+    return size <= INLINE_READ_BYTES
+
+
 def extract_text(filename: str, data: bytes) -> tuple[str, int | None]:
     """The document's words, and how many pages they came from.
 
-    PDFs and plain text only. A scanned PDF — pages that are images of words
-    rather than words — extracts to nothing, and that is reported as an empty
-    document rather than an error, because the file is fine and the problem is
-    that it needs OCR this does not do yet.
+    Pure and synchronous: everything here reads bytes with a library. Images go
+    a different way entirely — `DocumentService.ingest` hands them to a vision
+    model before reaching this — and a PDF that turns out to be a scan is
+    handed the same way afterwards, because by then the only thing that can
+    read it is a model.
+
+    A page count comes back only for PDFs. Nothing else here has pages in a
+    sense worth counting: a spreadsheet has sheets and a deck has slides, and
+    reporting either as "pages" on the card would be a small lie.
     """
     lowered = filename.lower()
+
+    # Named before anything tries to open them, so the message is about the
+    # format rather than about a zip that failed to parse.
+    if lowered.endswith(LEGACY_OFFICE_SUFFIXES):
+        suffix = lowered.rsplit(".", 1)[-1]
+        raise ValidationError(
+            f"Tok-Tok cannot read the older .{suffix} format. Open it and save "
+            f"it as .{suffix}x, then upload that."
+        )
 
     if lowered.endswith(".pdf"):
         try:
@@ -270,10 +520,19 @@ def extract_text(filename: str, data: bytes) -> tuple[str, int | None]:
         return "\n\n".join(parts), pages
 
     if lowered.endswith((".txt", ".md", ".markdown")):
-        try:
-            return data.decode("utf-8"), None
-        except UnicodeDecodeError as exc:
-            raise ValidationError("That file is not readable as text.") from exc
+        return _decode(data), None
+
+    if lowered.endswith(".csv"):
+        return _read_csv(data), None
+
+    if lowered.endswith(".docx"):
+        return _read_docx(data), None
+
+    if lowered.endswith(".xlsx"):
+        return _read_xlsx(data), None
+
+    if lowered.endswith(".pptx"):
+        return _read_pptx(data), None
 
     if is_image(lowered):
         # Reached only if something bypassed `DocumentService.ingest`, which
@@ -281,7 +540,10 @@ def extract_text(filename: str, data: bytes) -> tuple[str, int | None]:
         # explicitly so the message is about the route rather than the file.
         raise ValidationError("Images are read by the vision model, not by extract_text().")
 
-    raise ValidationError("Only PDF, text, Markdown and image files can be read.")
+    raise ValidationError(
+        "Tok-Tok can read PDFs, Word documents, spreadsheets, presentations, "
+        "text, Markdown, CSV and images."
+    )
 
 
 def chunk(text: str) -> list[str]:
@@ -331,7 +593,14 @@ class DocumentService:
         self.db = db
         self.llm = llm
 
-    async def ingest(self, *, owner_id: str, filename: str, data: bytes) -> Document:
+    async def ingest(
+        self,
+        *,
+        owner_id: str,
+        filename: str,
+        data: bytes,
+        attachment_id: str | None = None,
+    ) -> Document:
         """Read the file, remember it, and index it for questions.
 
         Done inline rather than queued. A person who has just uploaded a
@@ -339,6 +608,14 @@ class DocumentService:
         list with a spinner on it is a worse answer than fifteen seconds of
         honest work. The cost is a slow request; the cap on file size is what
         bounds it.
+
+        `attachment_id` is set when the file came from a message rather than
+        from the Documents screen, and it changes two things. The bytes stay in
+        object storage, so this document can be read again later — a direct
+        upload keeps only its text and can never be re-chunked. And the column
+        is unique, so it is also the record that this attachment has already
+        been analysed: `for_attachment` reads it to keep a second request from
+        paying for a second model call.
         """
         if not data:
             raise ValidationError("That file is empty.")
@@ -351,7 +628,7 @@ class DocumentService:
             # embedding, retrieval, the citations, the ability to answer
             # "this does not say" — is the same machinery, because by this
             # line the picture has become prose like any other document.
-            text = await self.llm.read_image(
+            text = await self.llm.read_file(
                 data,
                 mime_type=image_mime(filename),
                 instruction=_READ_IMAGE,
@@ -360,12 +637,32 @@ class DocumentService:
             pages = None
         else:
             text, pages = extract_text(filename, data)
+
+            # A scan: pages that are pictures of words. `extract_text` returns
+            # nothing for one, and nothing is what it used to stay — the
+            # document was stored with "It may be a scan" and could never be
+            # asked anything. A photographed bill or a posted-in form is
+            # exactly the kind of file people have, so it is worth a second
+            # attempt by something that can see.
+            #
+            # The same call that reads images, with the PDF's own mime type.
+            # No rasterising and no OCR dependency: the model takes a PDF part
+            # directly, and reading the whole file at once keeps text that
+            # runs across a page break together, which page images would cut.
+            if needs_a_model(filename, text, len(data)):
+                log.info("documents.reading_scan", pages=pages)
+                text = await self.llm.read_file(
+                    data,
+                    mime_type="application/pdf",
+                    instruction=_READ_SCAN,
+                    max_tokens=SCAN_DESCRIPTION_TOKENS,
+                )
         pieces = chunk(text)
 
         document = Document(
             id=new_id(),
             owner_id=owner_id,
-            attachment_id=None,
+            attachment_id=attachment_id,
             filename=filename[:255],
             page_count=pages,
             extracted_text=text or None,
@@ -464,13 +761,13 @@ class DocumentService:
             partial=document.details_partial,
         )
 
-    async def ask(self, *, owner_id: str, document_id: str, question: str) -> Answer:
+    async def ask(self, *, user_id: str, document_id: str, question: str) -> Answer:
         """Answer from this document, or say that it does not say."""
         question = question.strip()
         if not question:
             raise ValidationError("Ask a question first.")
 
-        document = await self.get(owner_id=owner_id, document_id=document_id)
+        document = await self.get(user_id=user_id, document_id=document_id)
         if document.status != "ready":
             raise ValidationError("That document is not ready to answer questions yet.")
 
@@ -527,14 +824,86 @@ class DocumentService:
         log.info("documents.answered", document_id=document.id, found=found, passages=len(passages))
         return Answer(found=found, answer=answer, quotes=quotes, passages=passages)
 
-    async def get(self, *, owner_id: str, document_id: str) -> Document:
-        """One document, if it belongs to this person.
+    async def for_attachment(self, *, attachment_id: str) -> Document | None:
+        """The analysis of this attachment, if one has been made.
 
-        Scoped by owner in the query rather than fetched and then checked, so
-        there is no path where a document is loaded for somebody who should
-        not see it — and a document belonging to somebody else is reported as
-        missing rather than forbidden, which reveals nothing about whether it
-        exists.
+        This is what keeps a second request free. Analysis is on demand — a
+        person taps "Understand this image" — and in a group several people
+        will tap it on the same picture. Reading it again each time would pay a
+        vision call per tap for an answer already stored, and `attachment_id`
+        is unique precisely so there can only ever be one.
+
+        Deliberately not filtered by owner. The first person to ask owns the
+        row, and everybody else in the conversation gets the same reading of
+        the same file they can all already see. Filtering here would mean a
+        second member paying for a duplicate analysis and getting a slightly
+        different wording of it — worse on both counts.
+
+        Access control is the caller's business and happens before this: the
+        attachment is only reachable through `MediaService.readable`, which
+        requires membership of the conversation it was sent to.
+        """
+        document: Document | None = await self.db.scalar(
+            select(Document).where(Document.attachment_id == attachment_id)
+        )
+        return document
+
+    async def get(self, *, user_id: str, document_id: str) -> Document:
+        """One document, if this person may read it.
+
+        `user_id`, not `owner_id`, and the rename is the point. There are two
+        ways to be allowed, and only one of them is ownership:
+
+        - the document was uploaded directly, in which case its owner is the
+          only person it was ever for;
+        - it is the reading of a file sent to a conversation, in which case
+          everybody in that conversation may read it. They can all already
+          open the message; a description of what is in it discloses nothing
+          the file does not.
+
+        Calling the parameter `owner_id` while admitting non-owners would be
+        misleading in exactly the direction that matters.
+
+        Both conditions are in the query rather than fetched and then checked,
+        which is the property the original version had and worth keeping: there
+        is no path where a document is loaded for somebody who should not see
+        it. A document somebody may not read is reported as missing rather than
+        forbidden, which reveals nothing about whether it exists.
+
+        The joins are outer because most documents have no attachment, and an
+        inner join would quietly make every direct upload unreadable.
+        """
+        document = await self.db.scalar(
+            select(Document)
+            .outerjoin(Attachment, Attachment.id == Document.attachment_id)
+            .outerjoin(Message, Message.id == Attachment.message_id)
+            .outerjoin(
+                ConversationMember,
+                and_(
+                    ConversationMember.conversation_id == Message.conversation_id,
+                    ConversationMember.user_id == user_id,
+                ),
+            )
+            .where(
+                Document.id == document_id,
+                or_(
+                    Document.owner_id == user_id,
+                    ConversationMember.user_id.is_not(None),
+                ),
+            )
+        )
+        if document is None:
+            raise NotFoundError("That document could not be found.")
+        return document
+
+    async def owned(self, *, owner_id: str, document_id: str) -> Document:
+        """One document, only if it belongs to this person.
+
+        Separate from `get` on purpose. `get` admits anybody in the
+        conversation, which is right for reading and wrong for anything that
+        changes or removes the thing — a member deleting the shared reading of
+        a file would take it away from everybody else, and widening `get`
+        without this would have granted exactly that by accident.
         """
         document = await self.db.scalar(
             select(Document).where(Document.id == document_id, Document.owner_id == owner_id)
@@ -544,9 +913,18 @@ class DocumentService:
         return document
 
     async def list_for(self, *, owner_id: str) -> list[Document]:
+        """The documents somebody uploaded to the Documents screen.
+
+        Readings of chat attachments are deliberately absent. They belong to
+        the conversation the file was sent to and are reached from the thread,
+        and listing them here would be wrong in two ways: a file somebody else
+        sent would appear among *your* documents, and in a group only whoever
+        happened to ask first would see it listed — an asymmetry that means
+        nothing to anybody.
+        """
         rows = await self.db.scalars(
             select(Document)
-            .where(Document.owner_id == owner_id)
+            .where(Document.owner_id == owner_id, Document.attachment_id.is_(None))
             .order_by(Document.created_at.desc())
         )
         return list(rows.all())
@@ -557,8 +935,23 @@ class DocumentService:
         The chunks go by cascade, and the extracted text goes with the row —
         which is the whole of what was kept, since the original file was never
         stored.
+
+        Owner-only, through `owned` rather than `get`: `get` admits anybody in
+        the conversation, and a member deleting the shared reading of a file
+        would take it away from everybody else.
+
+        And a reading that came from a message cannot be deleted here at all,
+        by its owner either. It is scoped to the conversation rather than to
+        the person who happened to ask for it first, so removing it
+        individually is both lossy for everyone else and pointless — the next
+        member to tap would simply pay for it again. It goes when the message
+        goes, by cascade from the attachment row.
         """
-        document = await self.get(owner_id=owner_id, document_id=document_id)
+        document = await self.owned(owner_id=owner_id, document_id=document_id)
+        if document.attachment_id is not None:
+            raise ValidationError(
+                "This was read from a file in a conversation. Delete the message to remove it."
+            )
         await self.db.execute(delete(Document).where(Document.id == document.id))
 
     async def count_chunks(self, document_id: str) -> int:

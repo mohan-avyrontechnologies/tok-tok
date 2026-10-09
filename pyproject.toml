@@ -75,7 +75,12 @@ mypy_path = "services/api:services/worker"
 exclude = ["infra/alembic/versions/"]
 
 [[tool.mypy.overrides]]
-module = ["socketio.*", "arq.*", "aioboto3.*", "botocore.*"]
+# openpyxl is the only one of the three document readers that ships no type
+# information — python-docx and python-pptx both carry `py.typed`, which is
+# why neither is listed. `types-openpyxl` exists but is maintained separately
+# from the runtime package and lags it, so silencing the import is the honest
+# option: the code around the call is annotated either way.
+module = ["socketio.*", "arq.*", "aioboto3.*", "botocore.*", "openpyxl.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

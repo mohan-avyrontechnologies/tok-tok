@@ -85,8 +85,8 @@ class FakeLlm:
     async def embed(self, texts: list[str], *, task: str = "document") -> list[list[float]]:
         raise AssertionError("translation must not embed")
 
-    async def read_image(
-        self, image: bytes, *, mime_type: str, instruction: str, max_tokens: int = 1024
+    async def read_file(
+        self, data: bytes, *, mime_type: str, instruction: str, max_tokens: int = 1024
     ) -> str:
         raise AssertionError("translation must not read images")
 

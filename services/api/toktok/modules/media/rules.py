@@ -22,17 +22,24 @@ AUDIO_TYPES = frozenset(
     {"audio/webm", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/wav", "audio/aac"}
 )
 
+#: Documents Tok-Tok will carry — and, now, read.
+#:
+#: The legacy binary Office formats were here and are gone: `application/msword`
+#: (.doc), `application/vnd.ms-excel` (.xls) and
+#: `application/vnd.ms-powerpoint` (.ppt). They were accepted as attachments
+#: while nothing in the product could extract a word from them, so somebody
+#: could send a .doc, see it arrive, and find that neither the thread nor the
+#: Documents section could say anything about it. `extract_text` refuses them
+#: by name with an instruction to re-save as .docx; removing them here is what
+#: stops one being accepted in the first place.
 DOCUMENT_TYPES = frozenset(
     {
         "application/pdf",
         "text/plain",
         "text/csv",
         "text/markdown",
-        "application/msword",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/vnd.ms-excel",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.ms-powerpoint",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     }
 )
@@ -64,11 +71,8 @@ EXTENSIONS: dict[str, str] = {
     "text/plain": "txt",
     "text/csv": "csv",
     "text/markdown": "md",
-    "application/msword": "doc",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-    "application/vnd.ms-excel": "xls",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-    "application/vnd.ms-powerpoint": "ppt",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
 }
 

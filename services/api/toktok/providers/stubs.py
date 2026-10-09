@@ -69,9 +69,9 @@ class StubLlmProvider:
 
         return [[0.0] * EMBEDDING_DIM for _ in texts]
 
-    async def read_image(
+    async def read_file(
         self,
-        image: bytes,
+        data: bytes,
         *,
         mime_type: str,
         instruction: str,
@@ -85,7 +85,7 @@ class StubLlmProvider:
         answers about the picture turned out to be fiction. Indexed, this
         marker is obvious in any search result that surfaces it.
         """
-        return "[no vision model configured, so this image was not read]"
+        return "[no vision model configured, so this data was not read]"
 
     async def read_audio(
         self,

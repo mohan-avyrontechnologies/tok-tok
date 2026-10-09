@@ -252,18 +252,18 @@ class GoogleLlmProvider:
             output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
         )
 
-    async def read_image(
+    async def read_file(
         self,
-        image: bytes,
+        data: bytes,
         *,
         mime_type: str,
         instruction: str,
         max_tokens: int = 1024,
     ) -> str:
-        """Look at the image and answer in prose.
+        """Look at the data and answer in prose.
 
         Prose rather than a structure: what comes back is chunked and
-        embedded exactly like a PDF's text, which is what makes an image
+        embedded exactly like a PDF's text, which is what makes an data
         answerable by the machinery documents already use.
 
         The bytes go inline rather than through the Files API. Images that
@@ -277,7 +277,7 @@ class GoogleLlmProvider:
                 contents=cast(
                     Any,
                     [
-                        types.Part.from_bytes(data=image, mime_type=mime_type),
+                        types.Part.from_bytes(data=data, mime_type=mime_type),
                         instruction,
                     ],
                 ),
@@ -299,7 +299,7 @@ class GoogleLlmProvider:
             # A safety block, or thinking that spent the budget. Empty is not
             # an answer: indexed, it would make the picture look like a blank
             # page, and nothing later could tell the difference.
-            raise ProviderError("Gemini returned nothing about that image.")
+            raise ProviderError("Gemini returned nothing about that data.")
         return text
 
     async def read_audio(

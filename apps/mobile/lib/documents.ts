@@ -75,6 +75,13 @@ const ACCEPTED = [
   'application/pdf',
   'text/plain',
   'text/markdown',
+  'text/csv',
+  // Word, Excel and PowerPoint, in their modern zipped forms only. The legacy
+  // binary ones are refused by name with an instruction to re-save, so there
+  // is no point offering them in a picker.
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   // Read by a vision model into prose, then chunked and answered exactly
   // like a document — so a screenshot can be asked what its error says.
   'image/png',
