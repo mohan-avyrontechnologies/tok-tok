@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
+from arq.constants import default_queue_name, health_check_key_suffix
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -20,6 +21,14 @@ from toktok.providers.registry import get_storage_provider
 from toktok.providers.s3 import S3StorageProvider
 
 log = get_logger(__name__)
+
+#: Where `arq` reports that a worker is alive.
+#:
+#: Derived from arq's own constants rather than written out, because the two
+#: halves are its to choose: neither this project nor `WorkerSettings` sets a
+#: queue name, so both sides use the default, and importing it means a future
+#: `queue_name` override cannot leave this check watching a key nobody writes.
+WORKER_HEALTH_KEY = f"{default_queue_name}{health_check_key_suffix}"
 
 router = APIRouter(tags=["health"])
 
@@ -85,7 +94,40 @@ async def ready(db: DbSession, redis: RedisDep, response: Response) -> ReadyResp
             return ReadyCheck(name="storage", ok=False, detail=fault)
         return ReadyCheck(name="storage", ok=True)
 
-    checks = await asyncio.gather(check_postgres(), check_redis(), check_storage())
+    async def check_worker() -> ReadyCheck:
+        """Whether anything is actually running the scheduled sweeps.
+
+        The sweeps are the only thing that fires a reminder or sends a push, and
+        an API with no worker behind it answers every request perfectly while
+        doing none of that. Nothing surfaced that before this check: `/health`
+        stays green, `/ready` was green, and the first symptom was somebody
+        noticing a reminder that never arrived.
+
+        `arq` writes `<queue>:health-check` every `health_check_interval`
+        seconds with a TTL one second longer, so the key's mere existence means
+        a worker has reported within the last half minute. That is a liveness
+        signal about a process this one cannot see, which is exactly what is
+        wanted — including when the worker is this same process, because an
+        embedded worker that failed to start leaves the key absent too.
+        """
+        try:
+            alive = await redis.exists(WORKER_HEALTH_KEY)
+        except Exception as exc:
+            # Redis itself is already reported by `check_redis`; saying it twice
+            # would make one outage look like two.
+            return ReadyCheck(name="worker", ok=False, detail=str(exc))
+
+        if alive:
+            return ReadyCheck(name="worker", ok=True)
+        return ReadyCheck(
+            name="worker",
+            ok=False,
+            detail=(
+                "no worker heartbeat in the last 30s, so reminders and pushes are not being swept"
+            ),
+        )
+
+    checks = await asyncio.gather(check_postgres(), check_redis(), check_storage(), check_worker())
     all_ok = all(check.ok for check in checks)
     if not all_ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

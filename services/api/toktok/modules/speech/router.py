@@ -15,6 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep
+from toktok.api.rate_limit import speak_rate_limit, translate_rate_limit
 from toktok.core import languages
 from toktok.modules.speech.schemas import (
     LanguageListResponse,
@@ -84,6 +85,7 @@ async def list_languages(settings: SettingsDep) -> LanguageListResponse:
 
 @router.post(
     "/messages/{message_id}/translate",
+    dependencies=[Depends(translate_rate_limit)],
     response_model=TranslatedMessage,
     summary="Read a message in your own language",
 )
@@ -100,6 +102,7 @@ async def translate_message(
 
 @router.post(
     "/messages/{message_id}/speak",
+    dependencies=[Depends(speak_rate_limit)],
     response_model=SpokenMessage,
     summary="Have a message read aloud",
 )

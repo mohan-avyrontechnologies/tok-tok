@@ -12,8 +12,28 @@ concurrency:
 env:
   TOKTOK_DATABASE_URL: postgresql+asyncpg://toktok:toktok@localhost:5432/toktok
   TOKTOK_REDIS_URL: redis://localhost:6379/0
+  # Real object storage, not the in-memory stub.
+  #
+  # This said `stub`, and the stub's presigned "URL" is the string
+  # `memory://upload` — so the nine tests in test_media.py that POST bytes to a
+  # ticket and read them back could not pass, and the backend job had been
+  # failing on them. The presigned round-trip is the whole point of those tests
+  # and is what every attachment on both clients now rests on, so the fix is to
+  # give CI the same MinIO the local stack runs rather than to skip the path.
+  #
+  # The credentials below are the local development values from
+  # infra/docker-compose.yml and match `config.py`'s defaults. They are not
+  # secrets: they authenticate a throwaway container that exists for the length
+  # of one job.
+  TOKTOK_STORAGE_DRIVER: s3
   TOKTOK_S3_ENDPOINT_URL: http://localhost:9000
-  TOKTOK_STORAGE_DRIVER: stub
+  TOKTOK_S3_PUBLIC_URL: http://localhost:9000
+  TOKTOK_S3_BUCKET: toktok-media
+  TOKTOK_S3_ACCESS_KEY: toktok
+  TOKTOK_S3_SECRET_KEY: toktok-secret
+  # Without this every integration test skips and the job passes having run
+  # only the unit suite — which is most of the backend's coverage gone, with
+  # a green tick on it.
   TOKTOK_TEST_INFRA: "1"
 
 jobs:
@@ -57,6 +77,37 @@ jobs:
             -c "CREATE EXTENSION IF NOT EXISTS vector;" \
             -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;" \
             -c "CREATE EXTENSION IF NOT EXISTS unaccent;"
+
+      # Started as a step rather than declared as a service container, because
+      # a service container cannot override the image's command and MinIO needs
+      # `server /data` to be one at all.
+      #
+      # The bucket is created here for the same reason the local stack has a
+      # `minio-init` container: the API does not create it, so without this
+      # every presigned upload fails with NoSuchBucket.
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=toktok \
+            -e MINIO_ROOT_PASSWORD=toktok-secret \
+            quay.io/minio/minio:latest server /data
+
+          # Readiness, not a fixed sleep: a sleep long enough to be safe is
+          # longer than this takes, and one short enough to be quick is a
+          # flake.
+          for _ in $(seq 1 60); do
+            if curl -sf http://localhost:9000/minio/health/live >/dev/null; then
+              echo "minio is up"; break
+            fi
+            sleep 1
+          done
+          curl -sf http://localhost:9000/minio/health/live >/dev/null \
+            || { echo "minio did not become healthy"; docker logs minio; exit 1; }
+
+          docker run --rm --network host quay.io/minio/mc:latest sh -c "
+            mc alias set ci http://localhost:9000 toktok toktok-secret &&
+            mc mb --ignore-existing ci/toktok-media
+          "
 
       - name: Lint
         run: uv run ruff check .
@@ -109,6 +160,17 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      # The mobile suite, which had never run here.
+      #
+      # `turbo run test` resolves to exactly one workspace — @toktok/mobile's
+      # jest — because it is the only one with a `test` script. Those are
+      # logic-only tests by design (see apps/mobile/jest.config.js): the rules
+      # for who may manage a group, what a system message says in three
+      # languages, which messages may be edited, how a deep link is parsed, and
+      # what Tok-Tok will accept as an attachment. All of it was gating nothing.
+      - name: Test
+        run: npm run test
 
       - name: Build web
         run: npm run build --workspace @toktok/web

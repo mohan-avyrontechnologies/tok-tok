@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -57,12 +58,51 @@ STUB_DRIVER = "stub"
 #: `env_prefix` plus the field, so deriving it cannot drift from the setting it
 #: describes.
 #:
-#: Deliberately not guarded here. `storage_driver` defaults to `s3` and its
-#: stub is in-memory, so it fails loudly on the first restart rather than
-#: quietly. `llm_driver` and `push_driver` are both declared explicitly in
-#: `render.yaml` and are equally dangerous as stubs — they are left out only
-#: because this guard was scoped to three drivers, and each is one entry.
-GUARDED_DRIVERS: tuple[str, ...] = ("asr_driver", "tts_driver", "translation_driver")
+#: `storage_driver` is deliberately absent: it defaults to `s3` and its stub is
+#: in-memory, so it fails loudly on the first restart rather than quietly.
+#:
+#: Everything else that defaults to `stub` is here now. The three AI drivers
+#: were the original scope; `mail_driver` and the two below were "left out only
+#: because this guard was scoped to three drivers", which was a reason to widen
+#: it rather than a reason they were safe.
+#:
+#: `mail_driver` is the worst of them and the reason this list grew. A stub mail
+#: provider does not merely invent output — `POST /v1/auth/password/forgot`
+#: answers 202 whether or not the address exists, deliberately, so that it
+#: cannot be used to enumerate accounts. That same silence means a stubbed relay
+#: is indistinguishable from a working one from outside: both clients say a link
+#: is on its way, and nobody can ever reset a password. The stub also *logs the
+#: link*, which is the credential, so a stub in a deployed environment is an
+#: account-takeover vector sitting in the log aggregator.
+GUARDED_DRIVERS: tuple[str, ...] = (
+    "asr_driver",
+    "tts_driver",
+    "translation_driver",
+    "mail_driver",
+    "push_driver",
+    "llm_driver",
+)
+
+#: Hostnames that mean "this machine", and so cannot be right in a deployment.
+#:
+#: `10.0.2.2` is in here because it is the Android emulator's alias for the host
+#: loopback — `apps/mobile/lib/config.ts` uses it as its development default, and
+#: it is exactly as unreachable from a server as `localhost` is.
+_LOCAL_HOSTS: frozenset[str] = frozenset(
+    {"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]", "10.0.2.2", "host.docker.internal"}
+)
+
+
+def _is_loopback(url: str) -> bool:
+    """Whether a URL points back at the machine serving it.
+
+    Parsed rather than matched as a substring: a legitimate production host can
+    contain the word "local" (``toktok.localgov.in``), and refusing to boot over
+    that would be a worse failure than the one this prevents.
+    """
+    host = urlsplit(url).hostname
+    return host is not None and host.lower() in _LOCAL_HOSTS
+
 
 Environment = Literal["local", "test", "staging", "production"]
 ProviderDriver = Literal["stub", "anthropic", "google", "sarvam", "firebase", "s3", "smtp"]
@@ -282,6 +322,23 @@ class Settings(BaseSettings):
     # means no push and no reminders. See toktok/embedded_worker.py.
     run_worker_in_api: bool = False
 
+    #: Asserts that a standalone worker service is deployed and running.
+    #:
+    #: Nothing can detect this from inside the API — a worker is a different
+    #: process, possibly on a different host — so it is an assertion by whoever
+    #: configured the deployment rather than a discovered fact. It exists
+    #: because the dangerous arrangement is not two workers but *none*, and
+    #: none is completely silent: the API serves traffic, `/health` is green,
+    #: and no reminder ever fires.
+    #:
+    #: Two workers, for the record, are merely wasteful rather than harmful.
+    #: `arq.cron` defaults to `unique=True` and enqueues each scheduled run
+    #: under the job id `<name>:<next_run_ms>`, so a second worker's attempt at
+    #: the same instant is rejected by Redis and the sweep still runs once.
+    #: That is worth writing down because it is the opposite of what one would
+    #: assume, and it is why this is a guard against zero rather than two.
+    external_worker: bool = False
+
     # --- the obligation engine ---
     # Which of the two commitment paths delivers. One setting, both paths, and
     # deliberately not two: with both on, the same person is nudged twice about
@@ -465,9 +522,68 @@ class Settings(BaseSettings):
                     f"{self.env!r}. A stub provider returns placeholder output "
                     f"instead of failing, so there is no symptom to notice — the "
                     f"transcript, translation or spoken audio is simply invented "
-                    f"and the request succeeds. Set "
+                    f"and the request succeeds, the notification is dropped, or "
+                    f"the mail is written to the log instead of sent. Set "
                     f"{'it' if len(stubbed) == 1 else 'each of them'} to a real "
                     f"driver, with the matching API key."
+                )
+
+            # Mail, once it is real, needs somewhere to send from and to point
+            # at. Checked at boot rather than on the first password reset: the
+            # SMTP adapter refuses to construct without these, but that failure
+            # arrives when somebody is already locked out and waiting, and the
+            # forgot-password endpoint answers 202 regardless — so nothing would
+            # surface it.
+            if self.mail_driver == "smtp":
+                # Case-folded, like `_is_loopback` does: `LocalHost` resolves to
+                # the same machine, and a guard that a capitalisation walks past
+                # is not a guard.
+                if not self.smtp_host or self.smtp_host.strip().lower() in _LOCAL_HOSTS:
+                    raise ValueError(
+                        f"TOKTOK_SMTP_HOST is {self.smtp_host!r}, which is this "
+                        f"machine. Set it to the relay that will actually carry "
+                        f"password-reset mail."
+                    )
+                if not self.mail_from or self.mail_from.strip().lower().endswith(".local"):
+                    raise ValueError(
+                        f"TOKTOK_MAIL_FROM is {self.mail_from!r}. A relay will "
+                        f"refuse a message without an envelope sender, and most "
+                        f"refuse one whose domain they do not host."
+                    )
+
+            # Exactly one worker arrangement, stated rather than inferred.
+            #
+            # Neither is the failure that matters: the scheduled sweeps are the
+            # only thing that fires a reminder or sends a push, and an API with
+            # no worker behind it serves every request perfectly while doing
+            # none of that. There is no symptom until somebody notices a
+            # reminder that never arrived, by which time it is hours late.
+            #
+            # Both is not harmful — see `external_worker` — but it is still a
+            # configuration nobody chose, so it is refused and has to be
+            # resolved deliberately.
+            if self.run_worker_in_api == self.external_worker:
+                arrangement = "both" if self.run_worker_in_api else "neither"
+                raise ValueError(
+                    f"TOKTOK_RUN_WORKER_IN_API and TOKTOK_EXTERNAL_WORKER are "
+                    f"{arrangement} set, so it is not clear what runs the "
+                    f"reminder and obligation sweeps. Set exactly one: "
+                    f"TOKTOK_RUN_WORKER_IN_API=true to host the queue inside "
+                    f"this process, or TOKTOK_EXTERNAL_WORKER=true to assert "
+                    f"that the toktok-worker service is deployed. With neither, "
+                    f"nothing is swept and no reminder ever fires."
+                )
+
+            # A reset link is only useful if it points at the deployed web app.
+            # Left at the default it points at the operator's own laptop, so
+            # every link in every reset mail is dead — and nothing reports it,
+            # because sending succeeded.
+            if _is_loopback(self.web_base_url):
+                raise ValueError(
+                    f"TOKTOK_WEB_BASE_URL is {self.web_base_url!r}, which is "
+                    f"this machine. Password-reset links are built from it, so "
+                    f"set it to the deployed web origin — the same one in "
+                    f"TOKTOK_CORS_ORIGINS."
                 )
         return self
 

@@ -188,9 +188,7 @@ class TestALongRecording:
     treats a long recording as a suspicious one.
     """
 
-    async def test_a_twenty_minute_recording_keeps_its_duration(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_twenty_minute_recording_keeps_its_duration(self, client: AsyncClient) -> None:
         session = await register(client)
         twenty_minutes = 20 * 60 * 1000 + 5_000
 
@@ -282,9 +280,7 @@ class TestAnImportedCall:
         assert len(body["action_items"]) == 2
         assert body["duration_ms"] is None
 
-    async def test_an_imported_call_keeps_the_name_it_was_given(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_an_imported_call_keeps_the_name_it_was_given(self, client: AsyncClient) -> None:
         """The filename carried who and when; the import passes it through.
 
         A call named "Meeting - 29 Nov, 2:14 pm" by the server's own default
@@ -307,9 +303,7 @@ class TestAnImportedCall:
         assert started.status_code == 201, started.text
         assert started.json()["recording"]["title"] == "Priya 251129 143512"
 
-    async def test_calls_can_be_listed_apart_from_meetings(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_calls_can_be_listed_apart_from_meetings(self, client: AsyncClient) -> None:
         """What the Calls filter on both clients actually asks for."""
         session = await register(client)
         meeting = await a_recording(client, session, kind="meeting")
@@ -366,9 +360,7 @@ class TestReadingItAgain:
 
         # Gemini was busy.
         await transcribe(started["id"], FakeLlm(transcript=ProviderError("Gemini is busy.")))
-        failed = await client.get(
-            f"/v1/recordings/{started['id']}", headers=auth_headers(session)
-        )
+        failed = await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
         assert failed.json()["status"] == "failed"
 
         again = await client.post(
@@ -381,17 +373,13 @@ class TestReadingItAgain:
 
         await transcribe(started["id"], FakeLlm())
 
-        full = await client.get(
-            f"/v1/recordings/{started['id']}", headers=auth_headers(session)
-        )
+        full = await client.get(f"/v1/recordings/{started['id']}", headers=auth_headers(session))
         body = full.json()
         assert body["status"] == "ready"
         assert "migration" in body["transcript"]
         assert body["summary"]
 
-    async def test_a_recording_stranded_at_pending_is_rescued(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_recording_stranded_at_pending_is_rescued(self, client: AsyncClient) -> None:
         """Upload landed, attach never did.
 
         The app was killed between the two, or the token expired, or the
@@ -422,9 +410,7 @@ class TestReadingItAgain:
         assert upload.status_code in (200, 204)
 
         # Deliberately no /attach — this is the crash.
-        stranded = await client.get(
-            f"/v1/recordings/{recording_id}", headers=auth_headers(session)
-        )
+        stranded = await client.get(f"/v1/recordings/{recording_id}", headers=auth_headers(session))
         assert stranded.json()["status"] == "pending"
 
         rescued = await client.post(
@@ -437,9 +423,7 @@ class TestReadingItAgain:
 
         await transcribe(recording_id, FakeLlm())
 
-        full = await client.get(
-            f"/v1/recordings/{recording_id}", headers=auth_headers(session)
-        )
+        full = await client.get(f"/v1/recordings/{recording_id}", headers=auth_headers(session))
         assert full.json()["status"] == "ready"
 
     async def test_a_recording_whose_upload_never_landed_is_refused(
@@ -469,9 +453,7 @@ class TestReadingItAgain:
         assert refused.status_code == 422, refused.text
         assert "never finished uploading" in refused.text
 
-    async def test_a_stuck_transcribing_row_can_be_rescued(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_stuck_transcribing_row_can_be_rescued(self, client: AsyncClient) -> None:
         """A worker that died mid-job.
 
         Refusing here would make `transcribing` the one state with no way
@@ -490,9 +472,7 @@ class TestReadingItAgain:
         assert again.status_code == 200, again.text
         assert again.json()["status"] == "transcribing"
 
-    async def test_somebody_else_cannot_retry_your_recording(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_somebody_else_cannot_retry_your_recording(self, client: AsyncClient) -> None:
         session = await register(client)
         started = await a_recording(client, session)
         intruder = await register(client, email="intruder-retry@example.com")

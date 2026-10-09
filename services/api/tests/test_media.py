@@ -14,6 +14,7 @@ import pytest
 from httpx import AsyncClient
 
 from tests.conftest import auth_headers, open_direct, register
+from toktok.api.rate_limit import upload_ticket_rate_limit
 from toktok.modules.media.rules import MAX_BYTES
 
 pytestmark = pytest.mark.integration
@@ -24,6 +25,9 @@ PNG_BYTES = bytes.fromhex(
     "01f15c4890000000d49444154789c6360000002000100050001"
     "0a2db4000000000049454e44ae426082"
 )
+#: One past this is refused, which is what `TestTicketsAreRationed` checks.
+UPLOAD_TICKETS_PER_WINDOW = upload_ticket_rate_limit.limit
+
 PDF_BYTES = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
 
 
@@ -524,3 +528,32 @@ class TestDownloads:
             f"/v1/media/attachments/{attachment_id}/url", headers=auth_headers(abhilash)
         )
         assert gone.status_code == 404
+
+
+class TestTicketsAreRationed:
+    async def test_minting_tickets_in_a_loop_is_refused(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """An upload ticket is permission to put bytes in storage.
+
+        The bytes never pass through the API, so nothing in the request path
+        would notice a client minting tickets in a loop — and every one that
+        gets used costs storage. This endpoint had no limit at all.
+
+        Proven through the route rather than against the limiter, because what
+        can silently go wrong is the dependency not being attached: the unit
+        tests in test_rate_limit.py assert which limiter each endpoint should
+        use, and none of them would notice a `dependencies=[...]` that was
+        never added.
+        """
+        abhilash, _, conversation_id = await two_people(client, second_device)
+
+        statuses = set()
+        # One past the limit. The window is five minutes, so these all land in
+        # the same bucket however fast the suite runs.
+        for _ in range(UPLOAD_TICKETS_PER_WINDOW + 1):
+            response = await ticket(client, abhilash, conversation_id, "image/png", 1_000)
+            statuses.add(response.status_code)
+
+        assert 201 in statuses, "ordinary ticket requests must still succeed"
+        assert 429 in statuses, "a loop must eventually be refused"

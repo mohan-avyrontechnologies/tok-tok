@@ -29,6 +29,23 @@ REAL_DRIVERS: dict[str, Any] = {
     "asr_driver": "sarvam",
     "tts_driver": "sarvam",
     "translation_driver": "sarvam",
+    "mail_driver": "smtp",
+    "push_driver": "firebase",
+    "llm_driver": "google",
+}
+
+#: What a real relay and a deployed front end look like.
+#:
+#: Separate from `REAL_DRIVERS` because these are not drivers: choosing `smtp`
+#: is only half the configuration, and the other half is where to send from and
+#: what a reset link should point at.
+REAL_DELIVERY: dict[str, Any] = {
+    "smtp_host": "smtp.relay.example.com",
+    "mail_from": "no-reply@toktok.example.com",
+    "web_base_url": "https://toktok.example.com",
+    # One worker arrangement, because the guard refuses "neither" and the
+    # deployed blueprint hosts the queue inside the API.
+    "run_worker_in_api": True,
 }
 
 
@@ -39,7 +56,12 @@ def production(**overrides: Any) -> Settings:
     restating the four unrelated values it needs to get past validation — and
     so a guard added later is one change here instead of one per call site.
     """
-    base: dict[str, Any] = {"env": "production", "jwt_secret": GOOD_SECRET, **REAL_DRIVERS}
+    base: dict[str, Any] = {
+        "env": "production",
+        "jwt_secret": GOOD_SECRET,
+        **REAL_DRIVERS,
+        **REAL_DELIVERY,
+    }
     return build(**{**base, **overrides})
 
 
@@ -96,11 +118,31 @@ class TestNoStubProvidersInProduction:
             ("asr_driver", "TOKTOK_ASR_DRIVER"),
             ("tts_driver", "TOKTOK_TTS_DRIVER"),
             ("translation_driver", "TOKTOK_TRANSLATION_DRIVER"),
+            ("mail_driver", "TOKTOK_MAIL_DRIVER"),
+            ("push_driver", "TOKTOK_PUSH_DRIVER"),
+            ("llm_driver", "TOKTOK_LLM_DRIVER"),
         ],
     )
     def test_rejects_each_stub_driver(self, env: str, field: str, variable: str) -> None:
         with pytest.raises(ValidationError, match=variable):
             production(env=env, **{field: "stub"})
+
+    def test_guards_every_driver_that_defaults_to_stub(self) -> None:
+        """The list is the whole point, so an unguarded stub default is a bug.
+
+        `storage_driver` is the one exception and has to stay one: it defaults
+        to `s3`, so it is not a stub default at all, and its in-memory stub
+        fails loudly on the first restart rather than quietly.
+        """
+        defaults_to_stub = {
+            name
+            for name, field in Settings.model_fields.items()
+            if name.endswith("_driver") and field.default == "stub"
+        }
+        assert defaults_to_stub == set(GUARDED_DRIVERS), (
+            "a driver defaulting to 'stub' is not in GUARDED_DRIVERS, so a "
+            "deployment can run it with no symptom"
+        )
 
     @pytest.mark.parametrize("env", ["local", "test"])
     def test_development_environments_still_run_keyless(self, env: str) -> None:
@@ -109,6 +151,7 @@ class TestNoStubProvidersInProduction:
         assert settings.asr_driver == "stub"
         assert settings.tts_driver == "stub"
         assert settings.translation_driver == "stub"
+        assert settings.mail_driver == "stub"
 
     def test_accepts_production_with_sarvam_asr(self) -> None:
         settings = production()
@@ -129,6 +172,9 @@ class TestNoStubProvidersInProduction:
             "TOKTOK_ASR_DRIVER",
             "TOKTOK_TTS_DRIVER",
             "TOKTOK_TRANSLATION_DRIVER",
+            "TOKTOK_MAIL_DRIVER",
+            "TOKTOK_PUSH_DRIVER",
+            "TOKTOK_LLM_DRIVER",
         ):
             assert variable in message, variable
 
@@ -141,7 +187,7 @@ class TestNoStubProvidersInProduction:
         assert "stub" in message
         # The environment is named, because the same value is correct locally.
         assert "production" in message
-        # And the other two, correctly configured, are not blamed.
+        # And the others, correctly configured, are not blamed.
         assert "TOKTOK_TTS_DRIVER" not in message
 
     def test_a_weak_secret_is_reported_before_an_unconfigured_vendor(self) -> None:
@@ -153,16 +199,162 @@ class TestNoStubProvidersInProduction:
         with pytest.raises(ValidationError, match="development placeholder"):
             build(env="production")
 
-    def test_storage_and_llm_drivers_are_not_guarded(self) -> None:
+    def test_only_storage_is_left_unguarded(self) -> None:
         """Scope, written down. Changing it should break this test deliberately.
 
-        `storage_driver`'s stub is in-memory and fails loudly on the first
-        restart. `llm_driver` and `push_driver` are declared explicitly in
-        `render.yaml`; guarding them is one entry each in `GUARDED_DRIVERS`.
+        It did: this previously asserted that `llm_driver` and `push_driver`
+        were out of scope, on the grounds that they are declared explicitly in
+        `render.yaml`. That is a reason they are usually set, not a reason an
+        unset one would be noticed — so they are guarded now, along with
+        `mail_driver`.
+
+        `storage_driver` is the one that stays out, and for a different reason
+        entirely: it does not default to `stub`, and its in-memory stub loses
+        every object on restart, so it fails loudly rather than quietly.
         """
-        assert GUARDED_DRIVERS == ("asr_driver", "tts_driver", "translation_driver")
-        settings = production(llm_driver="stub", push_driver="stub")
-        assert settings.llm_driver == "stub"
+        assert "storage_driver" not in GUARDED_DRIVERS
+        assert Settings.model_fields["storage_driver"].default == "s3"
+
+
+class TestMailIsRealBeforeAnybodyNeedsIt:
+    """A deployment that cannot send mail must not start.
+
+    This is the one guard whose absence has no symptom at all.
+    `POST /v1/auth/password/forgot` answers 202 whether or not the address
+    exists — deliberately, so it cannot be used to enumerate accounts — and
+    both clients say a link is on its way. So a stubbed or misdirected relay
+    looks exactly like a working one from outside, and the only person who
+    finds out is somebody already locked out of their account.
+
+    The SMTP adapter does refuse to construct without a host or sender, but
+    that failure arrives on the first reset attempt rather than at boot, which
+    is far too late to be useful.
+    """
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_refuses_a_relay_on_this_machine(self, env: str) -> None:
+        with pytest.raises(ValidationError, match="TOKTOK_SMTP_HOST"):
+            production(env=env, smtp_host="localhost")
+
+    def test_refuses_a_missing_relay(self) -> None:
+        with pytest.raises(ValidationError, match="TOKTOK_SMTP_HOST"):
+            production(smtp_host=None)
+
+    def test_refuses_the_placeholder_sender(self) -> None:
+        """`no-reply@toktok.local` is the development default; no relay hosts it."""
+        with pytest.raises(ValidationError, match="TOKTOK_MAIL_FROM"):
+            production(mail_from="no-reply@toktok.local")
+
+    @pytest.mark.parametrize("host", ["LocalHost", "LOCALHOST", "  localhost  "])
+    def test_capitalisation_does_not_walk_past_the_relay_check(self, host: str) -> None:
+        """A guard a different spelling gets past is not a guard.
+
+        `_is_loopback` case-folds, so this one has to as well — otherwise
+        `TOKTOK_SMTP_HOST=LocalHost` boots happily and sends nothing.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_SMTP_HOST"):
+            production(smtp_host=host)
+
+    @pytest.mark.parametrize("sender", ["no-reply@toktok.LOCAL", "No-Reply@TokTok.Local"])
+    def test_capitalisation_does_not_walk_past_the_sender_check(self, sender: str) -> None:
+        with pytest.raises(ValidationError, match="TOKTOK_MAIL_FROM"):
+            production(mail_from=sender)
+
+    def test_does_not_ask_for_a_relay_when_mail_is_stubbed_locally(self) -> None:
+        """The checks are about a real relay, so they only apply to one."""
+        settings = build(env="local")
+        assert settings.mail_driver == "stub"
+        assert settings.smtp_host == "localhost"
+
+    def test_accepts_a_real_relay(self) -> None:
+        settings = production()
+        assert settings.mail_driver == "smtp"
+        assert settings.smtp_host == "smtp.relay.example.com"
+
+
+class TestExactlyOneWorkerArrangement:
+    """Something has to run the sweeps, and the guard is what says so.
+
+    The scheduled sweeps are the only thing that fires a reminder or sends a
+    push. An API deployed with no worker behind it serves every request
+    perfectly, keeps `/health` green, and quietly never reminds anybody — so
+    the arrangement is asserted at boot rather than discovered weeks later.
+    """
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_refuses_no_worker_at_all(self, env: str) -> None:
+        """The dangerous one. Both flags false means nothing sweeps."""
+        with pytest.raises(ValidationError, match="neither"):
+            production(env=env, run_worker_in_api=False, external_worker=False)
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_refuses_an_unchosen_double(self, env: str) -> None:
+        """Not harmful, but nobody chose it.
+
+        Two workers do not double-deliver: `arq.cron` defaults to
+        `unique=True` and enqueues each run as `<name>:<next_run_ms>`, so the
+        second worker's attempt at the same instant is rejected by Redis. It is
+        refused because it is a configuration that happened rather than one
+        somebody decided.
+        """
+        with pytest.raises(ValidationError, match="both"):
+            production(env=env, run_worker_in_api=True, external_worker=True)
+
+    def test_accepts_the_queue_inside_the_api(self) -> None:
+        settings = production(run_worker_in_api=True, external_worker=False)
+        assert settings.run_worker_in_api is True
+
+    def test_accepts_a_standalone_worker(self) -> None:
+        settings = production(run_worker_in_api=False, external_worker=True)
+        assert settings.external_worker is True
+
+    def test_local_development_is_not_interrogated(self) -> None:
+        """A fresh clone has no worker and should not need to say so."""
+        settings = build(env="local")
+        assert settings.run_worker_in_api is False
+        assert settings.external_worker is False
+
+
+class TestResetLinksPointAtTheDeployedWeb:
+    """A reset link built from the default points at the operator's laptop.
+
+    Sending succeeds, so nothing reports it; every link in every reset mail is
+    simply dead. `credentials.py` builds the URL from `web_base_url`, which is
+    the only thing that decides this.
+    """
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+            # The Android emulator's alias for the host loopback, which is the
+            # mobile app's development default and just as unreachable here.
+            "http://10.0.2.2:3000",
+            "http://host.docker.internal:3000",
+        ],
+    )
+    def test_refuses_a_loopback_web_url(self, url: str) -> None:
+        with pytest.raises(ValidationError, match="TOKTOK_WEB_BASE_URL"):
+            production(web_base_url=url)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://toktok.example.com",
+            # Contains "local" but is a real host. Matching on the substring
+            # rather than parsing the hostname would refuse to boot over this,
+            # which is a worse failure than the one being prevented.
+            "https://toktok.localgov.in",
+            "https://localhost.example.com",
+        ],
+    )
+    def test_accepts_a_real_web_url(self, url: str) -> None:
+        assert production(web_base_url=url).web_base_url == url
+
+    def test_local_development_keeps_its_default(self) -> None:
+        assert build(env="local").web_base_url == "http://localhost:3000"
 
 
 class TestCorsOrigins:

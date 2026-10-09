@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, status
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep
+from toktok.api.rate_limit import upload_ticket_rate_limit
 from toktok.modules.media.schemas import DownloadUrl, UploadTicket, UploadTicketRequest
 from toktok.modules.media.service import MediaService
 from toktok.providers.interfaces import StorageProvider
@@ -31,6 +32,7 @@ ServiceDep = Annotated[MediaService, Depends(_service)]
 
 @router.post(
     "/conversations/{conversation_id}/uploads",
+    dependencies=[Depends(upload_ticket_rate_limit)],
     response_model=UploadTicket,
     status_code=status.HTTP_201_CREATED,
     summary="Get a ticket to upload a file straight to storage",

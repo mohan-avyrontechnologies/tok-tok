@@ -16,6 +16,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
 from toktok.api.deps import CurrentUserId, DbSession
+from toktok.api.rate_limit import (
+    recording_ingest_rate_limit,
+    recording_rework_rate_limit,
+    recording_start_rate_limit,
+)
 from toktok.db.models import Recording
 from toktok.jobs import TRANSCRIBE_RECORDING, enqueue
 from toktok.modules.obligations.schemas import ObligationListResponse, ObligationOut
@@ -86,6 +91,7 @@ def _out(recording: Recording, *, full: bool) -> RecordingOut:
 
 @router.post(
     "",
+    dependencies=[Depends(recording_start_rate_limit)],
     response_model=StartRecordingResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Start a recording and get somewhere to put the audio",
@@ -118,6 +124,7 @@ async def start_recording(
 
 @router.post(
     "/{recording_id}/attach",
+    dependencies=[Depends(recording_ingest_rate_limit)],
     response_model=RecordingOut,
     summary="The audio has landed; read it",
 )
@@ -141,6 +148,7 @@ async def attach_recording(
 
 @router.post(
     "/{recording_id}/retry",
+    dependencies=[Depends(recording_rework_rate_limit)],
     response_model=RecordingOut,
     summary="Read a recording again",
 )
@@ -165,6 +173,7 @@ async def retry_recording(
 
 @router.post(
     "/{recording_id}/translate",
+    dependencies=[Depends(recording_rework_rate_limit)],
     response_model=RecordingOut,
     summary="Read it in another language",
 )

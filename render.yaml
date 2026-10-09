@@ -83,16 +83,26 @@ services:
       - key: TOKTOK_S3_SECRET_KEY
         sync: false
       # --- background work ---
-      # The worker runs inside this process. Render has no free tier for
-      # background workers, so the separate `toktok-worker` service the block
-      # below describes cannot be created on a free account — and without a
-      # worker there is no push and no reminder sweep at all.
+      # Exactly one of the next two is true, and the API refuses to boot
+      # otherwise. "Neither" is the arrangement that matters: the scheduled
+      # sweeps are the only thing that fires a reminder or sends a push, so an
+      # API with no worker behind it serves every request perfectly and never
+      # reminds anybody. `/ready` carries a `worker` check now, so that state
+      # is visible instead of silent.
       #
-      # Set this to false and deploy the worker separately as soon as there is
-      # a plan for it; nothing else changes. See toktok/embedded_worker.py for
-      # what the arrangement costs.
+      # The queue runs inside this process because Render has no free tier for
+      # background workers — the `toktok-worker` service further down is
+      # commented out for that reason, not merely left undeployed.
+      #
+      # To move the queue out: uncomment that block, give it a paid plan, set
+      # this to "false" and TOKTOK_EXTERNAL_WORKER to "true". Nothing else
+      # changes. See toktok/embedded_worker.py for what hosting it here costs.
       - key: TOKTOK_RUN_WORKER_IN_API
         value: "true"
+      # Declared rather than left to its default, because the whole point of
+      # the pair is that the arrangement is written down.
+      - key: TOKTOK_EXTERNAL_WORKER
+        value: "false"
       # --- push ---
       # Lives here rather than on the worker for as long as the worker lives
       # here. The credential belongs in the process that sends.
@@ -182,159 +192,225 @@ services:
       - key: TOKTOK_ANTHROPIC_API_KEY
         sync: false
 
+      # --- mail: password reset, and nothing else yet ---
+      #
+      # This block was missing entirely, and its absence had no symptom. Every
+      # setting below defaults to something that works against the Mailpit
+      # container in `infra/docker-compose.yml`, so a deployment with none of
+      # them set runs `TOKTOK_MAIL_DRIVER=stub` pointed at port 1025 on itself.
+      # `POST /v1/auth/password/forgot` answers 202 whether or not it knows the
+      # address — deliberately, so it cannot be used to enumerate accounts — so
+      # both clients said a link was on its way and nobody could ever reset a
+      # password. The stub also writes the reset link, which *is* the
+      # credential, into the log.
+      #
+      # `TOKTOK_MAIL_DRIVER` is in `GUARDED_DRIVERS` now, so a deploy that
+      # leaves it unset does not start. The three below are checked at boot too
+      # rather than on the first reset attempt, which would be a message
+      # nobody sees while somebody sits locked out.
+      - key: TOKTOK_MAIL_DRIVER
+        value: smtp
+      # The relay's hostname — `smtp.resend.com`, `email-smtp.<region>.
+      # amazonaws.com`, `smtp.postmarkapp.com`, whichever account exists. The
+      # guard refuses `localhost` here.
+      - key: TOKTOK_SMTP_HOST
+        sync: false
+      # 587 for STARTTLS, which is what every managed relay wants. 465 is
+      # implicit TLS and is not what the adapter speaks.
+      - key: TOKTOK_SMTP_PORT
+        value: "587"
+      # On, and not optional on a public network: this connection carries a
+      # password-reset link in its body.
+      - key: TOKTOK_SMTP_USE_TLS
+        value: "true"
+      # Supplied through Render's environment editor, never here. Most managed
+      # relays issue a username that is not an email address and a password
+      # that is an API token — both belong in the dashboard.
+      - key: TOKTOK_SMTP_USERNAME
+        sync: false
+      - key: TOKTOK_SMTP_PASSWORD
+        sync: false
+      # The envelope sender, on a domain the relay is allowed to send for.
+      # A relay will refuse a message without one, and most refuse one whose
+      # domain they do not host — which is why the `.local` default is a boot
+      # failure rather than a silent bounce.
+      - key: TOKTOK_MAIL_FROM
+        sync: false
+      - key: TOKTOK_MAIL_FROM_NAME
+        value: Tok-Tok
+      # Where a reset link points. The API cannot know its own front end, and
+      # left at the default every link in every reset mail points at whoever
+      # deployed it. Set it to the same origin as TOKTOK_CORS_ORIGINS, with no
+      # trailing slash: `https://toktok-web.onrender.com`.
+      - key: TOKTOK_WEB_BASE_URL
+        sync: false
+
   # --- Worker: reminder sweeps and anything else queued --------------------
   #
-  # NOT CURRENTLY DEPLOYED. Render has no free instance type for background
-  # workers, so a blueprint sync on a free account skips this block and the
-  # only symptom is silence: no push, no reminders firing, and an API that
-  # looks perfectly healthy. The work runs inside the API instead — see
-  # TOKTOK_RUN_WORKER_IN_API above.
+  # COMMENTED OUT, not merely undeployed — and that is the change.
+  #
+  # Render has no free instance type for background workers. This block was
+  # live YAML declaring `plan: free`, on the understanding that a sync on a
+  # free account would skip it. Depending on a platform to decline a service
+  # is not a configuration; it is a guess about someone else's validator, and
+  # if it were ever accepted the deployment would quietly have two workers.
+  #
+  # (Two would not double-deliver, as it happens: `arq.cron` defaults to
+  # `unique=True` and enqueues each run under `<name>:<next_run_ms>`, so the
+  # second worker's attempt at the same instant is rejected by Redis. It would
+  # be waste rather than damage. The reason to comment it out is that nobody
+  # chose it.)
+  #
+  # So the arrangement is now stated in one place — TOKTOK_RUN_WORKER_IN_API
+  # and TOKTOK_EXTERNAL_WORKER above, of which exactly one must be true or the
+  # API does not boot.
   #
   # Kept here, intact, because this is the right shape the moment there is a
-  # paid plan for it. Enabling it is two changes: set TOKTOK_RUN_WORKER_IN_API
-  # to false on the API, and give this a plan Render will accept.
-  - type: worker
-    name: toktok-worker
-    runtime: docker
-    plan: free
-    region: singapore
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    # Same image as the API, different command. Migrations are the API's job;
-    # a worker that raced it to the schema would be two writers, not one.
-    dockerCommand: arq toktok_worker.main.WorkerSettings
-    envVars:
-      - key: TOKTOK_ENV
-        value: production
-      # Copied from the API rather than asked for twice: one database, one
-      # place to change it, and no chance of the two drifting apart.
-      - key: TOKTOK_DATABASE_URL
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_DATABASE_URL
-      # Copied from the API: one Redis, one place to change it.
-      - key: TOKTOK_REDIS_URL
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_REDIS_URL
-      # Must match the API's byte for byte: the worker validates the same
-      # tokens. `fromService` copies it rather than generating a second one.
-      - key: TOKTOK_JWT_SECRET
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_JWT_SECRET
-      - key: TOKTOK_LOG_JSON
-        value: "true"
-      # --- push ---
-      # Declared on the worker and nowhere else: the API queues a
-      # notification, the worker is what sends it, and a credential should
-      # live only in the process that uses it.
-      #
-      # These two are a pair, and the pairing is enforced: the adapter refuses
-      # to construct without a key, and the worker builds it during startup —
-      # so a deploy with the driver set and the credential missing does not
-      # come up, and says `TOKTOK_FIREBASE_CREDENTIALS` in its first log line.
-      # That is the intended behaviour. The alternative the ordering of the
-      # reminder sweep would otherwise produce is far worse: reminders marked
-      # as fired and then delivered by nothing, once a minute, quietly.
-      #
-      # So: on the first deploy after this, Render asks for the credential
-      # below. Supplying it is not optional any more.
-      #
-      # The value is the service account key from the Firebase console
-      # (Project settings -> Service accounts -> Generate new private key) —
-      # *not* the google-services.json the app is built with. Paste it
-      # base64-encoded: Render's environment editor is a textarea, and a
-      # `private_key` whose newlines it reflows will not parse.
-      #
-      # To turn push off again, set the driver back to `stub`. Nothing is sent
-      # and reminders still ring from the phone's own alarm; only messages
-      # arriving while the app is closed go quiet.
-      - key: TOKTOK_PUSH_DRIVER
-        value: firebase
-      - key: TOKTOK_FIREBASE_CREDENTIALS
-        sync: false
-      # --- the models ---
-      # The worker is what actually runs `transcribe_recording`, so it needs
-      # these as much as the API does — and needed them all along. Left off,
-      # the day somebody enables this block is the day recordings start coming
-      # back with placeholder transcripts and nothing in any log to say why.
-      #
-      # Copied from the API rather than asked for twice: one key, one place to
-      # rotate it, and no chance of the two drifting apart.
-      - key: TOKTOK_LLM_DRIVER
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_LLM_DRIVER
-      # The next three are here for a reason that has nothing to do with what
-      # the worker uses, and that is worth stating plainly: it uses none of
-      # them. Nothing queued transcribes an utterance, reads a message aloud,
-      # or translates one — those are all API requests.
-      #
-      # They are declared because the startup guard in `config.py` refuses any
-      # `stub` driver once `TOKTOK_ENV` is staging or production, and it runs
-      # in *every* process that builds `Settings`. Omit them and this service
-      # does not come up at all, with an error about speech on a worker that
-      # never speaks. Copied rather than typed, so the drivers cannot disagree
-      # between the two processes either.
-      - key: TOKTOK_ASR_DRIVER
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_ASR_DRIVER
-      - key: TOKTOK_TTS_DRIVER
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_TTS_DRIVER
-      - key: TOKTOK_TRANSLATION_DRIVER
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_TRANSLATION_DRIVER
-      - key: TOKTOK_SARVAM_API_KEY
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_SARVAM_API_KEY
-      - key: TOKTOK_GOOGLE_API_KEY
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_GOOGLE_API_KEY
-      - key: TOKTOK_ANTHROPIC_API_KEY
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_ANTHROPIC_API_KEY
-      # Storage, for the same reason: the worker reads the audio back out of
-      # the bucket before it can transcribe anything.
-      - key: TOKTOK_S3_ENDPOINT_URL
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_S3_ENDPOINT_URL
-      - key: TOKTOK_S3_BUCKET
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_S3_BUCKET
-      - key: TOKTOK_S3_ACCESS_KEY
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_S3_ACCESS_KEY
-      - key: TOKTOK_S3_SECRET_KEY
-        fromService:
-          type: web
-          name: toktok-api
-          envVarKey: TOKTOK_S3_SECRET_KEY
-
-  # --- Web ------------------------------------------------------------------
+  # paid plan for it. Enabling it is three changes: uncomment this block and
+  # give it a plan Render will accept, set TOKTOK_RUN_WORKER_IN_API to false,
+  # and set TOKTOK_EXTERNAL_WORKER to true.
+  # - type: worker
+  #   name: toktok-worker
+  #   runtime: docker
+  #   plan: free
+  #   region: singapore
+  #   dockerfilePath: ./Dockerfile
+  #   dockerContext: .
+  #   # Same image as the API, different command. Migrations are the API's job;
+  #   # a worker that raced it to the schema would be two writers, not one.
+  #   dockerCommand: arq toktok_worker.main.WorkerSettings
+  #   envVars:
+  #     - key: TOKTOK_ENV
+  #       value: production
+  #     # Copied from the API rather than asked for twice: one database, one
+  #     # place to change it, and no chance of the two drifting apart.
+  #     - key: TOKTOK_DATABASE_URL
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_DATABASE_URL
+  #     # Copied from the API: one Redis, one place to change it.
+  #     - key: TOKTOK_REDIS_URL
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_REDIS_URL
+  #     # Must match the API's byte for byte: the worker validates the same
+  #     # tokens. `fromService` copies it rather than generating a second one.
+  #     - key: TOKTOK_JWT_SECRET
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_JWT_SECRET
+  #     - key: TOKTOK_LOG_JSON
+  #       value: "true"
+  #     # --- push ---
+  #     # Declared on the worker and nowhere else: the API queues a
+  #     # notification, the worker is what sends it, and a credential should
+  #     # live only in the process that uses it.
+  #     #
+  #     # These two are a pair, and the pairing is enforced: the adapter refuses
+  #     # to construct without a key, and the worker builds it during startup —
+  #     # so a deploy with the driver set and the credential missing does not
+  #     # come up, and says `TOKTOK_FIREBASE_CREDENTIALS` in its first log line.
+  #     # That is the intended behaviour. The alternative the ordering of the
+  #     # reminder sweep would otherwise produce is far worse: reminders marked
+  #     # as fired and then delivered by nothing, once a minute, quietly.
+  #     #
+  #     # So: on the first deploy after this, Render asks for the credential
+  #     # below. Supplying it is not optional any more.
+  #     #
+  #     # The value is the service account key from the Firebase console
+  #     # (Project settings -> Service accounts -> Generate new private key) —
+  #     # *not* the google-services.json the app is built with. Paste it
+  #     # base64-encoded: Render's environment editor is a textarea, and a
+  #     # `private_key` whose newlines it reflows will not parse.
+  #     #
+  #     # To turn push off again, set the driver back to `stub`. Nothing is sent
+  #     # and reminders still ring from the phone's own alarm; only messages
+  #     # arriving while the app is closed go quiet.
+  #     - key: TOKTOK_PUSH_DRIVER
+  #       value: firebase
+  #     - key: TOKTOK_FIREBASE_CREDENTIALS
+  #       sync: false
+  #     # --- the models ---
+  #     # The worker is what actually runs `transcribe_recording`, so it needs
+  #     # these as much as the API does — and needed them all along. Left off,
+  #     # the day somebody enables this block is the day recordings start coming
+  #     # back with placeholder transcripts and nothing in any log to say why.
+  #     #
+  #     # Copied from the API rather than asked for twice: one key, one place to
+  #     # rotate it, and no chance of the two drifting apart.
+  #     - key: TOKTOK_LLM_DRIVER
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_LLM_DRIVER
+  #     # The next three are here for a reason that has nothing to do with what
+  #     # the worker uses, and that is worth stating plainly: it uses none of
+  #     # them. Nothing queued transcribes an utterance, reads a message aloud,
+  #     # or translates one — those are all API requests.
+  #     #
+  #     # They are declared because the startup guard in `config.py` refuses any
+  #     # `stub` driver once `TOKTOK_ENV` is staging or production, and it runs
+  #     # in *every* process that builds `Settings`. Omit them and this service
+  #     # does not come up at all, with an error about speech on a worker that
+  #     # never speaks. Copied rather than typed, so the drivers cannot disagree
+  #     # between the two processes either.
+  #     - key: TOKTOK_ASR_DRIVER
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_ASR_DRIVER
+  #     - key: TOKTOK_TTS_DRIVER
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_TTS_DRIVER
+  #     - key: TOKTOK_TRANSLATION_DRIVER
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_TRANSLATION_DRIVER
+  #     - key: TOKTOK_SARVAM_API_KEY
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_SARVAM_API_KEY
+  #     - key: TOKTOK_GOOGLE_API_KEY
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_GOOGLE_API_KEY
+  #     - key: TOKTOK_ANTHROPIC_API_KEY
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_ANTHROPIC_API_KEY
+  #     # Storage, for the same reason: the worker reads the audio back out of
+  #     # the bucket before it can transcribe anything.
+  #     - key: TOKTOK_S3_ENDPOINT_URL
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_S3_ENDPOINT_URL
+  #     - key: TOKTOK_S3_BUCKET
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_S3_BUCKET
+  #     - key: TOKTOK_S3_ACCESS_KEY
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_S3_ACCESS_KEY
+  #     - key: TOKTOK_S3_SECRET_KEY
+  #       fromService:
+  #         type: web
+  #         name: toktok-api
+  #         envVarKey: TOKTOK_S3_SECRET_KEY
+  #
+  # # --- Web ------------------------------------------------------------------
   - type: web
     name: toktok-web
     runtime: docker

@@ -248,25 +248,31 @@ class TestCleaningExtractedDetails:
 
     def test_the_same_fact_printed_twice_is_listed_once(self) -> None:
         # A number in a header and again in a footer is one fact.
-        assert len(
-            _clean_details(
-                [
-                    {"label": "Invoice", "value": "INV-1", "kind": "identifier"},
-                    {"label": "invoice", "value": "inv-1", "kind": "identifier"},
-                ]
+        assert (
+            len(
+                _clean_details(
+                    [
+                        {"label": "Invoice", "value": "INV-1", "kind": "identifier"},
+                        {"label": "invoice", "value": "inv-1", "kind": "identifier"},
+                    ]
+                )
             )
-        ) == 1
+            == 1
+        )
 
     def test_two_different_values_under_one_label_both_survive(self) -> None:
         # A contract with two signatories has two names under "Signatory".
-        assert len(
-            _clean_details(
-                [
-                    {"label": "Signatory", "value": "A Patel", "kind": "person"},
-                    {"label": "Signatory", "value": "R Kumar", "kind": "person"},
-                ]
+        assert (
+            len(
+                _clean_details(
+                    [
+                        {"label": "Signatory", "value": "A Patel", "kind": "person"},
+                        {"label": "Signatory", "value": "R Kumar", "kind": "person"},
+                    ]
+                )
             )
-        ) == 2
+            == 2
+        )
 
     def test_junk_in_place_of_a_list_produces_nothing(self) -> None:
         # Structured output is validated, but this runs on whatever arrives.
@@ -274,18 +280,19 @@ class TestCleaningExtractedDetails:
             assert _clean_details(junk) == []
 
     def test_a_non_dict_entry_is_skipped_without_losing_the_rest(self) -> None:
-        assert len(
-            _clean_details(
-                ["nonsense", {"label": "Due", "value": "3 Mar 2026", "kind": "date"}]
+        assert (
+            len(
+                _clean_details(
+                    ["nonsense", {"label": "Due", "value": "3 Mar 2026", "kind": "date"}]
+                )
             )
-        ) == 1
+            == 1
+        )
 
     def test_absurdly_long_values_are_bounded(self) -> None:
         # A model that pastes a page into one field must not put a page into
         # a row somebody scrolls past.
-        detail = _clean_details(
-            [{"label": "L" * 500, "value": "V" * 2000, "kind": "other"}]
-        )
+        detail = _clean_details([{"label": "L" * 500, "value": "V" * 2000, "kind": "other"}])
 
         assert len(detail[0]["label"]) <= 120
         assert len(detail[0]["value"]) <= 400

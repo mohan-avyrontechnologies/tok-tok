@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from toktok.config import Settings, get_settings
 from toktok.db.session import init_engine, session_scope
 from toktok.main import create_app, sio
+from toktok.modules.health.router import WORKER_HEALTH_KEY
 from toktok.providers.registry import reset_provider_cache
 
 
@@ -221,6 +222,12 @@ async def clean_state() -> AsyncIterator[None]:
     keys = [key async for key in redis.scan_iter("ratelimit:*")]
     if keys:
         await redis.delete(*keys)
+    # And the worker heartbeat, for the same reason the rate limits go: it is
+    # state one test leaves behind that changes what the next one sees.
+    # `/ready` reports a `worker` check now, read from this key, and anything
+    # that drained a queue leaves it set for thirty seconds — long enough to
+    # reach the next test and tell it a worker is running when none is.
+    await redis.delete(WORKER_HEALTH_KEY)
     await redis.aclose()
 
     yield

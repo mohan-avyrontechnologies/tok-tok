@@ -117,7 +117,28 @@ class TestProbes:
             "postgres",
             "redis",
             "storage",
+            "worker",
         }
         # 503 rather than 200 when something is down, so a load balancer and a
         # deploy gate both see the failure.
         assert response.status_code == (200 if body["ready"] else 503)
+
+    async def test_ready_notices_that_nothing_is_sweeping(self, client: AsyncClient) -> None:
+        """The silent failure this check exists for.
+
+        No worker runs under test, which is exactly the shape of the production
+        misconfiguration: an API serving traffic with nothing behind it to fire
+        a reminder or send a push. Before this check, `/ready` was green in
+        that state and the first symptom was a reminder that never arrived.
+
+        `/health` deliberately stays green — it answers "is the process up",
+        which it is, and Render watches it. A liveness probe that failed over a
+        missing worker would restart a perfectly good API once a minute.
+        """
+        response = await client.get("/ready")
+        worker = next(c for c in response.json()["checks"] if c["name"] == "worker")
+        assert worker["ok"] is False
+        assert "not being swept" in worker["detail"]
+
+        liveness = await client.get("/health")
+        assert liveness.status_code == 200

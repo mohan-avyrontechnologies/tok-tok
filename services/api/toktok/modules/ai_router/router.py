@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from sqlalchemy import select
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
-from toktok.api.rate_limit import transcribe_rate_limit
+from toktok.api.rate_limit import route_rate_limit, transcribe_rate_limit
 from toktok.core import languages
 from toktok.core.errors import ValidationError
 from toktok.db.models import AiRouting, Conversation, Message
@@ -184,6 +184,7 @@ async def transcribe(
 
 @router.post(
     "/route",
+    dependencies=[Depends(route_rate_limit)],
     response_model=RoutingOut,
     status_code=status.HTTP_201_CREATED,
     summary="Work out who a spoken message is for",

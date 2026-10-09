@@ -18,6 +18,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, UploadFile, status
 
 from toktok.api.deps import CurrentUserId, DbSession
+from toktok.api.rate_limit import document_ask_rate_limit, document_upload_rate_limit
 from toktok.db.models import Document
 from toktok.modules.documents.schemas import (
     AnswerOut,
@@ -60,6 +61,7 @@ async def _present(service: DocumentService, document: Document) -> DocumentOut:
 
 @router.post(
     "",
+    dependencies=[Depends(document_upload_rate_limit)],
     response_model=DocumentOut,
     status_code=status.HTTP_201_CREATED,
     summary="Upload a document and index it for questions",
@@ -112,6 +114,7 @@ async def get_document(
 
 @router.post(
     "/{document_id}/ask",
+    dependencies=[Depends(document_ask_rate_limit)],
     response_model=AnswerOut,
     summary="Ask this document a question",
 )
