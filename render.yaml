@@ -76,8 +76,17 @@ services:
         sync: false
       - key: TOKTOK_S3_PUBLIC_URL
         sync: false
+      # Neon Object Storage, bucket `toktok` on the main branch, public_read.
+      # Cloudflare R2 wanted a card; Neon's free tier is 5 GB, S3-compatible,
+      # and already in the same region as the database.
       - key: TOKTOK_S3_BUCKET
-        value: toktok-media
+        value: toktok
+      # Signed, not decorative. SigV4 puts the region in the credential scope,
+      # so `us-east-1` against a Singapore endpoint fails as
+      # `SignatureDoesNotMatch` — which reads like a bad key and sends you to
+      # look at the wrong thing. The default is us-east-1, so this must be set.
+      - key: TOKTOK_S3_REGION
+        value: ap-southeast-1
       - key: TOKTOK_S3_ACCESS_KEY
         sync: false
       - key: TOKTOK_S3_SECRET_KEY

@@ -21,6 +21,10 @@ out/
 .env
 .env.*
 !.env.example
+# Deployment values pasted into a hosting dashboard by hand. Real
+# credentials, kept out of the history for the obvious reason — and
+# listed here *before* the file is ever written, not after.
+.render-secrets.txt
 
 # --- local data ---
 .data/
