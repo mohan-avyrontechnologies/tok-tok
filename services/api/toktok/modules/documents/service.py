@@ -34,7 +34,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Attachment, ConversationMember, Document, DocumentChunk, Message
+from toktok.db.models import (
+    Attachment,
+    ConversationMember,
+    Document,
+    DocumentChunk,
+    DocumentQuestion,
+    Message,
+)
 from toktok.logging import get_logger
 from toktok.providers.interfaces import LlmProvider
 
@@ -794,6 +801,17 @@ class DocumentService:
             {"ordinal": row.ordinal, "page": row.page, "content": row.content} for row in rows
         ]
         if not passages:
+            # Recorded even so. From the asker's side this is a question that
+            # was asked and got nothing back, and a history that silently
+            # drops those reads as the question never having been sent.
+            await self._remember(
+                document_id=document.id,
+                user_id=user_id,
+                question=question,
+                found=False,
+                answer="",
+                quotes=[],
+            )
             return Answer(found=False, answer="", quotes=[], passages=[])
 
         # Numbered, so a quote can be traced back to the passage it came from
@@ -821,8 +839,80 @@ class DocumentService:
         if found and not answer:
             found = False
 
+        await self._remember(
+            document_id=document.id,
+            user_id=user_id,
+            question=question,
+            found=found,
+            answer=answer,
+            quotes=quotes,
+        )
+
         log.info("documents.answered", document_id=document.id, found=found, passages=len(passages))
         return Answer(found=found, answer=answer, quotes=quotes, passages=passages)
+
+    async def _remember(
+        self,
+        *,
+        document_id: str,
+        user_id: str,
+        question: str,
+        found: bool,
+        answer: str,
+        quotes: list[str],
+    ) -> None:
+        """Keep the exchange, against the person who asked.
+
+        Deliberately not fatal. The answer is already in hand and on its way
+        back; failing the request because the history could not be written
+        would turn a lost row into a lost answer, which is the worse of the
+        two by a distance.
+
+        `passages` are not stored. They are the raw chunks the search
+        returned — several kilobytes per question, shown so somebody can
+        check the answer against them in the moment. The quotes are the part
+        worth keeping.
+        """
+        try:
+            self.db.add(
+                DocumentQuestion(
+                    id=new_id(),
+                    document_id=document_id,
+                    user_id=user_id,
+                    question=question,
+                    # NULL rather than "" when nothing was found: the column
+                    # means "what the model said", and it said nothing.
+                    answer=answer or None,
+                    found=found,
+                    quotes=quotes,
+                )
+            )
+            await self.db.flush()
+        except Exception:
+            log.warning("documents.question_not_recorded", document_id=document_id)
+
+    async def history(self, *, user_id: str, document_id: str) -> list[DocumentQuestion]:
+        """This person's questions about this document, oldest first.
+
+        `get` first, and not as a formality: it is what establishes that this
+        person may see the document at all — owner, or a member of the
+        conversation its attachment was sent to. Without it, an id would be
+        enough to read somebody else's history.
+
+        Then filtered by `user_id` as well. Both halves are needed and they
+        check different things: the first that you may look at this document,
+        the second that these are your own questions about it.
+        """
+        document = await self.get(user_id=user_id, document_id=document_id)
+        rows = await self.db.scalars(
+            select(DocumentQuestion)
+            .where(
+                DocumentQuestion.document_id == document.id,
+                DocumentQuestion.user_id == user_id,
+            )
+            .order_by(DocumentQuestion.created_at, DocumentQuestion.id)
+        )
+        return list(rows)
 
     async def for_attachment(self, *, attachment_id: str) -> Document | None:
         """The analysis of this attachment, if one has been made.

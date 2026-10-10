@@ -10,17 +10,21 @@
  * thing by the time there is an id for it, and `POST /documents/{id}/ask`
  * does not care which it is.
  *
- * ## Why the exchanges live here and nowhere else
+ * ## Where the exchanges live
  *
- * Nothing on the server stores a question or an answer. That is deliberate and
- * is what keeps one member's questions private from another in a group: there
- * is no row to leak, and the backend has nothing to disclose. The consequence
- * is that the history belongs to this hook, and closing the panel forgets it —
- * which is the honest behaviour rather than a limitation to work around.
+ * On the server now, in `document_questions`, one row per question against
+ * the person who asked it. They used to live only here, which kept a group
+ * member's questions private by having no row to leak — and also meant
+ * closing the panel forgot the conversation.
+ *
+ * The privacy survives the change: every read filters on the caller's id, so
+ * two members asking the same attachment different things never see each
+ * other. What is gone is the amnesia.
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import type { components } from '@toktok/api-client';
+import { answerFromStored } from '@toktok/contracts';
 
 import { api, errorMessage } from './api';
 import { newId } from './ulid';
@@ -38,6 +42,48 @@ export interface Exchange {
 export function useAsking(documentId: string | null) {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [asking, setAsking] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  // Load what was asked before.
+  //
+  // The `stale` flag is not ceremony: opening one document and then another
+  // quickly leaves two requests in flight, and without it the slower one
+  // can land last and paint the first document's history under the second
+  // document's name.
+  useEffect(() => {
+    if (!documentId) {
+      setExchanges([]);
+      return;
+    }
+    let stale = false;
+    setLoading(true);
+    void (async () => {
+      try {
+        const result = await api.GET('/v1/documents/{document_id}/questions', {
+          params: { path: { document_id: documentId } },
+        });
+        if (stale) return;
+        const stored = result.data?.exchanges ?? [];
+        setExchanges(
+          stored.map((row) => ({
+            id: row.id,
+            question: row.question,
+            answer: answerFromStored(row),
+            error: null,
+          })),
+        );
+      } catch {
+        // Leave the panel empty rather than showing an error over a
+        // feature that still works: the question box is what matters, and
+        // a failed history read must not stand in front of it.
+      } finally {
+        if (!stale) setLoading(false);
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [documentId]);
 
   const ask = useCallback(
     async (question: string) => {
@@ -77,5 +123,5 @@ export function useAsking(documentId: string | null) {
 
   const reset = useCallback(() => setExchanges([]), []);
 
-  return { exchanges, asking, ask, reset };
+  return { exchanges, asking, loading, ask, reset };
 }

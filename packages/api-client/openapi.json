@@ -530,6 +530,56 @@
         "title": "AskRequest",
         "type": "object"
       },
+      "AskedOut": {
+        "description": "One exchange from this person's history with a document.\n\nNot `AnswerOut`. That carries `passages` — the raw chunks retrieval\nreturned, several kilobytes each — which exist so somebody can check an\nanswer against them *in the moment*. Replaying a long history would send\nthe whole document back in pieces to redraw a conversation, so the\nstored record keeps the quotes and drops the rest.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "asked_at": {
+            "format": "date-time",
+            "title": "Asked At",
+            "type": "string"
+          },
+          "found": {
+            "title": "Found",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "quotes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Quotes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "answer",
+          "found",
+          "quotes",
+          "asked_at"
+        ],
+        "title": "AskedOut",
+        "type": "object"
+      },
       "AssistMark": {
         "description": "What Tok-Tok noticed in a message, shown under it.\n\nPresent only when something was actually found. A message read and\nfound to contain nothing carries no mark, because a badge saying \"no\ncommitment here\" on every line would be worse than no feature at all.",
         "properties": {
@@ -1545,6 +1595,23 @@
           "environment"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "HistoryOut": {
+        "description": "Everything this person has asked one document, oldest first.",
+        "properties": {
+          "exchanges": {
+            "items": {
+              "$ref": "#/components/schemas/AskedOut"
+            },
+            "title": "Exchanges",
+            "type": "array"
+          }
+        },
+        "required": [
+          "exchanges"
+        ],
+        "title": "HistoryOut",
         "type": "object"
       },
       "InviteOut": {
@@ -7069,6 +7136,54 @@
           }
         ],
         "summary": "Ask this document a question",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/documents/{document_id}/questions": {
+      "get": {
+        "description": "Your own questions about this document, oldest first.\n\nYours, and nobody else's. Several members of a group can open the same\nattachment and ask it different things; the service filters on the\ncaller's id as well as the document's, so one member's questions never\nappear in another's history. That rule is the whole reason this is a\nseparate table rather than rows hanging off the conversation.\n\nEmpty is the ordinary first answer, and means exactly what it says —\nnothing has been asked yet. There is no history from before this\nendpoint existed, because until then the exchanges were never written\ndown anywhere.",
+        "operationId": "document_history_v1_documents__document_id__questions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What you have asked this document",
         "tags": [
           "documents"
         ]

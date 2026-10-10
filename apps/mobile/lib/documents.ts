@@ -11,11 +11,11 @@
  * showing a document that was deleted on the web is worse than a spinner.
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 
-import { CAPTURE_MIME, capturedPhotoName } from '@toktok/contracts';
+import { CAPTURE_MIME, answerFromStored, capturedPhotoName } from '@toktok/contracts';
 
 import { api, errorMessage, UNREACHABLE } from './api';
 import { newId } from './ulid';
@@ -225,6 +225,47 @@ export function useDocuments() {
 export function useAsking(documentId: string | null) {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [asking, setAsking] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  // What was asked before, reloaded.
+  //
+  // `stale` matters more on a phone than it looks: opening one attachment,
+  // going back and opening another is a normal gesture and leaves two
+  // requests in flight. Without it the slower reply can land last and draw
+  // the first document's history beneath the second document's name.
+  useEffect(() => {
+    if (!documentId) {
+      setExchanges([]);
+      return;
+    }
+    let stale = false;
+    setLoading(true);
+    void (async () => {
+      try {
+        const result = await api.GET('/v1/documents/{document_id}/questions', {
+          params: { path: { document_id: documentId } },
+        });
+        if (stale) return;
+        const stored = result.data?.exchanges ?? [];
+        setExchanges(
+          stored.map((row) => ({
+            id: row.id,
+            question: row.question,
+            answer: answerFromStored(row),
+            error: null,
+          })),
+        );
+      } catch {
+        // Left empty rather than shown as an error. The question box still
+        // works, and a failed history read must not stand in front of it.
+      } finally {
+        if (!stale) setLoading(false);
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [documentId]);
 
   const ask = useCallback(
     async (question: string) => {
@@ -265,5 +306,5 @@ export function useAsking(documentId: string | null) {
 
   const reset = useCallback(() => setExchanges([]), []);
 
-  return { exchanges, asking, ask, reset };
+  return { exchanges, asking, loading, ask, reset };
 }

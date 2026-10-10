@@ -544,6 +544,62 @@ class DocumentChunk(Base):
     )
 
 
+class DocumentQuestion(Base, TimestampMixin):
+    """One question somebody asked a document, and what came back.
+
+    ## Why `user_id` is not merely an author column
+
+    It is the access rule. Phase 6 decided that questions stay private to the
+    person who asked, including in a group where several members can all open
+    the same attachment — "what is the settlement amount on this" is not
+    something the thread is entitled to.
+
+    Until now that was achieved by storing nothing at all, which is airtight
+    and also means the history is gone the moment a screen unmounts. Keeping
+    it costs a row, so the privacy has to be enforced rather than implied:
+    every read filters on `user_id`, and two people asking the same document
+    the same question get two rows and never see each other's.
+
+    ## Why the answer is copied in rather than referenced
+
+    `answer` and `quotes` are what the model said *at the time*, stored flat.
+    Re-deriving them later from the chunks would be cheaper in bytes and
+    wrong in substance: the document can be re-read, the chunking can change,
+    and an answer that silently rewrites itself is not a record of anything.
+    """
+
+    __tablename__ = "document_questions"
+
+    id: Mapped[str] = id_column()
+    document_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
+    # CASCADE: a deleted account takes its questions with it. They are
+    # personal to it by definition, and there is nobody left to read them.
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    # NULL when the document did not answer. Distinct from an empty string,
+    # which would be a model that answered with nothing.
+    answer: Mapped[str | None] = mapped_column(Text)
+    # Whether the document said. `found: false` is an ordinary outcome, not a
+    # failure, and the stored row has to be able to say so — otherwise a
+    # reloaded history turns every "this file does not say" into a blank.
+    found: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # The passages the answer was drawn from, as shown at the time.
+    quotes: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+
+    __table_args__ = (
+        # The only query there is: this person's questions about this
+        # document, oldest first. Composite and in this order because
+        # `user_id` alone would scan every document somebody ever asked
+        # about, and the filter is never on document alone — that would be
+        # the privacy leak.
+        Index("ix_document_questions_doc_user", "document_id", "user_id", "created_at"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # AI routing (P5) — the audit surface that makes accuracy measurable
 # ---------------------------------------------------------------------------

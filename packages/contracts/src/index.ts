@@ -20,3 +20,9 @@ export * from './credentials';
  * The suffix decides whether it reaches the vision model at all.
  */
 export * from './capture';
+
+/**
+ * Redrawing a stored question-and-answer the way a live one is drawn, so
+ * the two platforms cannot disagree about a reloaded history.
+ */
+export * from './asking';

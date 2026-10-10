@@ -67,6 +67,32 @@ class Passage(BaseModel):
     content: str
 
 
+class AskedOut(BaseModel):
+    """One exchange from this person's history with a document.
+
+    Not `AnswerOut`. That carries `passages` — the raw chunks retrieval
+    returned, several kilobytes each — which exist so somebody can check an
+    answer against them *in the moment*. Replaying a long history would send
+    the whole document back in pieces to redraw a conversation, so the
+    stored record keeps the quotes and drops the rest.
+    """
+
+    id: str
+    question: str
+    # Null when the document did not answer, which is not the same as an
+    # empty answer. The client draws "this file does not say" from `found`.
+    answer: str | None
+    found: bool
+    quotes: list[str]
+    asked_at: dt.datetime
+
+
+class HistoryOut(BaseModel):
+    """Everything this person has asked one document, oldest first."""
+
+    exchanges: list[AskedOut]
+
+
 class AnswerOut(BaseModel):
     # False when the document does not cover the question. A first-class
     # outcome, not an error: most documents do not answer most questions.

@@ -22,9 +22,11 @@ from toktok.api.rate_limit import document_ask_rate_limit, document_upload_rate_
 from toktok.db.models import Document
 from toktok.modules.documents.schemas import (
     AnswerOut,
+    AskedOut,
     AskRequest,
     DocumentListResponse,
     DocumentOut,
+    HistoryOut,
     Passage,
 )
 from toktok.modules.documents.service import DocumentService
@@ -156,6 +158,45 @@ async def ask_document(
         answer=answer.answer,
         quotes=answer.quotes,
         passages=[Passage(**passage) for passage in answer.passages],
+    )
+
+
+@router.get(
+    "/{document_id}/questions",
+    response_model=HistoryOut,
+    summary="What you have asked this document",
+)
+async def document_history(
+    document_id: str,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> HistoryOut:
+    """Your own questions about this document, oldest first.
+
+    Yours, and nobody else's. Several members of a group can open the same
+    attachment and ask it different things; the service filters on the
+    caller's id as well as the document's, so one member's questions never
+    appear in another's history. That rule is the whole reason this is a
+    separate table rather than rows hanging off the conversation.
+
+    Empty is the ordinary first answer, and means exactly what it says —
+    nothing has been asked yet. There is no history from before this
+    endpoint existed, because until then the exchanges were never written
+    down anywhere.
+    """
+    asked = await service.history(user_id=user_id, document_id=document_id)
+    return HistoryOut(
+        exchanges=[
+            AskedOut(
+                id=row.id,
+                question=row.question,
+                answer=row.answer,
+                found=row.found,
+                quotes=list(row.quotes),
+                asked_at=row.created_at,
+            )
+            for row in asked
+        ]
     )
 
 

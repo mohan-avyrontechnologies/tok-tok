@@ -782,6 +782,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/documents/{document_id}/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What you have asked this document
+         * @description Your own questions about this document, oldest first.
+         *
+         *     Yours, and nobody else's. Several members of a group can open the same
+         *     attachment and ask it different things; the service filters on the
+         *     caller's id as well as the document's, so one member's questions never
+         *     appear in another's history. That rule is the whole reason this is a
+         *     separate table rather than rows hanging off the conversation.
+         *
+         *     Empty is the ordinary first answer, and means exactly what it says —
+         *     nothing has been asked yet. There is no history from before this
+         *     endpoint existed, because until then the exchanges were never written
+         *     down anywhere.
+         */
+        get: operations["document_history_v1_documents__document_id__questions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/documents/attachments/{attachment_id}": {
         parameters: {
             query?: never;
@@ -1944,6 +1975,33 @@ export interface components {
             /** Archived */
             archived: boolean;
         };
+        /**
+         * AskedOut
+         * @description One exchange from this person's history with a document.
+         *
+         *     Not `AnswerOut`. That carries `passages` — the raw chunks retrieval
+         *     returned, several kilobytes each — which exist so somebody can check an
+         *     answer against them *in the moment*. Replaying a long history would send
+         *     the whole document back in pieces to redraw a conversation, so the
+         *     stored record keeps the quotes and drops the rest.
+         */
+        AskedOut: {
+            /** Answer */
+            answer: string | null;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /** Found */
+            found: boolean;
+            /** Id */
+            id: string;
+            /** Question */
+            question: string;
+            /** Quotes */
+            quotes: string[];
+        };
         /** AskRequest */
         AskRequest: {
             /** Question */
@@ -2336,6 +2394,14 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /**
+         * HistoryOut
+         * @description Everything this person has asked one document, oldest first.
+         */
+        HistoryOut: {
+            /** Exchanges */
+            exchanges: components["schemas"]["AskedOut"][];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -4923,6 +4989,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnswerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    document_history_v1_documents__document_id__questions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryOut"];
                 };
             };
             /** @description Validation Error */
