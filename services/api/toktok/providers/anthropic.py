@@ -38,7 +38,7 @@ from anthropic.types import Base64ImageSourceParam, ImageBlockParam, TextBlockPa
 from toktok.config import Settings
 from toktok.core.errors import ProviderError
 from toktok.logging import get_logger
-from toktok.providers.interfaces import StructuredResult
+from toktok.providers.interfaces import GroundedAnswer, StructuredResult
 
 log = get_logger(__name__)
 
@@ -180,6 +180,27 @@ class AnthropicLlmProvider:
             model=response.model,
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
+        )
+
+    async def search_answer(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        max_tokens: int = 1024,
+    ) -> GroundedAnswer:
+        """Refused: this adapter has no search tool wired to it.
+
+        Raising is the required behaviour, not a gap left open. The one
+        thing a grounded lookup must never do is answer from the model's
+        own weights — a price recalled from training data is stated with
+        the same confidence as one read off a dealer page this morning, and
+        the caller has no way to tell them apart. Declining lets the caller
+        say it could not check, which is true and useful.
+        """
+        raise ProviderError(
+            "Live lookups are not available on this provider. "
+            "Set TOKTOK_LLM_DRIVER=google for questions that need current information."
         )
 
     async def read_file(

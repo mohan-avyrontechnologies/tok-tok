@@ -35,6 +35,7 @@ import {
   isAnswerable,
   type Analysis,
 } from '@/lib/attachment-analysis';
+import { Identification, Sources } from '@/components/identification';
 import { useAsking } from '@/lib/documents';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -138,6 +139,8 @@ export function AttachmentAnalysis({ attachment }: { attachment: Attachment }) {
         backgroundColor: theme.color.surface,
       }}
     >
+      {analysis.product ? <Identification product={analysis.product} /> : null}
+
       {analysis.summary ? (
         <Text style={[typeScale.caption, { fontSize: 12, color: theme.color.inkMid }]}>
           {analysis.summary}
@@ -199,6 +202,7 @@ export function AttachmentAnalysis({ attachment }: { attachment: Attachment }) {
               <Text style={[typeScale.caption, { fontSize: 11.5, color: theme.color.inkMid }]}>
                 {exchange.answer.answer}
               </Text>
+              {exchange.answer.grounded ? <Sources sources={exchange.answer.sources} /> : null}
               {exchange.answer.quotes.map((quote, index) => (
                 <View
                   key={index}
@@ -214,6 +218,13 @@ export function AttachmentAnalysis({ attachment }: { attachment: Attachment }) {
                 </View>
               ))}
             </View>
+          ) : exchange.answer.asked_back ? (
+            // Asked back, not failed: we could not tell what the product is,
+            // and one question settles it. Pricing a guess is the output
+            // this avoids.
+            <Text style={[typeScale.caption, { fontSize: 11.5, color: theme.color.ink }]}>
+              {exchange.answer.asked_back}
+            </Text>
           ) : (
             // Not an error. Said plainly, because a file that does not cover
             // something is the ordinary case.

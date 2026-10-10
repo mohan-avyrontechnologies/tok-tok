@@ -54,3 +54,8 @@ Thumbs.db
 /out.txt
 /token.txt
 /reg.json
+
+# Photographs used for manual checks of the image pipeline. Personal
+# pictures with people in them, dropped in to try something once —
+# not fixtures, and not ours to publish.
+test-images/

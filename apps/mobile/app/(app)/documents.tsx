@@ -26,6 +26,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
+import { Identification, Sources } from '@/components/identification';
 import { PhotoCaptureButton } from '@/components/photo-capture';
 import { Button, EmptyState, Screen } from '@/components/ui';
 import { useAsking, useDocuments, type DocumentSummary } from '@/lib/documents';
@@ -88,6 +89,8 @@ export default function DocumentsScreen() {
 
           <View style={{ gap: theme.space[2] }}>
             <Text style={[typeScale.title, { color: theme.color.ink }]}>{open.filename}</Text>
+            {open.product ? <Identification product={open.product} /> : null}
+
             {open.summary ? (
               <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{open.summary}</Text>
             ) : null}
@@ -197,6 +200,9 @@ export default function DocumentsScreen() {
                   <Text style={[typeScale.body, { color: theme.color.inkMid }]}>
                     {exchange.answer.answer}
                   </Text>
+                  {exchange.answer.grounded ? (
+                    <Sources sources={exchange.answer.sources} />
+                  ) : null}
                   {exchange.answer.quotes.map((quote, index) => (
                     <View
                       key={index}
@@ -212,6 +218,13 @@ export default function DocumentsScreen() {
                     </View>
                   ))}
                 </View>
+              ) : exchange.answer.asked_back ? (
+                // Asked back, not failed. One question settles which product
+                // it is; guessing and then answering about the guess does
+                // not.
+                <Text style={[typeScale.body, { color: theme.color.ink }]}>
+                  {exchange.answer.asked_back}
+                </Text>
               ) : (
                 // Not an error. Said plainly, because a document that does
                 // not cover something is the ordinary case.

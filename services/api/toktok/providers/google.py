@@ -44,7 +44,13 @@ from toktok.core import languages
 from toktok.core.errors import ProviderError
 from toktok.db.models import EMBEDDING_DIM
 from toktok.logging import get_logger
-from toktok.providers.interfaces import LlmProvider, StructuredResult, Translation
+from toktok.providers.interfaces import (
+    Citation,
+    GroundedAnswer,
+    LlmProvider,
+    StructuredResult,
+    Translation,
+)
 
 log = get_logger(__name__)
 
@@ -141,6 +147,52 @@ def _closed(schema: dict[str, Any]) -> dict[str, Any]:
         else:
             result[key] = value
     return result
+
+
+def _grounding(response: Any) -> tuple[list[Citation], list[str]]:
+    """The sources and the searches, out of whichever shape arrived.
+
+    Every access is defensive, and that is not timidity about the SDK. The
+    grounding metadata is genuinely optional at three levels — a response
+    may have no candidates, a candidate may have no `grounding_metadata`,
+    and a chunk may be a retrieval result rather than a web page — and the
+    whole point of this path is that it is the one a person is waiting on
+    for a price. An `AttributeError` here would turn a good answer with
+    unusual metadata into a 500.
+
+    Deduplicated by URI. Gemini cites the same page once per claim it
+    supports, so a three-sentence answer about one car's price routinely
+    comes back citing the same dealer listing three times, and a list that
+    repeats itself reads as more corroboration than there is.
+    """
+    candidates = getattr(response, "candidates", None) or []
+    if not candidates:
+        return [], []
+    metadata = getattr(candidates[0], "grounding_metadata", None)
+    if metadata is None:
+        return [], []
+
+    citations: list[Citation] = []
+    seen: set[str] = set()
+    for chunk in getattr(metadata, "grounding_chunks", None) or []:
+        web = getattr(chunk, "web", None)
+        if web is None:
+            continue
+        uri = str(getattr(web, "uri", "") or "").strip()
+        if not uri or uri in seen:
+            continue
+        seen.add(uri)
+        # The domain when there is no title. A bare URL is still something
+        # somebody can judge the answer by; an empty string is not.
+        title = str(getattr(web, "title", "") or "").strip() or uri
+        citations.append(Citation(title=title, uri=uri))
+
+    queries = [
+        query
+        for raw in (getattr(metadata, "web_search_queries", None) or [])
+        if (query := str(raw).strip())
+    ]
+    return citations, queries
 
 
 class GoogleLlmProvider:
@@ -247,6 +299,71 @@ class GoogleLlmProvider:
         )
         return StructuredResult(
             data=data,
+            model=self._model,
+            input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+        )
+
+    async def search_answer(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        max_tokens: int = 1024,
+    ) -> GroundedAnswer:
+        """Answer with the Google Search tool attached, and report the sources.
+
+        No `response_schema` here, and not by omission: Gemini refuses a
+        request carrying both a search tool and constrained JSON decoding.
+        The grounded path therefore gives up the shape every other call in
+        this adapter relies on, and the caller takes prose plus citations.
+
+        Thinking is left at the default rather than forced LOW like
+        `extract`. The work here is "search, read several results, reconcile
+        them into one answer with a date on it", which is the one thing in
+        this product that genuinely benefits from it — and the latency is
+        already dominated by the searches.
+        """
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=self._model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system,
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                    max_output_tokens=max_tokens + _THINKING_HEADROOM,
+                ),
+            )
+        except genai_errors.ClientError as exc:
+            log.warning("gemini.search_rejected", status=exc.code, detail=_detail(exc))
+            raise ProviderError(self._message_for(exc.code)) from exc
+        except genai_errors.ServerError as exc:
+            log.warning("gemini.search_unavailable", status=exc.code)
+            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+        except genai_errors.APIError as exc:
+            raise ProviderError("Could not reach Gemini. Try again.") from exc
+
+        text = (response.text or "").strip()
+        if not text:
+            raise ProviderError("Gemini returned nothing to read.")
+
+        citations, queries = _grounding(response)
+        usage = response.usage_metadata
+        log.info(
+            "gemini.searched",
+            model=self._model,
+            queries=len(queries),
+            sources=len(citations),
+            # Logged because a wrong grounded answer is nearly always a wrong
+            # search, and without this there is no way to tell which it was.
+            searched=queries[:4],
+            input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+        )
+        return GroundedAnswer(
+            text=text,
+            citations=citations,
+            queries=queries,
             model=self._model,
             input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
             output_tokens=getattr(usage, "candidates_token_count", 0) or 0,

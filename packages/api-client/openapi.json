@@ -472,8 +472,18 @@
             "title": "Answer",
             "type": "string"
           },
+          "asked_back": {
+            "default": "",
+            "title": "Asked Back",
+            "type": "string"
+          },
           "found": {
             "title": "Found",
+            "type": "boolean"
+          },
+          "grounded": {
+            "default": false,
+            "title": "Grounded",
             "type": "boolean"
           },
           "passages": {
@@ -488,6 +498,14 @@
               "type": "string"
             },
             "title": "Quotes",
+            "type": "array"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "title": "Sources",
             "type": "array"
           }
         },
@@ -553,6 +571,11 @@
             "title": "Found",
             "type": "boolean"
           },
+          "grounded": {
+            "default": false,
+            "title": "Grounded",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -566,6 +589,14 @@
               "type": "string"
             },
             "title": "Quotes",
+            "type": "array"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "title": "Sources",
             "type": "array"
           }
         },
@@ -1456,6 +1487,16 @@
               }
             ],
             "title": "Page Count"
+          },
+          "product": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "title": "Status",
@@ -2645,6 +2686,74 @@
           "url"
         ],
         "title": "PlaybackResponse",
+        "type": "object"
+      },
+      "ProductOut": {
+        "description": "What a photograph was identified as.\n\n`visible_cues` and `inferred` are kept apart all the way to the screen,\nbecause that split is the honesty in this feature. \"Tata Nexon, 2023\nfacelift\" is two claims of different kinds — one read off a badge, one\ndeduced from a headlamp — and a person deciding whether to trust it\nneeds to see which is which.",
+        "properties": {
+          "brand": {
+            "default": "",
+            "title": "Brand",
+            "type": "string"
+          },
+          "category": {
+            "default": "",
+            "title": "Category",
+            "type": "string"
+          },
+          "clarifying_question": {
+            "default": "",
+            "title": "Clarifying Question",
+            "type": "string"
+          },
+          "colour": {
+            "default": "",
+            "title": "Colour",
+            "type": "string"
+          },
+          "confidence": {
+            "default": "low",
+            "title": "Confidence",
+            "type": "string"
+          },
+          "generation": {
+            "default": "",
+            "title": "Generation",
+            "type": "string"
+          },
+          "headline": {
+            "default": "",
+            "title": "Headline",
+            "type": "string"
+          },
+          "inferred": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Inferred",
+            "type": "array"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "variant": {
+            "default": "",
+            "title": "Variant",
+            "type": "string"
+          },
+          "visible_cues": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Visible Cues",
+            "type": "array"
+          }
+        },
+        "title": "ProductOut",
         "type": "object"
       },
       "PublicProfile": {
@@ -3844,6 +3953,25 @@
           "minutes"
         ],
         "title": "SnoozeRequest",
+        "type": "object"
+      },
+      "Source": {
+        "description": "A page a grounded answer was drawn from.",
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "uri": {
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "uri"
+        ],
+        "title": "Source",
         "type": "object"
       },
       "SpeakRequest": {

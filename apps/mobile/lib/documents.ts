@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 
+import type { components } from '@toktok/api-client';
 import { CAPTURE_MIME, answerFromStored, capturedPhotoName } from '@toktok/contracts';
 
 import { api, errorMessage, UNREACHABLE } from './api';
@@ -36,20 +37,10 @@ export interface DocumentDetail {
   kind: DetailKind;
 }
 
-export interface DocumentSummary {
-  id: string;
-  filename: string;
-  summary: string | null;
-  key_points: string[];
-  details: DocumentDetail[];
-  /** True when the document ran past what the extraction read. */
-  details_partial: boolean;
-  page_count: number | null;
-  chunk_count: number;
-  status: string;
-  error: string | null;
-  created_at: string;
-}
+// Generated, for the same reason `Answer` is: this was hand-written and did
+// not know about `product`, so an identification the server had already made
+// could not be drawn.
+export type DocumentSummary = components['schemas']['DocumentOut'];
 
 export interface Passage {
   ordinal: number;
@@ -57,12 +48,11 @@ export interface Passage {
   content: string;
 }
 
-export interface Answer {
-  found: boolean;
-  answer: string;
-  quotes: string[];
-  passages: Passage[];
-}
+// From the generated client rather than written out here. The hand-written
+// copy drifted the moment the server grew `grounded`, `sources` and
+// `asked_back`: the fields were on the wire and invisible to every screen,
+// which is the quiet half of a duplicated type.
+export type Answer = components['schemas']['AnswerOut'];
 
 /** A question and what came back, kept together. */
 export interface Exchange {

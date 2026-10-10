@@ -28,6 +28,8 @@ from toktok.modules.documents.schemas import (
     DocumentOut,
     HistoryOut,
     Passage,
+    ProductOut,
+    Source,
 )
 from toktok.modules.documents.service import DocumentService
 from toktok.modules.media.service import MediaService
@@ -74,6 +76,7 @@ async def _present(service: DocumentService, document: Document) -> DocumentOut:
         chunk_count=await service.count_chunks(document.id),
         status=document.status,
         error=document.error,
+        product=ProductOut(**document.product) if document.product else None,
         created_at=document.created_at,
     )
 
@@ -158,6 +161,9 @@ async def ask_document(
         answer=answer.answer,
         quotes=answer.quotes,
         passages=[Passage(**passage) for passage in answer.passages],
+        grounded=answer.grounded,
+        sources=[Source(**source) for source in answer.citations],
+        asked_back=answer.asked_back,
     )
 
 
@@ -193,6 +199,8 @@ async def document_history(
                 answer=row.answer,
                 found=row.found,
                 quotes=list(row.quotes),
+                grounded=row.grounded,
+                sources=[Source(**source) for source in row.citations],
                 asked_at=row.created_at,
             )
             for row in asked

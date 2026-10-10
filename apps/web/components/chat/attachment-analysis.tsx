@@ -29,6 +29,7 @@ import { useState } from 'react';
 
 import type { components } from '@toktok/api-client';
 
+import { Identification, Sources } from '@/components/documents/identification';
 import { Button } from '@/components/ui/button';
 import {
   AnalysisError,
@@ -99,6 +100,8 @@ export function AttachmentAnalysis({ attachment }: { attachment: Attachment }) {
 
   return (
     <div className="mt-2 flex flex-col gap-2 rounded-lg border border-rule-soft bg-surface p-3">
+      {analysis.product && <Identification product={analysis.product} />}
+
       {analysis.summary ? (
         <p className="text-[13px] leading-relaxed text-ink-mid">{analysis.summary}</p>
       ) : (
@@ -137,6 +140,7 @@ export function AttachmentAnalysis({ attachment }: { attachment: Attachment }) {
               ) : exchange.answer.found ? (
                 <>
                   <p className="text-[12.5px] text-ink-mid">{exchange.answer.answer}</p>
+                  {exchange.answer.grounded && <Sources sources={exchange.answer.sources} />}
                   {exchange.answer.quotes.map((quote, index) => (
                     <p
                       key={index}
@@ -146,6 +150,10 @@ export function AttachmentAnalysis({ attachment }: { attachment: Attachment }) {
                     </p>
                   ))}
                 </>
+              ) : exchange.answer.asked_back ? (
+                // We could not tell what the product is, so one question is
+                // asked instead of a guess being priced.
+                <p className="text-[12.5px] text-ink">{exchange.answer.asked_back}</p>
               ) : (
                 // The model's own refusal, kept rather than smoothed over: a
                 // confident answer drawn from nothing would be worse.

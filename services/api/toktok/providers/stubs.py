@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from toktok.core.errors import ProviderError
 from toktok.logging import get_logger
 from toktok.providers.interfaces import (
+    GroundedAnswer,
     PresignedUpload,
     PushResult,
     Speech,
@@ -58,6 +60,30 @@ class StubLlmProvider:
         max_tokens: int = 1024,
     ) -> StructuredResult:
         return StructuredResult(data={}, model="stub", input_tokens=0, output_tokens=0)
+
+    async def search_answer(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        max_tokens: int = 1024,
+    ) -> GroundedAnswer:
+        """Refuses, where the other stubs return something harmless.
+
+        Every other method here hands back empty output on purpose: an empty
+        extraction or a zero vector is obviously nothing, and the stack runs
+        keyless. This one is asked what a car costs today, and the only
+        plausible-looking stub answer is a made-up price with a made-up
+        source under it — which is indistinguishable from a real one and is
+        the exact failure grounding exists to prevent.
+
+        So it says it cannot. The caller already handles a failed grounded
+        lookup by declining to answer rather than falling back to memory,
+        which is the behaviour worth exercising locally anyway.
+        """
+        raise ProviderError(
+            "Live lookups need a real model. Set TOKTOK_LLM_DRIVER=google with a key."
+        )
 
     async def embed(
         self,

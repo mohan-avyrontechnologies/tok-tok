@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import openpyxl
@@ -162,6 +162,120 @@ FACTS_SCHEMA: dict[str, Any] = {
     "required": ["summary", "key_points", "details"],
 }
 
+#: How sure the model is allowed to say it is.
+#:
+#: Three values, not a number. A model asked for a percentage produces one,
+#: and 72% means nothing anybody can act on — whereas "low" has a defined
+#: consequence here: the identification is not used to answer follow-ups and
+#: a clarifying question is asked instead.
+PRODUCT_CONFIDENCE = ("high", "medium", "low")
+
+#: What was identified in a photograph, when it is a thing rather than a page.
+#:
+#: The split between `visible_cues` and `inferred` is the point of this
+#: schema. "Tata Nexon, 2023 facelift" is two claims of different kinds: the
+#: badge is read off the grille, the model year is deduced from the headlamp
+#: shape. Collapsing them produces the failure this replaces — a confident
+#: sentence with no way to tell which half to trust — and keeping them apart
+#: is what lets the answer say "exact variant not determinable from a front
+#: view" instead of guessing one.
+PRODUCT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "The product in the image, if it is a photograph of a recognisable "
+        "one — a vehicle, a phone, an appliance, a packaged item. Absent for "
+        "a page, a screenshot, a document or a scene with no product in it."
+    ),
+    "properties": {
+        "is_product": {
+            "type": "boolean",
+            "description": (
+                "True only for a photograph whose subject is a recognisable "
+                "manufactured product. A screenshot, a form, a landscape or "
+                "a person is false."
+            ),
+        },
+        "category": {
+            "type": "string",
+            "description": "What kind of thing: 'car', 'phone', 'washing machine'.",
+        },
+        "brand": {"type": "string", "description": "The manufacturer. Empty if not legible."},
+        "model": {
+            "type": "string",
+            "description": "The model name, as specifically as the image allows.",
+        },
+        "generation": {
+            "type": "string",
+            "description": (
+                "Generation or year range — '2023 facelift', '2nd gen "
+                "(2020-2024)'. Empty when the image does not distinguish one."
+            ),
+        },
+        "variant": {
+            "type": "string",
+            "description": (
+                "The trim or variant, only if something visible establishes "
+                "it. Empty is the correct answer for a front view of a car."
+            ),
+        },
+        "colour": {"type": "string", "description": "As it appears."},
+        "confidence": {
+            "type": "string",
+            "enum": list(PRODUCT_CONFIDENCE),
+            "description": (
+                "High only when a badge or equivalent is legible. Medium when "
+                "the shape is distinctive but no marking confirms it. Low "
+                "when it is a guess between two or more candidates."
+            ),
+        },
+        "visible_cues": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "What is actually visible and led to this: a badge, a grille "
+                "pattern, a body shape, a lamp signature. Things seen, not "
+                "things concluded."
+            ),
+        },
+        "inferred": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "What was deduced rather than seen, each with its reason. "
+                "The model year from a headlamp shape belongs here."
+            ),
+        },
+        "headline": {
+            "type": "string",
+            "description": (
+                "One line a person would read: 'Tata Nexon, 2023 facelift, "
+                "grey — exact variant not determinable from a front view.' "
+                "It must state what is uncertain rather than imply "
+                "precision the image does not support."
+            ),
+        },
+        "clarifying_question": {
+            "type": "string",
+            "description": (
+                "When confidence is low, the single question that would "
+                "settle it — 'Is it a Nexon or a Punch?'. Empty otherwise. "
+                "Never more than one question."
+            ),
+        },
+    },
+    "required": ["is_product", "confidence", "headline"],
+}
+
+#: The facts call for a photograph: everything a document gets, plus the
+#: identification. One call, not two — the model is already holding the
+#: description, and asking separately would pay twice for two readings of the
+#: same prose that could disagree with each other.
+IMAGE_FACTS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {**FACTS_SCHEMA["properties"], "product": PRODUCT_SCHEMA},
+    "required": [*FACTS_SCHEMA["required"], "product"],
+}
+
 ANSWER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -196,6 +310,51 @@ _FACTS_SYSTEM = (
     "Do not editorialise."
 )
 
+
+#: The facts system for a photograph, which has one more job than a page.
+#:
+#: Built from `_FACTS_SYSTEM` rather than written out again, so the rules
+#: about copying values exactly and not inventing details cannot drift apart
+#: between documents and images.
+#:
+#: The addition pulls in the opposite direction to everything above it. The
+#: document rules say report only what is there and never infer; identifying
+#: a product is inference by definition — a headlamp shape is not a model
+#: year, it implies one. So the instruction is not "do not infer", it is
+#: "infer, and be explicit about which half you did".
+#:
+#: `confidence` is the field that matters downstream. Low means the
+#: identification is not used to answer follow-up questions at all, and a
+#: clarifying question is asked instead, so a model that reports low when it
+#: means medium costs somebody an extra round trip, and one that reports high
+#: when it means low produces a confident answer about the wrong car.
+_IMAGE_FACTS_SYSTEM = (
+    _FACTS_SYSTEM
+    + "\n\n"
+    + (
+        "This description came from a photograph. If its subject is a "
+        "recognisable manufactured product, also fill in `product`.\n\n"
+        "Identifying something is not the same as reporting what is printed "
+        "on it, and the rules above about never inferring do not apply to "
+        "that field alone. Infer — and separate the halves. Anything read "
+        "off the object goes in `visible_cues`; anything concluded from "
+        "styling, shape or context goes in `inferred`, with the reason.\n\n"
+        "Set `confidence` honestly, because it decides what happens next. "
+        "High means a badge or marking in the description names it. Medium "
+        "means the shape is distinctive and nothing contradicts it. Low "
+        "means more than one model remains possible — and then write the one "
+        "question that would settle it into `clarifying_question`, because a "
+        "low-confidence identification is not used to answer anything.\n\n"
+        "`headline` is the line a person reads. It must carry the "
+        "uncertainty: 'Tata Nexon, 2023 facelift, grey — exact variant not "
+        "determinable from a front view' is right, and 'Tata Nexon XZ+' from "
+        "the same photograph is a guess wearing the clothes of a fact.\n\n"
+        "A page, a screenshot, a form, a landscape or a photograph of a "
+        "person is not a product. Set `is_product` false and leave the rest "
+        "empty."
+    )
+)
+
 _ANSWER_SYSTEM = (
     "You answer questions using only the passages you are given.\n\n"
     "If the passages answer the question, set found to true, answer from them, "
@@ -204,6 +363,71 @@ _ANSWER_SYSTEM = (
     "from general knowledge, do not infer beyond what is written, and do not "
     "apologise — a document that does not cover something is an ordinary "
     "outcome, not a failure."
+)
+
+
+#: Answering about something the photograph identified, from what is known
+#: about it rather than from the image alone.
+#:
+#: The plain `_ANSWER_SYSTEM` forbids general knowledge, and for a document
+#: that is exactly right: a rental agreement means what it says and nothing
+#: a model remembers about rental agreements improves on it. A photograph of
+#: a car is the opposite case. The useful questions — what engine does it
+#: have, how does it compare to a Brezza — are not answerable from a
+#: picture, and "the image does not say" is a true answer that helps nobody.
+#:
+#: So knowledge is allowed here, fenced three ways: it must be about the
+#: thing that was identified and not a different model; it must be labelled
+#: as general knowledge rather than as something read off the photograph;
+#: and anything with a date on it is refused outright, because those
+#: questions are routed to a live search before they ever reach this prompt
+#: and one arriving here means the routing missed it.
+_PRODUCT_ANSWER_SYSTEM = (
+    "You answer questions about a product somebody has photographed.\n\n"
+    "You are told what it was identified as, and given passages describing "
+    "the photograph. Answer from both: the passages for anything about this "
+    "particular item — its colour, its condition, what is visible — and "
+    "what you know about the identified model for anything general.\n\n"
+    "Say which you are using. 'The photograph shows...' for the first, and "
+    "'The Nexon generally...' for the second. Somebody deciding on a "
+    "purchase needs to know whether you are describing their car or the "
+    "model in the abstract.\n\n"
+    "Two refusals. If the identification is of a different model from the "
+    "one being asked about, say so rather than answering about the wrong "
+    "car. And never state a price, a current availability, or which "
+    "variants are on sale — those change, anything you remember about them "
+    "is probably stale, and they are looked up separately. Say they need "
+    "checking and that you cannot do it here.\n\n"
+    "If you genuinely do not know, set found to false. A confident wrong "
+    "specification is worse than an admitted gap."
+)
+
+#: Answering a question whose answer has a date on it, with a live search.
+#:
+#: Prose rather than a structure, forced by Gemini refusing to combine the
+#: search tool with constrained decoding. So the shape has to be asked for
+#: in words, and the two things that matter are both easy for a model to
+#: skip: the date the figure is from, and where it came from.
+#:
+#: India-specific because the product is. "On-road price" is not a phrase
+#: that means anything in most markets, and a model left to its own devices
+#: answers an Indian car question with a US sticker price.
+_GROUNDED_SYSTEM = (
+    "You answer questions that need current information, using web search.\n\n"
+    "Search before answering. Do not answer a question about price, "
+    "availability or current variants from memory — a remembered price is "
+    "last year's price stated as though it were today's, which is the one "
+    "failure this exists to prevent.\n\n"
+    "Always say when the figure is from: 'as of October 2026'. A number "
+    "without a date cannot be judged, and somebody will quote it next year.\n\n"
+    "For prices in India, distinguish ex-showroom from on-road, because the "
+    "difference is large and people are quoted both. On-road varies by city "
+    "— give it for the city asked about, and if none was named, say which "
+    "city your figure is for and that it varies elsewhere.\n\n"
+    "Give a range where sources disagree or where variants differ, rather "
+    "than one number that is only true for one trim.\n\n"
+    "If the search does not find it, say so plainly. Do not fall back on "
+    "what you remember."
 )
 
 
@@ -218,6 +442,17 @@ class Answer:
     # Returned so a person can see what was searched and judge for
     # themselves — the retrieval is as capable of being wrong as the model.
     passages: list[dict[str, Any]]
+    #: Set when the answer came from a live web search rather than from the
+    #: document. The clients show it differently on purpose: a looked-up
+    #: figure carries a date and sources, and must not be mistaken for
+    #: something the file said.
+    grounded: bool = False
+    #: Where a grounded answer came from. Empty on every other route, and
+    #: empty on a grounded one is treated as a failure before it gets here.
+    citations: list[dict[str, str]] = field(default_factory=list)
+    #: The one question asked back when the photograph could not be
+    #: identified confidently. Set instead of an answer, never beside one.
+    asked_back: str = ""
 
 
 # What a vision model can read. Kept beside `extract_text` rather than inside
@@ -241,14 +476,48 @@ _IMAGE_MIME = {
 # Written to be read back as prose rather than as a form. The chunker splits
 # on paragraphs, and a bulleted list of attributes chunks into fragments that
 # retrieve badly.
+#: What the vision pass is asked for, and the only step that sees pixels.
+#:
+#: Everything after this works on the prose it returns: the chunker, the
+#: embeddings, the facts call that fills in `product`. So anything the
+#: description leaves out is gone — the structured identification downstream
+#: cannot read a badge the description never mentioned. That is why the
+#: identification instructions live here rather than only in the schema.
+#:
+#: The last paragraph is load-bearing in the other direction. "Do not
+#: speculate beyond what is visible" used to be the whole instruction, and
+#: against a photograph of a car it produced "a white car with a Tata badge"
+#: — true, useless, and not what anybody photographing their car wants to
+#: know. Identification *is* inference, so it is asked for explicitly and
+#: then fenced: say what is seen, say what is concluded from it, and say
+#: when two candidates remain rather than picking one.
 _READ_IMAGE = (
     "Describe this image in detail, as plain prose. Include every piece of "
     "text you can read in it, transcribed exactly, including labels, buttons, "
     "headings, error messages and handwriting. Describe the layout, the "
     "people or objects, and anything that would matter to somebody who "
     "cannot see it. If it is a screenshot, say what application or page it "
-    "appears to be and what state it is in. Do not speculate beyond what is "
-    "visible."
+    "appears to be and what state it is in.\n\n"
+    "If the subject is a recognisable manufactured product — a vehicle, a "
+    "phone, an appliance, a packaged item — identify it as specifically as "
+    "the image allows, and separate what you can see from what you "
+    "conclude:\n"
+    "- Name the brand and model. Say which markings you are reading them "
+    "from: a badge, a logo, lettering on the tailgate or the box.\n"
+    "- Give the generation or model year range if the styling distinguishes "
+    "one, and say which features told you: headlamp signature, grille "
+    "pattern, bumper shape, port layout.\n"
+    "- Name the trim or variant only if something visible establishes it. "
+    "For most photographs it is not determinable, and saying so is the "
+    "correct answer.\n"
+    "- State the colour as it appears.\n"
+    "- If two or more models remain possible, name them and say what would "
+    "distinguish them, rather than choosing one.\n\n"
+    "Be concrete about the difference between reading and deducing. 'The "
+    "tailgate reads NEXON' is something you saw; 'the split headlamps place "
+    "it after the 2023 facelift' is something you worked out. Do not invent "
+    "a badge you cannot make out, and do not state a variant the image "
+    "cannot show."
 )
 
 
@@ -292,6 +561,90 @@ _READ_SCAN = (
     "than guessing at it. Do not summarise and do not add anything that is "
     "not on the page."
 )
+
+
+#: Words that mean the answer has a date on it.
+#:
+#: Grouped by why they are here, because the list is the cost control: every
+#: term added sends more questions down the expensive path, and every term
+#: missing lets a stale answer through stated in the present tense.
+_LIVE_TERMS: tuple[str, ...] = (
+    # Money. The whole reason this exists — a model asked what a car costs
+    # answers from its training data, confidently, in rupees that were right
+    # eighteen months ago.
+    "price",
+    "prices",
+    "pricing",
+    "cost",
+    "costs",
+    "how much",
+    "ex-showroom",
+    "ex showroom",
+    "exshowroom",
+    "on-road",
+    "on road",
+    "onroad",
+    "emi",
+    "down payment",
+    "discount",
+    "offer",
+    "offers",
+    "deal",
+    "resale",
+    "second hand",
+    "used price",
+    # Whether you can get one, and in what form, today.
+    "available",
+    "availability",
+    "in stock",
+    "waiting period",
+    "delivery time",
+    "booking",
+    "launched",
+    "launch date",
+    "discontinued",
+    "still sold",
+    "still available",
+    # Which versions exist *now*. "Which variant is this" is answered from
+    # the identification and is deliberately not here; "what variants are
+    # there" is a catalogue that changes with the model year.
+    "current variant",
+    "variants available",
+    "which variants",
+    "what variants",
+    "trims available",
+    "latest model",
+    "new model",
+    "this year",
+    "2025",
+    "2026",
+)
+
+
+def needs_live_lookup(question: str) -> bool:
+    """Whether answering honestly requires looking something up today.
+
+    The question this decides is not "would a search help" — a search would
+    help almost anywhere — but "is the model's own answer going to be wrong
+    in a way nobody can see". That is a narrow set: what something costs,
+    whether you can still buy one, and which versions are currently sold.
+    Those change without anybody editing anything, and a model states last
+    year's answer in the present tense with no hedge.
+
+    Everything else stays on the cheap path. "What colour is it", "which
+    variant is this", "how does it compare to a Brezza" are all answerable
+    from the identification and from what the model already knows, and
+    grounding them would pay for a search on every message.
+
+    Substring matching, which is crude and chosen deliberately. The
+    alternative is asking a model whether the question is time-sensitive,
+    which costs a call on every message to decide whether to make a call —
+    the thing the cheap path exists to avoid. The failure modes are
+    acceptable in both directions: a missed term answers from memory, which
+    is what happened before any of this; a false positive costs one search.
+    """
+    text = question.casefold()
+    return any(term in text for term in _LIVE_TERMS)
 
 
 def is_image(filename: str) -> bool:
@@ -711,12 +1064,14 @@ class DocumentService:
         # indexed a document reported "0 passages indexed" back to the phone.
         await self.db.flush()
 
-        await self._read_for_facts(document, text)
+        await self._read_for_facts(document, text, from_image=is_image(filename))
         document.status = "ready"
         log.info("documents.ingested", document_id=document.id, chunks=len(pieces), pages=pages)
         return document
 
-    async def _read_for_facts(self, document: Document, text: str) -> None:
+    async def _read_for_facts(
+        self, document: Document, text: str, *, from_image: bool = False
+    ) -> None:
         """One call for what this is, what matters in it, and what it states.
 
         One rather than three. The model is already holding the document;
@@ -740,10 +1095,14 @@ class DocumentService:
 
         document.details_partial = len(body) > EXTRACT_CHARS
         try:
+            # A photograph is asked one extra thing — what the product is —
+            # in the same call rather than a second one. The model already
+            # holds the description; asking again would pay twice for two
+            # readings of the same prose that could then disagree.
             result = await self.llm.extract(
-                system=_FACTS_SYSTEM,
+                system=_IMAGE_FACTS_SYSTEM if from_image else _FACTS_SYSTEM,
                 prompt=body[:EXTRACT_CHARS],
-                schema=FACTS_SCHEMA,
+                schema=IMAGE_FACTS_SCHEMA if from_image else FACTS_SCHEMA,
                 max_tokens=2048,
             )
         except Exception as exc:
@@ -760,6 +1119,7 @@ class DocumentService:
             point for raw in (data.get("key_points") or []) if (point := str(raw).strip())
         ]
         document.details = _clean_details(data.get("details"))
+        document.product = _clean_product(data.get("product")) if from_image else None
         log.info(
             "documents.facts",
             document_id=document.id,
@@ -769,7 +1129,27 @@ class DocumentService:
         )
 
     async def ask(self, *, user_id: str, document_id: str, question: str) -> Answer:
-        """Answer from this document, or say that it does not say."""
+        """Answer from this document, or look it up, or ask which one it is.
+
+        Three routes, decided in this order, and the order is the design.
+
+        **Ask back first.** A low-confidence identification is not used for
+        anything. Answering "what does it cost" about a car we are not sure
+        is a Nexon produces a precise, sourced, dated figure for the wrong
+        vehicle — the worst output this feature can produce, because every
+        signal says trust it. One question costs a round trip and settles it.
+
+        **Then look it up.** Price, availability and which variants are
+        currently sold change without anybody editing anything, so they go
+        to a live search. The model's own answer to those is last year's,
+        stated in the present tense.
+
+        **Otherwise answer from the document.** The cheap path, and the one
+        almost every question takes. When the photograph identified a
+        product, the identification is handed to the model alongside the
+        passages so "which variant is this" and "how does it compare to a
+        Brezza" are answerable at all.
+        """
         question = question.strip()
         if not question:
             raise ValidationError("Ask a question first.")
@@ -778,6 +1158,52 @@ class DocumentService:
         if document.status != "ready":
             raise ValidationError("That document is not ready to answer questions yet.")
 
+        product = document.product if isinstance(document.product, dict) else None
+
+        # --- route one: we are not sure what this is --------------------
+        if product and product.get("confidence") == "low":
+            asked_back = str(product.get("clarifying_question") or "").strip()
+            if asked_back:
+                await self._remember(
+                    document_id=document.id,
+                    user_id=user_id,
+                    question=question,
+                    found=False,
+                    # The question we asked back is what the history should
+                    # replay — otherwise reopening shows the person's
+                    # question answered by a blank.
+                    answer=asked_back,
+                    quotes=[],
+                )
+                log.info("documents.asked_back", document_id=document.id)
+                return Answer(
+                    found=False,
+                    answer="",
+                    quotes=[],
+                    passages=[],
+                    asked_back=asked_back,
+                )
+
+        # --- route two: the answer has a date on it ---------------------
+        if product and needs_live_lookup(question):
+            grounded = await self._look_up(product, question)
+            if grounded is not None:
+                await self._remember(
+                    document_id=document.id,
+                    user_id=user_id,
+                    question=question,
+                    found=True,
+                    answer=grounded.answer,
+                    quotes=grounded.quotes,
+                    grounded=True,
+                    citations=grounded.citations,
+                )
+                return grounded
+            # Falls through on failure rather than inventing. The passage
+            # path will almost certainly answer "it does not say", which is
+            # true: the photograph does not contain a price.
+
+        # --- route three: the document --------------------------------
         # The question is embedded as a *query*, not as a document. The two
         # are deliberately different regions of the space — see the `task`
         # parameter on LlmProvider.embed.
@@ -818,9 +1244,15 @@ class DocumentService:
         # rather than to the document in general.
         numbered = "\n\n".join(f"[Passage {row.ordinal}]\n{row.content}" for row in rows)
         prompt = f"Passages from “{document.filename}”:\n\n{numbered}\n\nQuestion: {question}"
+        if product:
+            # Prepended, not appended. The identification is the frame the
+            # passages are read in — what this is, before what was seen of
+            # it — and a model given it last treats it as a footnote.
+            prompt = f"{_identity_line(product)}\n\n{prompt}"
+
         try:
             result = await self.llm.extract(
-                system=_ANSWER_SYSTEM,
+                system=_PRODUCT_ANSWER_SYSTEM if product else _ANSWER_SYSTEM,
                 prompt=prompt,
                 schema=ANSWER_SCHEMA,
                 max_tokens=900,
@@ -851,6 +1283,52 @@ class DocumentService:
         log.info("documents.answered", document_id=document.id, found=found, passages=len(passages))
         return Answer(found=found, answer=answer, quotes=quotes, passages=passages)
 
+    async def _look_up(self, product: dict[str, Any], question: str) -> Answer | None:
+        """Search the web for something the photograph cannot know.
+
+        Returns None rather than raising, because a failed lookup is not a
+        failed request: the caller falls through to the document, which
+        answers honestly that it does not say. Raising would turn "the
+        search was unavailable" into "your question errored".
+
+        An answer with no citations is treated as a failure, which is the
+        subtle one. Gemini will answer a price question whether or not the
+        search returned anything, and an ungrounded answer here is
+        indistinguishable from a grounded one except by the absence of
+        sources — which is precisely the remembered-price failure the whole
+        route exists to avoid.
+        """
+        prompt = (
+            f"{_identity_line(product)}\n\n"
+            f"Question about it: {question}\n\n"
+            "Search for current information and answer with the date and the "
+            "source."
+        )
+        try:
+            grounded = await self.llm.search_answer(
+                system=_GROUNDED_SYSTEM, prompt=prompt, max_tokens=900
+            )
+        except Exception as exc:
+            log.info("documents.lookup_failed", error=type(exc).__name__)
+            return None
+
+        if not grounded.citations:
+            log.info("documents.lookup_uncited")
+            return None
+
+        return Answer(
+            found=True,
+            answer=grounded.text,
+            # The quotes slot carries the sources on this route. Both are
+            # "where this came from", both render in the same place, and a
+            # second field that is empty on every other route would be a
+            # field every client has to branch on.
+            quotes=[],
+            passages=[],
+            grounded=True,
+            citations=[{"title": c.title, "uri": c.uri} for c in grounded.citations],
+        )
+
     async def _remember(
         self,
         *,
@@ -860,6 +1338,8 @@ class DocumentService:
         found: bool,
         answer: str,
         quotes: list[str],
+        grounded: bool = False,
+        citations: list[dict[str, str]] | None = None,
     ) -> None:
         """Keep the exchange, against the person who asked.
 
@@ -885,6 +1365,8 @@ class DocumentService:
                     answer=answer or None,
                     found=found,
                     quotes=quotes,
+                    grounded=grounded,
+                    citations=citations or [],
                 )
             )
             await self.db.flush()
@@ -1052,6 +1534,98 @@ class DocumentService:
                 .where(DocumentChunk.document_id == document_id)
             )
         ) or 0
+
+
+def _identity_line(product: dict[str, Any]) -> str:
+    """What this is, in one line, for a prompt.
+
+    Built from the parts rather than reusing `headline`, because the
+    headline is written for a person and carries the hedging — "exact
+    variant not determinable from a front view" — which is right on screen
+    and is noise in a search query. This is the identity alone.
+
+    Falls back to the headline when the parts are empty, since an
+    identification with a headline and nothing else is still better than
+    telling the model nothing.
+    """
+    parts = [str(product.get(key) or "").strip() for key in ("brand", "model", "generation")]
+    named = " ".join(part for part in parts if part)
+    if not named:
+        return str(product.get("headline") or "").strip()
+    category = str(product.get("category") or "").strip()
+    if category:
+        return f"The photograph is of a {category}: {named}."
+    return f"The photograph is of a {named}."
+
+
+def _clean_product(raw: object) -> dict[str, Any] | None:
+    """Keep an identification only when it is one, and make it safe to act on.
+
+    Three things decide whether this returns anything, and each of them
+    prevents a different wrong answer later.
+
+    **`is_product` false means None.** A screenshot, a form, a landscape and
+    a photograph of a person are all images with no product in them, and a
+    stored object full of empty strings would make every one of them look
+    like an identification that failed rather than a question that was never
+    asked. The follow-up router checks for the presence of this field, so an
+    empty object would route a price question at a picture of a dog.
+
+    **An empty headline means None.** The headline is the whole
+    identification as a person reads it. Without one there is nothing to
+    show and nothing to ground a search on, whatever else the model filled
+    in — brand and model with no headline is a half-filled form, not a
+    finding.
+
+    **An unrecognised confidence becomes `low`.** Not dropped, and not
+    trusted. Low is the cautious reading: it stops the identification being
+    used to answer follow-ups and asks a clarifying question instead. A
+    model that returns "fairly sure" or "80%" has told us it is not sure
+    enough to have used one of the three words it was given, and treating
+    that as high is how a confident answer about the wrong car gets sent.
+    """
+    if not isinstance(raw, dict):
+        return None
+    if not bool(raw.get("is_product")):
+        return None
+
+    def text(key: str) -> str:
+        return str(raw.get(key) or "").strip()
+
+    def strings(key: str) -> list[str]:
+        value = raw.get(key)
+        if not isinstance(value, list):
+            return []
+        return [item for entry in value if (item := str(entry).strip())]
+
+    headline = text("headline")
+    if not headline:
+        return None
+
+    confidence = text("confidence").lower()
+    if confidence not in PRODUCT_CONFIDENCE:
+        confidence = "low"
+
+    question = text("clarifying_question")
+    # Only when it is actually needed. A clarifying question beside a
+    # confident identification is an interface asking something it already
+    # knows, which reads as not having looked.
+    if confidence != "low":
+        question = ""
+
+    return {
+        "category": text("category"),
+        "brand": text("brand"),
+        "model": text("model"),
+        "generation": text("generation"),
+        "variant": text("variant"),
+        "colour": text("colour"),
+        "confidence": confidence,
+        "visible_cues": strings("visible_cues"),
+        "inferred": strings("inferred"),
+        "headline": headline,
+        "clarifying_question": question,
+    }
 
 
 def _clean_details(raw: object) -> list[dict[str, str]]:

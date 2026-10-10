@@ -77,6 +77,43 @@ class StructuredResult:
     output_tokens: int
 
 
+@dataclass(frozen=True, slots=True)
+class Citation:
+    """Where a grounded claim came from."""
+
+    title: str
+    uri: str
+
+
+@dataclass(frozen=True, slots=True)
+class GroundedAnswer:
+    """An answer the model looked up rather than remembered.
+
+    Prose, not a structure, and that is forced rather than chosen: Gemini
+    will not combine the Google Search tool with constrained JSON decoding.
+    A request carrying both a `response_schema` and `google_search` is
+    refused, so the grounded path gives up the shape that every other call
+    here relies on. It is the right trade for the one job it has — a price
+    is a sentence with a date and a source in it, not a field.
+
+    `citations` being empty is the case worth handling rather than ignoring.
+    It means the model answered without the search returning anything, which
+    makes the answer a remembered one wearing the clothes of a looked-up
+    one — exactly what grounding exists to prevent. The caller treats an
+    uncited grounded answer as a failure.
+    """
+
+    text: str
+    citations: list[Citation]
+    #: The queries the model actually ran. Shown to nobody; logged, because
+    #: a wrong answer is usually a wrong search and there is otherwise no
+    #: way to see which was which.
+    queries: list[str]
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+
 @runtime_checkable
 class LlmProvider(Protocol):
     name: str
@@ -94,6 +131,34 @@ class LlmProvider(Protocol):
         Implementations must use the vendor's tool/structured-output mode.
         Parsing prose is not an acceptable fallback — a malformed result is
         an error, not something to salvage.
+        """
+        ...
+
+    async def search_answer(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        max_tokens: int = 1024,
+    ) -> GroundedAnswer:
+        """Answer using a live web search, with the sources that were used.
+
+        For the questions whose answer changes without anybody editing a
+        document: what a car costs today, whether a model is still sold,
+        which variants exist this year. A model answering those from its
+        weights states last year's price in the present tense, and is most
+        confident exactly where it is most stale.
+
+        Deliberately separate from `extract` rather than a flag on it. The
+        two cannot be combined — a vendor that grounds on search will not
+        also constrain the output to a schema — so a caller has to choose,
+        and a parameter that silently changed the return shape would hide
+        that. The cost differs too: this is the expensive path, and it
+        should be visible at the call site which one is being taken.
+
+        A provider with no search capability should raise `ProviderError`
+        rather than quietly answering from memory, which would defeat the
+        only reason to call this.
         """
         ...
 

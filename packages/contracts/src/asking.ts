@@ -28,6 +28,8 @@ export interface StoredExchange {
   answer: string | null;
   found: boolean;
   quotes: string[];
+  grounded: boolean;
+  sources: { title: string; uri: string }[];
 }
 
 /** The shape a live answer arrives in, which the screens already render. */
@@ -36,6 +38,9 @@ export interface DisplayedAnswer {
   answer: string;
   quotes: string[];
   passages: never[];
+  grounded: boolean;
+  sources: { title: string; uri: string }[];
+  asked_back: string;
 }
 
 /**
@@ -46,13 +51,30 @@ export interface DisplayedAnswer {
  * something.
  */
 export function answerFromStored(stored: StoredExchange): DisplayedAnswer {
+  // A stored row already distinguishes the two kinds of "not found", and
+  // the distinction is readable without a column of its own.
+  //
+  // A document that did not answer is stored with `answer` NULL. A
+  // photograph we could not identify is stored with `found` false and the
+  // clarifying question *as* the answer — because that question is what the
+  // person was shown and what a replayed history has to show again. So a
+  // not-found row that nonetheless has text in it is an asked-back row.
+  //
+  // Getting this wrong is not cosmetic: it would redraw "Is it a Nexon or a
+  // Punch?" as "This document does not say", turning a question somebody
+  // could answer into a dead end.
+  const askedBack = !stored.found && stored.answer ? stored.answer : '';
+
   return {
     found: stored.found,
-    answer: stored.answer ?? '',
+    answer: askedBack ? '' : (stored.answer ?? ''),
     quotes: stored.quotes,
     // Deliberately empty rather than omitted: the field exists on a live
     // answer, and a caller that spreads one into the other should not get
     // `undefined` where it expects a list.
     passages: [],
+    grounded: stored.grounded,
+    sources: stored.sources,
+    asked_back: askedBack,
   };
 }

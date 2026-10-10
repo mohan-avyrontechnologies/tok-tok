@@ -20,29 +20,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Empty, SectionPage } from '@/components/nav/section-page';
+import { Identification, Sources } from '@/components/documents/identification';
 import { PhotoCaptureButton } from '@/components/documents/photo-capture';
 import { Button } from '@/components/ui/button';
+import type { components } from '@toktok/api-client';
+
 import { api, errorMessage } from '@/lib/api';
 import { useAsking } from '@/lib/asking';
 
-interface DocumentDetail {
-  label: string;
-  value: string;
-  kind: 'person' | 'organisation' | 'date' | 'amount' | 'identifier' | 'contact' | 'other';
-}
-
-interface Document {
-  id: string;
-  filename: string;
-  summary: string | null;
-  key_points: string[];
-  details: DocumentDetail[];
-  details_partial: boolean;
-  page_count: number | null;
-  chunk_count: number;
-  status: string;
-  error: string | null;
-}
+// From the generated client rather than written out here. The hand-written
+// copies of these drifted the moment the server grew a field — `product`
+// existed on the API and on the wire and simply was not visible to this
+// page, which is the quiet half of a duplicated type.
+type DocumentDetail = components['schemas']['DocumentDetail'];
+type Document = components['schemas']['DocumentOut'];
 
 /** What each kind is called on screen. Nouns, not codes. */
 const KIND_LABEL: Record<DocumentDetail['kind'], string> = {
@@ -150,6 +141,9 @@ export default function DocumentsPage() {
           ‹ All documents
         </button>
 
+        {/* Above the summary: what the thing *is* comes before what the
+            picture of it looks like. */}
+        {open.product && <Identification product={open.product} />}
         {open.summary && <p className="text-sm text-ink-mid">{open.summary}</p>}
         <p className="text-xs text-ink-soft">
           {[open.page_count && `${open.page_count} pages`, `${open.chunk_count} passages indexed`]
@@ -224,6 +218,7 @@ export default function DocumentsPage() {
               ) : exchange.answer.found ? (
                 <div className="flex flex-col gap-2">
                   <p className="text-sm text-ink-mid">{exchange.answer.answer}</p>
+                  {exchange.answer.grounded && <Sources sources={exchange.answer.sources} />}
                   {exchange.answer.quotes.map((quote, index) => (
                     <p
                       key={index}
@@ -233,6 +228,12 @@ export default function DocumentsPage() {
                     </p>
                   ))}
                 </div>
+              ) : exchange.answer.asked_back ? (
+                // Asked back rather than answered. Not a failure and not
+                // styled as one: we could not tell which product it is, and
+                // one question settles it. Guessing and then pricing the
+                // guess is the output this exists to avoid.
+                <p className="text-sm text-ink">{exchange.answer.asked_back}</p>
               ) : (
                 <p className="text-sm text-ink-soft">This document does not say.</p>
               )}

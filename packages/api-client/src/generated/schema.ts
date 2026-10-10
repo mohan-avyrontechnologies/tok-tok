@@ -1963,12 +1963,27 @@ export interface components {
         AnswerOut: {
             /** Answer */
             answer: string;
+            /**
+             * Asked Back
+             * @default
+             */
+            asked_back: string;
             /** Found */
             found: boolean;
+            /**
+             * Grounded
+             * @default false
+             */
+            grounded: boolean;
             /** Passages */
             passages: components["schemas"]["Passage"][];
             /** Quotes */
             quotes: string[];
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["Source"][];
         };
         /** ArchiveRequest */
         ArchiveRequest: {
@@ -1995,12 +2010,22 @@ export interface components {
             asked_at: string;
             /** Found */
             found: boolean;
+            /**
+             * Grounded
+             * @default false
+             */
+            grounded: boolean;
             /** Id */
             id: string;
             /** Question */
             question: string;
             /** Quotes */
             quotes: string[];
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["Source"][];
         };
         /** AskRequest */
         AskRequest: {
@@ -2345,6 +2370,7 @@ export interface components {
             key_points: string[];
             /** Page Count */
             page_count: number | null;
+            product?: components["schemas"]["ProductOut"] | null;
             /** Status */
             status: string;
             /** Summary */
@@ -2784,6 +2810,73 @@ export interface components {
         PlaybackResponse: {
             /** Url */
             url: string;
+        };
+        /**
+         * ProductOut
+         * @description What a photograph was identified as.
+         *
+         *     `visible_cues` and `inferred` are kept apart all the way to the screen,
+         *     because that split is the honesty in this feature. "Tata Nexon, 2023
+         *     facelift" is two claims of different kinds — one read off a badge, one
+         *     deduced from a headlamp — and a person deciding whether to trust it
+         *     needs to see which is which.
+         */
+        ProductOut: {
+            /**
+             * Brand
+             * @default
+             */
+            brand: string;
+            /**
+             * Category
+             * @default
+             */
+            category: string;
+            /**
+             * Clarifying Question
+             * @default
+             */
+            clarifying_question: string;
+            /**
+             * Colour
+             * @default
+             */
+            colour: string;
+            /**
+             * Confidence
+             * @default low
+             */
+            confidence: string;
+            /**
+             * Generation
+             * @default
+             */
+            generation: string;
+            /**
+             * Headline
+             * @default
+             */
+            headline: string;
+            /**
+             * Inferred
+             * @default []
+             */
+            inferred: string[];
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Variant
+             * @default
+             */
+            variant: string;
+            /**
+             * Visible Cues
+             * @default []
+             */
+            visible_cues: string[];
         };
         /**
          * PublicProfile
@@ -3255,6 +3348,16 @@ export interface components {
         SnoozeRequest: {
             /** Minutes */
             minutes: number;
+        };
+        /**
+         * Source
+         * @description A page a grounded answer was drawn from.
+         */
+        Source: {
+            /** Title */
+            title: string;
+            /** Uri */
+            uri: string;
         };
         /** SpeakRequest */
         SpeakRequest: {

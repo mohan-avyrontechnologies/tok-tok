@@ -19,6 +19,34 @@ class DocumentDetail(BaseModel):
     kind: Literal["person", "organisation", "date", "amount", "identifier", "contact", "other"]
 
 
+class ProductOut(BaseModel):
+    """What a photograph was identified as.
+
+    `visible_cues` and `inferred` are kept apart all the way to the screen,
+    because that split is the honesty in this feature. "Tata Nexon, 2023
+    facelift" is two claims of different kinds — one read off a badge, one
+    deduced from a headlamp — and a person deciding whether to trust it
+    needs to see which is which.
+    """
+
+    category: str = ""
+    brand: str = ""
+    model: str = ""
+    generation: str = ""
+    variant: str = ""
+    colour: str = ""
+    confidence: str = "low"
+    # What is actually visible: a badge, a grille, a body shape.
+    visible_cues: list[str] = []
+    # What was concluded from those, each with its reason.
+    inferred: list[str] = []
+    # The line a person reads, carrying its own uncertainty.
+    headline: str = ""
+    # Set only when confidence is low. The one question that would settle
+    # it, asked instead of guessing.
+    clarifying_question: str = ""
+
+
 class DocumentOut(BaseModel):
     id: str
     filename: str
@@ -40,6 +68,11 @@ class DocumentOut(BaseModel):
     # text could be read from this file, it may be a scan" rather than a
     # code they have to look up.
     error: str | None
+    # Present only for a photograph whose subject is a recognisable product.
+    # None for a page, a screenshot or a spreadsheet — and None rather than
+    # an empty object, so "no product here" and "never looked" read the same
+    # way, which is the truth: neither has an identification.
+    product: ProductOut | None = None
     created_at: dt.datetime
 
 
@@ -67,6 +100,13 @@ class Passage(BaseModel):
     content: str
 
 
+class Source(BaseModel):
+    """A page a grounded answer was drawn from."""
+
+    title: str
+    uri: str
+
+
 class AskedOut(BaseModel):
     """One exchange from this person's history with a document.
 
@@ -84,6 +124,12 @@ class AskedOut(BaseModel):
     answer: str | None
     found: bool
     quotes: list[str]
+    # True when this was looked up live rather than read from the document.
+    # The clients draw it differently: a looked-up figure is true as of a
+    # date, and redrawing it as something the file said is the stale-price
+    # failure arriving by the back door.
+    grounded: bool = False
+    sources: list[Source] = []
     asked_at: dt.datetime
 
 
@@ -102,3 +148,14 @@ class AnswerOut(BaseModel):
     # rather than taken on trust.
     quotes: list[str]
     passages: list[Passage]
+    # Looked up on the web rather than read from the document.
+    grounded: bool = False
+    # Where a grounded answer came from. Always present on one, because an
+    # uncited grounded answer is refused before it reaches here — it would
+    # be a remembered price wearing the clothes of a checked one.
+    sources: list[Source] = []
+    # Asked instead of answering, when the photograph could not be
+    # identified confidently enough to answer about. Never set beside an
+    # answer: guessing which car and then pricing it is the one output this
+    # must not produce.
+    asked_back: str = ""

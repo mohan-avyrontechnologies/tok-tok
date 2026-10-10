@@ -505,6 +505,18 @@ class Document(Base, TimestampMixin):
     # says the first while sometimes meaning the second, which is the kind of
     # quiet wrongness somebody acts on.
     details_partial: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # What was identified in a photograph, when its subject is a product.
+    #
+    # NULL for everything else — a page, a screenshot, a spreadsheet — and
+    # NULL rather than an empty object, so "no product in this image" and
+    # "this image was read before identification existed" are the same
+    # answer, which is the honest one: neither has an identification.
+    #
+    # JSONB for the reason `key_points` and `details` are: nothing queries a
+    # field of it on its own, nothing joins it across documents, and it is
+    # only ever read with the document it belongs to. A `products` table
+    # would be a join on every follow-up question for no benefit.
+    product: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     page_count: Mapped[int | None] = mapped_column(Integer)
     extracted_text: Mapped[str | None] = mapped_column(Text)
     ocr_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -589,6 +601,20 @@ class DocumentQuestion(Base, TimestampMixin):
     found: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # The passages the answer was drawn from, as shown at the time.
     quotes: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    # Whether this answer came from a live web search rather than from the
+    # document. Stored because the two must not be confused on reload: a
+    # looked-up price is true as of a date, and redrawing it as though the
+    # file had said it is the remembered-price failure arriving by the back
+    # door.
+    grounded: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Where a grounded answer came from. Kept for the same reason the answer
+    # is: a price with no source is not checkable, and a history that drops
+    # the sources turns a cited figure into a bare assertion.
+    citations: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, default=list, server_default="'[]'::jsonb", nullable=False
+    )
 
     __table_args__ = (
         # The only query there is: this person's questions about this
