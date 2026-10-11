@@ -53,6 +53,11 @@ class MessageOut(BaseModel):
     # render it in the reader's own language rather than showing a sentence
     # the server baked in English.
     meta: dict[str, Any] = Field(default_factory=dict)
+    # What the message is about, from `core.announcements.CATEGORIES`, shown
+    # as a small label in the thread. Null for three different reasons that
+    # all mean the same thing on screen: not classified yet, nothing to
+    # classify, or the classifier could not be reached.
+    category: str | None = None
     attachments: list[AttachmentOut] = Field(default_factory=list)
     voice: VoiceNoteOut | None = None
     # Set when reading this message found a commitment in it. Null

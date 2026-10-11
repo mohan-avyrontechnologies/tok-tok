@@ -1893,6 +1893,17 @@
             ],
             "title": "Body"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
           "conversation_id": {
             "title": "Conversation Id",
             "type": "string"
@@ -2429,6 +2440,25 @@
       },
       "OwnProfile": {
         "properties": {
+          "announce_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Announce Categories"
+          },
+          "announce_enabled": {
+            "default": true,
+            "title": "Announce Enabled",
+            "type": "boolean"
+          },
           "avatar_url": {
             "anyOf": [
               {
@@ -4373,6 +4403,32 @@
       "UpdateProfileRequest": {
         "additionalProperties": false,
         "properties": {
+          "announce_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Announce Categories"
+          },
+          "announce_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Announce Enabled"
+          },
           "default_recording_language": {
             "anyOf": [
               {

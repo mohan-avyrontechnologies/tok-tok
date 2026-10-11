@@ -387,6 +387,7 @@ class MessageService:
     @staticmethod
     def _to_out(message: Message) -> MessageOut:
         return MessageOut(
+            category=message.category,
             id=message.id,
             conversation_id=message.conversation_id,
             sender_id=message.sender_id,

@@ -6,6 +6,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from toktok.core.announcements import CATEGORIES
+
 DisplayName = Annotated[str, Field(min_length=1, max_length=120)]
 
 # Images only, and only formats every browser and both mobile platforms can
@@ -61,6 +63,13 @@ class OwnProfile(PublicProfile):
     # Null means "use preferred_language", which the client should render as
     # the language name rather than as an empty field.
     default_recording_language: str | None = None
+    # Spoken announcements of work messages.
+    announce_enabled: bool = True
+    # Null means "has not chosen", which the server reads as all of the
+    # announcing categories. An empty list is somebody who turned every one
+    # of them off, and the two must not be collapsed — a settings screen
+    # should render null as "all" rather than as nothing ticked.
+    announce_categories: list[str] | None = None
 
 
 class UpdateProfileRequest(BaseModel):
@@ -93,6 +102,31 @@ class UpdateProfileRequest(BaseModel):
     # means "leave it alone", which is what every other field here means, so
     # there has to be a way to say the other thing.
     default_recording_language: Annotated[str, Field(max_length=16)] | None = None
+    announce_enabled: bool | None = None
+    # Bounded by the known set rather than taken as given: an unknown
+    # category stored here would be a setting that silently matches nothing,
+    # and the request is the only place anybody is still around to be told.
+    announce_categories: Annotated[list[str], Field(max_length=len(CATEGORIES))] | None = None
+
+    @field_validator("announce_categories")
+    @classmethod
+    def known_categories(cls, value: list[str] | None) -> list[str] | None:
+        """Refuse a category the classifier will never produce.
+
+        Checked against `core.announcements.CATEGORIES` rather than
+        restated as a `Literal`, so there is one list and it lives with the
+        classifier. An unknown value stored here would be a setting that
+        silently matches nothing — the screen would show it ticked and the
+        phone would stay quiet, with nothing anywhere saying why.
+
+        Deduplicated and ordered, so the stored value is comparable.
+        """
+        if value is None:
+            return None
+        unknown = sorted({item for item in value if item not in CATEGORIES})
+        if unknown:
+            raise ValueError(f"Not categories Tok-Tok uses: {', '.join(unknown)}.")
+        return [category for category in CATEGORIES if category in set(value)]
 
     @model_validator(mode="after")
     def check_quiet_window(self) -> UpdateProfileRequest:

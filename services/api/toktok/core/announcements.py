@@ -1,0 +1,286 @@
+"""What a message is about, and whether it is worth saying out loud.
+
+Three decisions live here, kept together because they are the same decision
+seen from different distances: what kind of message this is, whether that
+kind is worth interrupting somebody for, and — in a group — whether it was
+meant for them at all.
+
+Pure. No database, no provider, no clock. The model supplies a category and
+a list of people it thinks were addressed; everything after that is rules,
+and rules are the part that has to be inspectable. "Why did my phone say
+that out loud" should be answerable by reading one file.
+
+## Why the categories are a closed set
+
+An open-ended label is unusable downstream. The spoken line is a
+pre-recorded clip chosen by category, the per-person setting is a list of
+categories, and the chat label is a word with a colour — all three need the
+set to be finite and known at build time. A model allowed to invent
+"follow-up-ish" produces a notification with no clip, no setting and no
+label.
+
+Eight, and the last two are the ones that matter. `personal` and `other`
+exist so the model has somewhere to put a birthday wish and a shrug, rather
+than rounding them to the nearest work category because the schema offered
+nothing else. Most chat is one of those two, and most chat should be silent.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: Every category the classifier may return.
+#:
+#: Ordered roughly by how much a person would want to be interrupted, which
+#: is also the order they are offered in the settings screen.
+CATEGORIES: tuple[str, ...] = (
+    "urgent",
+    "meeting",
+    "deadline",
+    "approval",
+    "payment",
+    "task",
+    "personal",
+    "other",
+)
+
+#: The categories an announcement may be made for.
+#:
+#: Work-relevant and non-personal, which is the whole rule. `personal` is
+#: excluded because a phone announcing "you got a personal message" in a
+#: shared office is worse than silence, and `other` because it is what the
+#: model picks when nothing fits — announcing on it would mean announcing on
+#: everything the model was unsure about.
+ANNOUNCING: frozenset[str] = frozenset(
+    {"urgent", "meeting", "deadline", "approval", "payment", "task"}
+)
+
+#: What each category is called on screen and in the spoken line.
+#:
+#: Deliberately a noun that reads naturally after "you got a ... message":
+#: "you got a meeting message" rather than "you got a MEETING message".
+LABELS: dict[str, str] = {
+    "urgent": "urgent",
+    "meeting": "meeting",
+    "deadline": "deadline",
+    "approval": "approval",
+    "payment": "payment",
+    "task": "task",
+    "personal": "personal",
+    "other": "other",
+}
+
+#: The structured shape the classifier must return.
+#:
+#: Two fields, and the second is the part that is easy to miss. In a group,
+#: announcing to everybody turns nine phones into nine interruptions for a
+#: message meant for one person — so the same call that decides *what* the
+#: message is also decides *who* it was aimed at, because it is the only
+#: thing in the system that can read "Uday, can you join at 3?" and know
+#: that is a message for Uday.
+CLASSIFY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "category": {
+            "type": "string",
+            "enum": list(CATEGORIES),
+            "description": (
+                "What this message is about. Use 'personal' for anything "
+                "social — greetings, birthdays, meals, chat between friends "
+                "— and 'other' when none of the work categories genuinely "
+                "fit. Those two are the common answers."
+            ),
+        },
+        "addressed": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "The names of the people this message is aimed at, copied "
+                "exactly from the member list you were given. Empty when it "
+                "is addressed to the group as a whole rather than to anyone "
+                "in particular. A message that merely mentions somebody in "
+                "passing is not addressed to them."
+            ),
+        },
+    },
+    "required": ["category", "addressed"],
+}
+
+CLASSIFY_SYSTEM = (
+    "You label one chat message, for a product that reads the label out "
+    "loud on somebody's phone.\n\n"
+    "That is the whole context you need to judge by: a wrong work label "
+    "makes a phone announce a birthday wish as a deadline, and a wrong "
+    "'personal' label leaves a payment approval silent. When a message "
+    "could be read either way, prefer 'personal' or 'other' — a missed "
+    "announcement is a message somebody reads a few minutes later, and a "
+    "false one is an interruption they did not need.\n\n"
+    "Judge the message as written. Do not infer urgency from a sender's "
+    "role, do not treat a polite 'as soon as possible' as 'urgent', and do "
+    "not promote a casual suggestion to a meeting. 'Urgent' means the "
+    "message itself says something is wrong or cannot wait.\n\n"
+    "For `addressed`, name only people the message is actually aimed at — "
+    "by @mention, by name in the vocative, or by an unmistakable second "
+    "person reference to one member. 'Has anyone seen the file?' is "
+    "addressed to nobody in particular. 'Uday, can you send it?' is "
+    "addressed to Uday. Copy names exactly as they appear in the member "
+    "list; a name you invent matches nobody and silences the message."
+)
+
+
+def normalise_category(value: object) -> str:
+    """The model's answer, reduced to one of ours.
+
+    Anything unrecognised becomes `other`, which is the silent option. A
+    category that fell through is a category nobody chose deliberately, and
+    the cautious reading of "I do not know what this is" is not to announce
+    it — the alternative is a phone speaking because a model returned a
+    typo.
+    """
+    text = str(value or "").strip().lower()
+    return text if text in CATEGORIES else "other"
+
+
+def announces(category: str, *, enabled: bool, chosen: frozenset[str] | set[str] | None) -> bool:
+    """Whether this category should interrupt this person.
+
+    Three gates, in widening order of who set them.
+
+    `enabled` is the person's own switch and wins over everything. `chosen`
+    is the subset of categories they kept — `None` means they have not
+    chosen, which is treated as "all of the announcing ones" rather than as
+    "none", because a new setting that silently turns a feature off is a
+    feature nobody discovers. And `ANNOUNCING` is the product's own line:
+    `personal` and `other` are never announced however the setting is
+    arranged, because a list that let somebody opt into hearing "you got a
+    personal message" would be offering them a mistake.
+    """
+    if not enabled:
+        return False
+    if category not in ANNOUNCING:
+        return False
+    if chosen is None:
+        return True
+    return category in chosen
+
+
+def addressed_in_group(
+    *,
+    addressed: list[str],
+    member_names: dict[str, str],
+    exclude: str | None = None,
+) -> set[str]:
+    """Which members a group message was aimed at, as user ids.
+
+    The model answers in names because that is what it was shown; this turns
+    them back into ids, and drops anything that does not match a real member
+    — a hallucinated name silences a message rather than waking a stranger.
+
+    Matching is case-folded and trimmed. A display name is typed by a person
+    and the model copies it back through a JSON round trip; insisting on
+    byte equality would mean "uday" failing to match "Uday" and the
+    announcement going nowhere, which is a silent failure and the worst kind
+    here.
+    """
+    by_name = {name.strip().casefold(): user_id for user_id, name in member_names.items() if name}
+    found: set[str] = set()
+    for raw in addressed:
+        user_id = by_name.get(str(raw).strip().casefold())
+        if user_id is not None and user_id != exclude:
+            found.add(user_id)
+    return found
+
+
+#: The announcement, per language, with the category word for each.
+#:
+#: On the server rather than in the clients' catalogues, because this line is
+#: the *title of a push notification* — it is composed before any client is
+#: involved, and the phone it lands on may have been asleep for hours. The
+#: clients have their own copies of the category words for the chat label;
+#: this is the one that has to exist at send time.
+#:
+#: Three languages, the same three `core.languages` defines. A tag that is
+#: not one of them falls back to English rather than failing: an
+#: announcement in the wrong language is still an announcement, and a
+#: KeyError here would lose the notification entirely.
+_LINES: dict[str, dict[str, str]] = {
+    "en-IN": {
+        # The article lives in the word, not the template. "you got a
+        # approval message" is what a {what} slot produces, and it is the
+        # kind of wrong that survives review and then appears on a lock
+        # screen — a rule picking "a" or "an" from the first letter would
+        # also work and would be one more thing to get right per language.
+        "_": "Hey {name}, you got {what} message",
+        "urgent": "an urgent",
+        "meeting": "a meeting",
+        "deadline": "a deadline",
+        "approval": "an approval",
+        "payment": "a payment",
+        "task": "a task",
+    },
+    "hi-IN": {
+        "_": "{name}, आपको एक {what} मैसेज आया है",
+        "urgent": "ज़रूरी",
+        "meeting": "मीटिंग",
+        "deadline": "डेडलाइन",
+        "approval": "अनुमोदन",
+        "payment": "पेमेंट",
+        "task": "काम",
+    },
+    "te-IN": {
+        "_": "{name} గారు, మీకు ఒక {what} సందేశం వచ్చింది",
+        "urgent": "అత్యవసర",
+        "meeting": "మీటింగ్",
+        "deadline": "గడువు",
+        "approval": "ఆమోదం",
+        "payment": "చెల్లింపు",
+        "task": "పని",
+    },
+}
+
+#: What to call somebody whose name we do not have.
+#:
+#: A profile without a display name is rare and not impossible, and "Hey ,
+#: you got a meeting message" is the kind of output that makes a product
+#: look unfinished on exactly the notification somebody screenshots.
+_SOMEBODY: dict[str, str] = {"en-IN": "there", "hi-IN": "नमस्ते", "te-IN": "హలో"}
+
+
+def announcement_line(*, name: str | None, category: str, language: str | None) -> str:
+    """The sentence a phone shows, and reads out loud.
+
+    Built here rather than on the device because it is the title of a push
+    notification: it has to exist before the message leaves the server, for
+    a phone that may be asleep. The device's only job is to speak it.
+
+    Falls back to English for an unknown language and to a greeting for a
+    missing name. Both are deliberate — this is the last step before a
+    notification goes out, and the failure mode of raising here is no
+    notification at all, which is strictly worse than one in the wrong
+    language.
+    """
+    catalogue = _LINES.get(language or "", _LINES["en-IN"])
+    what = catalogue.get(category)
+    if what is None:
+        # A category with no word in this language. The English entry
+        # carries its own article, so this stays grammatical; a bare key
+        # would not, and would read as a leaked enum.
+        what = _LINES["en-IN"].get(category, category)
+    who = (name or "").strip() or _SOMEBODY.get(language or "", _SOMEBODY["en-IN"])
+    return catalogue["_"].format(name=who, what=what)
+
+
+def clip_name(*, category: str, language: str | None) -> str:
+    """The bundled audio clip for this category, in this language.
+
+    A notification that arrives while the app is closed cannot run code to
+    speak, so the sound is a file the app already has — one per category per
+    language, generated once. This is the name both sides agree on: the
+    server puts it in the payload, the phone looks it up among its assets.
+
+    Deliberately a flat name rather than a path. The web resolves it to a
+    URL and Android to a raw resource, and neither can use the other's
+    spelling.
+    """
+    tag = (language or "en-IN").replace("-", "_").lower()
+    return f"announce_{category}_{tag}"

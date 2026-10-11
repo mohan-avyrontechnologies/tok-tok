@@ -118,6 +118,22 @@ class User(Base, TimestampMixin):
     # of it, because somebody who changes their interface language should not
     # have to remember to change this too.
     default_recording_language: Mapped[str | None] = mapped_column(String(16))
+    # Whether work messages are announced by name and read out loud.
+    #
+    # Defaults on, which is the uncomfortable half of the decision. The
+    # announcement replaces the notification *title* — "Hey Uday, you got a
+    # meeting message" above the message itself — so with it off nothing is
+    # lost but a personalised line, and with it on a phone can speak. Off by
+    # default would make the feature one nobody finds; the sound is gated
+    # again on the device by the notification channel, which is where Do Not
+    # Disturb and the system volume already live.
+    announce_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    # Which categories they kept. NULL means "has not chosen", which reads as
+    # all of the announcing ones — distinct from `[]`, which is somebody who
+    # deliberately kept none and should hear nothing.
+    announce_categories: Mapped[list[str] | None] = mapped_column(JSONB)
 
     profile: Mapped[Profile | None] = relationship(back_populates="user", uselist=False)
 
@@ -347,6 +363,19 @@ class Message(Base, TimestampMixin):
     # "Abhilash added Uday" cannot be shown in Telugu to a Telugu reader if
     # the server already baked it into English.
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # What this message is about, from `core.announcements.CATEGORIES`.
+    #
+    # NULL until the classifier has run, and NULL for ever on the messages it
+    # never looks at — system notices, empty bodies, attachments with no
+    # text. The column is therefore three-valued in practice: a category, or
+    # "not classified", or "nothing to classify". All three render as no
+    # label, which is the right answer for each.
+    #
+    # Written once and read many times. It is also the cache: the job that
+    # classifies checks this column first, so a retried delivery does not pay
+    # for a second model call, and an edited message keeps the label its
+    # original wording earned until something re-runs it.
+    category: Mapped[str | None] = mapped_column(String(16))
     edited_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 

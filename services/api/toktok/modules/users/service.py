@@ -56,6 +56,8 @@ class UserService:
             quiet_start_hour=user.quiet_start_hour,
             quiet_end_hour=user.quiet_end_hour,
             notify_push=user.notify_push,
+            announce_enabled=user.announce_enabled,
+            announce_categories=user.announce_categories,
             notify_obligations=user.notify_obligations,
             default_recording_language=user.default_recording_language,
         )
@@ -135,6 +137,15 @@ class UserService:
 
         if changes.notify_push is not None:
             user.notify_push = changes.notify_push
+        if changes.announce_enabled is not None:
+            user.announce_enabled = changes.announce_enabled
+        if changes.announce_categories is not None:
+            # An empty list is a real answer here — somebody who turned every
+            # category off — so it is stored as `[]` rather than folded back
+            # to NULL. NULL means "has not chosen", which the server reads as
+            # all of them, and collapsing the two would turn "silence me"
+            # into "announce everything".
+            user.announce_categories = changes.announce_categories
 
         if changes.notify_obligations is not None:
             user.notify_obligations = changes.notify_obligations

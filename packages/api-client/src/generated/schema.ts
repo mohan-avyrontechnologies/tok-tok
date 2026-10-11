@@ -2525,6 +2525,8 @@ export interface components {
             attachments?: components["schemas"]["AttachmentOut"][];
             /** Body */
             body: string | null;
+            /** Category */
+            category?: string | null;
             /** Conversation Id */
             conversation_id: string;
             /**
@@ -2694,6 +2696,13 @@ export interface components {
         };
         /** OwnProfile */
         OwnProfile: {
+            /** Announce Categories */
+            announce_categories?: string[] | null;
+            /**
+             * Announce Enabled
+             * @default true
+             */
+            announce_enabled: boolean;
             /** Avatar Url */
             avatar_url: string | null;
             /** Default Recording Language */
@@ -3544,6 +3553,10 @@ export interface components {
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
+            /** Announce Categories */
+            announce_categories?: string[] | null;
+            /** Announce Enabled */
+            announce_enabled?: boolean | null;
             /** Default Recording Language */
             default_recording_language?: string | null;
             /** Display Name */
