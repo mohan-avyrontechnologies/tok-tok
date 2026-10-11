@@ -17,3 +17,13 @@ dist/
 # (`eas secret:create --type file`) rather than in the repository. Its absence
 # is handled: app.config.ts warns and the build ships without push.
 google-services.json
+
+# Gradle's own working directory inside the call-capture native module.
+#
+# `/android` above covers a prebuilt app, but this module ships its own
+# native source and is built in place, so Gradle writes caches, lock files
+# and a daemon registry beside it. None of it is source: it is machine- and
+# version-specific, it changes on every build, and the lock files in
+# particular are meaningless to anybody else.
+.gradle/
+build/
