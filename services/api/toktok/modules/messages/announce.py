@@ -17,6 +17,20 @@ before this feature existed.
 That ordering is the requirement — "never blocks delivery" — and it is
 enforced by where the code is called from rather than by anything in it.
 
+## Two gates before the model
+
+`classifiable` drops what has no words to read — system notices, empty
+bodies, attachments with no caption. `obviously_chit_chat` drops what has
+words that cannot matter: "ok", "thanks", a thumbs up. Between them most
+of a busy thread never reaches Gemini, which is the difference between a
+cost that scales with messages and one that scales with *interesting*
+messages.
+
+Both are timid on purpose. A message wrongly let through costs one short
+call; a message wrongly skipped is never classified, never labelled and
+never announced, and because the row caches the outcome nothing ever
+reconsiders it.
+
 ## Why the row is the cache
 
 `messages.category` is written once and read from then on. A retried job, a
@@ -37,6 +51,7 @@ from toktok.core.announcements import (
     addressed_in_group,
     announces,
     normalise_category,
+    obviously_chit_chat,
 )
 from toktok.db.models import Conversation, ConversationMember, Message, Profile, User
 from toktok.logging import get_logger
@@ -106,6 +121,20 @@ async def classify(
         # should not re-announce. The caller treats a cached category as
         # "label this, do not interrupt anybody again".
         return message.category, []
+
+    if obviously_chit_chat(message.body or ""):
+        # "ok", "thanks 🙏", "ठीक है". Decided without a model, and stored
+        # so the decision is as permanent as any other — a retry finds the
+        # category set and does not reconsider.
+        #
+        # `personal` rather than `other` because that is what it is. Both
+        # are silent and neither is labelled, so nothing on screen changes;
+        # the difference is that the stored answer is true, which matters
+        # the day somebody wants to count how much of a thread was chat.
+        message.category = "personal"
+        await db.flush()
+        log.info("announce.skipped_cheaply", message_id=message.id)
+        return "personal", []
 
     names = await _member_names(db, message)
     prompt = _prompt(message, names)

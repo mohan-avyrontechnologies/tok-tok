@@ -309,3 +309,90 @@ class TestWhoEndsUpAnnounced:
             )
 
         assert chosen == {}
+
+
+class TestTheCheapGateInPractice:
+    async def test_chit_chat_never_reaches_the_model(self, client: AsyncClient) -> None:
+        llm = CountingLlm()
+        async with session_scope() as db:
+            sender = await a_person(db, "Abhilash")
+            other = await a_person(db, "Uday")
+            conversation = await a_conversation(db, [sender, other], kind="direct")
+            message = await a_message(db, conversation, sender, "ok thanks")
+
+            category, addressed = await announce.classify(db, llm, message)
+
+        assert llm.calls == 0
+        assert category == "personal"
+        assert addressed == []
+
+    async def test_the_cheap_answer_is_stored_like_any_other(self, client: AsyncClient) -> None:
+        """So a retry does not reconsider it, and the thread shows no label."""
+        llm = CountingLlm()
+        async with session_scope() as db:
+            sender = await a_person(db, "Abhilash")
+            other = await a_person(db, "Uday")
+            conversation = await a_conversation(db, [sender, other], kind="direct")
+            message = await a_message(db, conversation, sender, "👍")
+
+            await announce.classify(db, llm, message)
+            stored = message.category
+            await announce.classify(db, llm, message)
+
+        assert stored == "personal"
+        assert llm.calls == 0
+
+    async def test_a_message_that_starts_with_ok_still_reaches_the_model(
+        self, client: AsyncClient
+    ) -> None:
+        """The failure a substring rule would cause, pinned end to end.
+
+        "ok, send the invoice by 5" is an instruction whose first word is
+        an acknowledgement. Skipping it would mean the invoice was never
+        announced and never labelled, permanently, because the row caches.
+        """
+        llm = CountingLlm(category="task")
+        async with session_scope() as db:
+            sender = await a_person(db, "Abhilash")
+            other = await a_person(db, "Uday")
+            conversation = await a_conversation(db, [sender, other], kind="direct")
+            message = await a_message(db, conversation, sender, "ok, send the invoice by 5")
+
+            category, _ = await announce.classify(db, llm, message)
+
+        assert llm.calls == 1
+        assert category == "task"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Can we meet at 3pm today to go over the release?",
+            "Please finish the onboarding doc and send it to me",
+            "Happy birthday Priya!! have a great one",
+            "lunch?",
+            "The payment of 45,000 to the vendor needs your approval today",
+            "Uday, can you approve the invoice before 5?",
+            "server is down, customers cannot log in",
+            "Has anyone seen the office keys?",
+        ],
+    )
+    async def test_none_of_the_sample_messages_are_skipped(
+        self, client: AsyncClient, body: str
+    ) -> None:
+        """The eight checked against live Gemini all still reach it.
+
+        They were chosen as substantive messages, so the gate skipping any
+        of them would be the gate being wrong — including the two that
+        turn out to be personal. Deciding "lunch?" is chat is the model's
+        judgement, not a rule's.
+        """
+        llm = CountingLlm()
+        async with session_scope() as db:
+            sender = await a_person(db, "Abhilash")
+            other = await a_person(db, "Uday")
+            conversation = await a_conversation(db, [sender, other], kind="direct")
+            message = await a_message(db, conversation, sender, body)
+
+            await announce.classify(db, llm, message)
+
+        assert llm.calls == 1

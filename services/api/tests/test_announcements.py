@@ -21,12 +21,14 @@ import pytest
 from toktok.core.announcements import (
     ANNOUNCING,
     CATEGORIES,
+    CHIT_CHAT_MAX_CHARS,
     CLASSIFY_SCHEMA,
     addressed_in_group,
     announcement_line,
     announces,
     clip_name,
     normalise_category,
+    obviously_chit_chat,
 )
 
 MEMBERS = {"u1": "Uday", "u2": "Abhilash", "u3": "Priya"}
@@ -229,3 +231,116 @@ class TestTheBundledClip:
 
     def test_an_unknown_language_still_names_a_clip(self) -> None:
         assert clip_name(category="task", language=None) == "announce_task_en_in"
+
+
+class TestTheCheapGate:
+    """What never reaches a model, and — more importantly — what does.
+
+    The asymmetry is the whole design. A message wrongly let through costs
+    one short call. A message wrongly skipped is never classified, never
+    labelled and never announced, and the row caches that outcome so
+    nothing reconsiders it. Every judgement call here goes the expensive
+    way.
+    """
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "ok",
+            "Okay",
+            "OK!!",
+            "k",
+            "thanks",
+            "Thanks 🙏",
+            "thank you",
+            "done",
+            "noted",
+            "got it",
+            "hi",
+            "hello",
+            "good morning",
+            "good night",
+            "bye",
+            "lol",
+            "haha",
+            "hmm",
+        ],
+    )
+    def test_english_chit_chat_never_reaches_the_model(self, body: str) -> None:
+        assert obviously_chit_chat(body) is True
+
+    @pytest.mark.parametrize(
+        "body",
+        ["ठीक है", "हाँ", "नहीं", "धन्यवाद", "नमस्ते", "అవును", "సరే", "ధన్యవాదాలు"],
+    )
+    def test_the_other_two_languages_too(self, body: str) -> None:
+        """A gate that only knew English would pay for every Hindi "ok".
+
+        The product's three languages are equally likely to carry an
+        acknowledgement, and the cheap path has to be cheap in all of them.
+        """
+        assert obviously_chit_chat(body) is True
+
+    @pytest.mark.parametrize("body", ["👍", "👍👍", "🙏", "😂😂😂", "...", "!!", "  "])
+    def test_nothing_but_emoji_or_punctuation(self, body: str) -> None:
+        assert obviously_chit_chat(body) is True
+
+    @pytest.mark.parametrize("body", ["ok ok", "yes yes", "ok thanks", "thanks ok"])
+    def test_acknowledgements_run_together(self, body: str) -> None:
+        assert obviously_chit_chat(body) is True
+
+    def test_a_greeting_glued_to_another_still_costs_a_call(self) -> None:
+        """ "hi good morning" is not caught, and that is the right side to err on.
+
+        Catching it would mean adding "morning" on its own to the set —
+        and then "evening", answering "when shall we meet?", would be
+        skipped. A one-word reply in a scheduling conversation is exactly
+        the kind of message that must reach the model, so the rarer
+        doubled greeting pays for a call instead.
+        """
+        assert obviously_chit_chat("hi good morning") is False
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # The one that matters most. Every word of "ok" is chit-chat and
+            # this message is an instruction; a substring rule would skip
+            # both and the invoice would never be announced.
+            "ok, send the invoice by 5",
+            "ok but can you approve it first",
+            "thanks for approving the payment yesterday",
+            "done with the login page, what next?",
+            "yes the server is down",
+            "hi, can we meet at 3?",
+            "Can we meet at 3pm today to go over the release?",
+            "Uday, can you approve the invoice before 5?",
+            "server is down, customers cannot log in",
+            "lunch?",
+            "Please finish the onboarding doc and send it to me",
+            "Happy birthday Priya!! have a great one",
+            "Has anyone seen the office keys?",
+        ],
+    )
+    def test_anything_that_could_carry_meaning_goes_to_the_model(self, body: str) -> None:
+        """Including things that will turn out to be personal.
+
+        The gate does not decide what a message means — that is the
+        model's job. It only recognises the handful that cannot mean
+        anything, and "lunch?" and a birthday wish are real sentences that
+        deserve a real answer.
+        """
+        assert obviously_chit_chat(body) is False
+
+    def test_a_long_message_is_never_dismissed(self) -> None:
+        """Past the length cap nothing is guessed at.
+
+        "ok" repeated forty times is not a real message, and a rule that
+        tried to catch it would be a rule reasoning about long text, which
+        is exactly what the model is for.
+        """
+        assert len("ok " * 20) > CHIT_CHAT_MAX_CHARS
+        assert obviously_chit_chat("ok " * 20) is False
+
+    def test_an_empty_message_is_dismissed(self) -> None:
+        assert obviously_chit_chat("") is True
+        assert obviously_chit_chat("   ") is True

@@ -27,6 +27,7 @@ nothing else. Most chat is one of those two, and most chat should be silent.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: Every category the classifier may return.
@@ -126,6 +127,211 @@ CLASSIFY_SYSTEM = (
     "addressed to Uday. Copy names exactly as they appear in the member "
     "list; a name you invent matches nobody and silences the message."
 )
+
+
+#: The longest a message can be and still be dismissed without a model.
+#:
+#: Chit-chat is short. Anything past this gets looked at properly, because
+#: the cost of being wrong is asymmetric: a wasted call costs a fraction of
+#: a cent, and a work message wrongly skipped is never announced and never
+#: labelled — the row caches the decision, so nothing retries it.
+#:
+#: Forty is generous for "ok thanks, see you tomorrow" and short of almost
+#: anything carrying an instruction.
+CHIT_CHAT_MAX_CHARS = 40
+
+#: Messages that are the whole message, and mean nothing to a work day.
+#:
+#: Matched against the entire text after normalising, never as a substring.
+#: "ok" is chit-chat; "ok, send the invoice by 5" is not, and a substring
+#: rule would skip both. That is the single most important property here.
+#:
+#: Three languages, because a Hindi "ठीक है" is exactly as uninteresting as
+#: an English "ok" and a gate that only knew English would send every
+#: Hindi acknowledgement to a model.
+_CHIT_CHAT = frozenset(
+    {
+        # English: acknowledgement
+        "ok",
+        "okay",
+        "okk",
+        "k",
+        "kk",
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "ya",
+        "no",
+        "nope",
+        "nah",
+        "sure",
+        "fine",
+        "cool",
+        "nice",
+        "great",
+        "good",
+        "perfect",
+        "done",
+        "noted",
+        "got it",
+        "gotcha",
+        "sounds good",
+        "will do",
+        "np",
+        "no problem",
+        "welcome",
+        "you're welcome",
+        "thanks",
+        "thank you",
+        "thanks a lot",
+        "thx",
+        "tysm",
+        "ty",
+        "cheers",
+        # English: greeting and farewell
+        "hi",
+        "hii",
+        "hello",
+        "hey",
+        "heya",
+        "yo",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "good night",
+        "gm",
+        "gn",
+        "bye",
+        "byee",
+        "goodbye",
+        "see you",
+        "see ya",
+        "cya",
+        "take care",
+        # English: noise
+        "lol",
+        "lmao",
+        "haha",
+        "hahaha",
+        "hehe",
+        "hmm",
+        "hmmm",
+        "oh",
+        "ohh",
+        "ah",
+        "wow",
+        "same",
+        "ikr",
+        "brb",
+        "omg",
+        # Hindi
+        "haan",
+        "han",
+        "nahi",
+        "theek hai",
+        "thik hai",
+        "ok hai",
+        "accha",
+        "acha",
+        "shukriya",
+        "dhanyavaad",
+        "namaste",
+        "हाँ",
+        "हां",
+        "नहीं",
+        "ठीक",
+        "ठीक है",
+        "अच्छा",
+        "धन्यवाद",
+        "शुक्रिया",
+        "नमस्ते",
+        "सुप्रभात",
+        # Telugu
+        "avunu",
+        "kadu",
+        "sare",
+        "dhanyavadalu",
+        "namaskaram",
+        "అవును",
+        "కాదు",
+        "సరే",
+        "సరే సరే",
+        "ధన్యవాదాలు",
+        "నమస్కారం",
+        "మంచిది",
+    }
+)
+
+#: Characters that carry meaning: letters in any script, and digits.
+#:
+#: Used to decide whether a message is *only* emoji and punctuation. `\w`
+#: with the Unicode flag covers Latin, Devanagari and Telugu alike, which
+#: is the point — a rule built on ASCII would call every Telugu message
+#: meaningless.
+_MEANINGFUL = re.compile(r"[^\W_]", re.UNICODE)
+
+#: Trailing noise to strip before matching: punctuation, emoji, whitespace.
+#:
+#: "ok!!" , "thanks 🙏" and "ok..." are the same message as "ok", and a set
+#: that had to list every decorated spelling would never be complete.
+_DECORATION = re.compile(r"[\s!?.,;:~\-_*'\"()\[\]" + "\U0001f000-\U0001faff☀-➿️‍" + r"]+")
+
+
+def obviously_chit_chat(body: str) -> bool:
+    """Whether this message can be dismissed without asking a model.
+
+    The cheap gate in front of the classifier, and deliberately a timid
+    one. Its job is not to decide what a message means — that is the
+    model's — but to recognise the handful of messages that cannot
+    possibly mean anything to a work day, so the model is not paid to read
+    "ok".
+
+    Three ways in, and all three require the *whole* message to qualify:
+
+    - nothing but emoji, punctuation or whitespace;
+    - short, and exactly one of the known acknowledgements or greetings;
+    - short, and that same phrase repeated or decorated — "ok ok", "hiii",
+      "thanks!! 🙏".
+
+    Substring matching is deliberately absent and is the most important
+    thing about this function. "ok" is chit-chat; "ok, send the invoice by
+    5" is an instruction, and a rule looking for "ok" anywhere would skip
+    both. Everything here anchors on the entire text.
+
+    The asymmetry decides every judgement call. A message wrongly let
+    through costs one short model call. A message wrongly skipped is never
+    classified, never labelled and never announced — and because the row
+    caches the outcome, nothing ever reconsiders it. So anything that
+    could conceivably carry an instruction goes to the model.
+    """
+    text = body.strip()
+    if not text:
+        return True
+    if len(text) > CHIT_CHAT_MAX_CHARS:
+        # Long enough to say something. Not worth guessing about.
+        return False
+
+    # Nothing but emoji, punctuation and spaces. A thumbs up is an answer,
+    # not a message.
+    if not _MEANINGFUL.search(text):
+        return True
+
+    stripped = _DECORATION.sub(" ", text).strip().casefold()
+    if not stripped:
+        return True
+    if stripped in _CHIT_CHAT:
+        return True
+
+    # "ok ok", "yes yes yes" — the same word, said twice for emphasis.
+    words = stripped.split()
+    if len(words) > 1 and len(set(words)) == 1 and words[0] in _CHIT_CHAT:
+        return True
+
+    # Two acknowledgements run together: "ok thanks", "yes sure". Only when
+    # *every* part is itself chit-chat, so "ok send it" is not caught by the
+    # "ok" at the front — which is the property the whole gate turns on.
+    return 1 < len(words) <= 4 and all(word in _CHIT_CHAT for word in words)
 
 
 def normalise_category(value: object) -> str:
