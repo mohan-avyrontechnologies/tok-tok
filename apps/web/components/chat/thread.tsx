@@ -20,11 +20,13 @@ import {
   type ConversationSummary,
   type PendingMessage,
 } from "@/lib/chat";
+import { CategoryLabel } from "@/components/chat/category-label";
 import { AttachmentView } from "@/components/chat/attachments";
 import { Composer, type OutgoingFile } from "@/components/chat/composer";
 import { useI18n, useT } from "@/lib/i18n";
 import { MessageActions } from "@/components/chat/message-actions";
 import { MessageLanguageActions } from "@/components/chat/message-language";
+import { speak } from "@/lib/announce";
 import { useSocket, useSocketEvent } from "@/lib/socket";
 import { renderSystemMessage } from "@/lib/system-messages";
 import { newId } from "@/lib/ulid";
@@ -110,6 +112,26 @@ export function Thread({
       const { [payload.sender_id ?? ""]: _removed, ...rest } = current;
       return rest;
     });
+  });
+
+  // The label, once the worker has decided on one. Its own event rather
+  // than a `message:updated`, which carries the body and would blank the
+  // message it is labelling.
+  useSocketEvent("message:classified", (payload) => {
+    if (payload.conversation_id !== conversationId) return;
+    setMessages((current) =>
+      current.map((m) => (m.id === payload.id ? { ...m, category: payload.category } : m)),
+    );
+  });
+
+  // The announcement, to this person alone.
+  //
+  // A user-room event rather than a conversation one: the line carries
+  // their name and is in their language, and in a group only the people a
+  // message was aimed at should hear anything.
+  useSocketEvent("message:announced", (payload) => {
+    if (payload.conversation_id !== conversationId) return;
+    speak(payload.line, payload.language);
   });
 
   useSocketEvent("message:updated", (payload) => {
@@ -602,6 +624,10 @@ function Bubble({
           </p>
         )}
         <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-ink-soft">
+          {/* Beside the timestamp rather than above the text: it describes
+              the message, it is not part of it, and a label that pushes the
+              words down changes how the thread reads. */}
+          <CategoryLabel category={message.category} />
           {message.edited_at && <span>edited</span>}
           <span>{formatTime(message.created_at)}</span>
           {mine && (

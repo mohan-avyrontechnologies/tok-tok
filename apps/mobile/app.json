@@ -3,7 +3,7 @@
     "name": "Tok-Tok",
     "slug": "toktok",
     "version": "0.1.0",
-    "runtimeVersion": "6",
+    "runtimeVersion": "7",
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",

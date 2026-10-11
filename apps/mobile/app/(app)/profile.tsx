@@ -20,6 +20,7 @@ import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { LanguagePicker, useLanguages } from '@/components/language-picker';
 import { Avatar, Button, Field, Screen, Skeleton } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
+import { AnnouncementSettings } from '@/components/announcement-settings';
 import { useAuth } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -197,6 +198,11 @@ export default function ProfileScreen() {
                 Your profile is up to date.
               </Animated.Text>
             )}
+            {/* Above sign-out, below the profile fields: a preference, not
+                an identity detail, and sign-out stays last because it is
+                the one thing on this screen you cannot undo by scrolling
+                back up. */}
+            <AnnouncementSettings />
             <Button label="Sign out" variant="ghost" onPress={() => void signOut()} />
           </Animated.View>
         </ScrollView>

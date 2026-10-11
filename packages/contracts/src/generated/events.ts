@@ -9,6 +9,8 @@ export interface SocketPayloadRegistry {
   AttachmentRef: AttachmentRef;
   ConversationCreatedPayload: ConversationCreatedPayload;
   ConversationJoinPayload: ConversationJoinPayload;
+  MessageAnnouncedPayload: MessageAnnouncedPayload;
+  MessageClassifiedPayload: MessageClassifiedPayload;
   MessageNewPayload: MessageNewPayload;
   MessageReadPayload: MessageReadPayload;
   MessageSendPayload: MessageSendPayload;
@@ -50,6 +52,44 @@ export interface ConversationCreatedPayload {
 }
 export interface ConversationJoinPayload {
   conversation_id: string;
+}
+/**
+ * Said out loud to one person, in their own words.
+ *
+ * Sent to a user room rather than a conversation room, which is the point:
+ * the line has the recipient's name in it and is in their language, and in
+ * a group only the people a message was actually aimed at should hear
+ * anything. Broadcasting it would both say the wrong name and tell the
+ * whole room who was addressed.
+ *
+ * Only reaches somebody with the app open. The same decision for a phone
+ * that is not produces a push notification instead, carrying the same
+ * line — two transports for one announcement, because a tab can speak and
+ * a closed app cannot.
+ */
+export interface MessageAnnouncedPayload {
+  category: string;
+  conversation_id: string;
+  language?: string | null;
+  line: string;
+  message_id: string;
+}
+/**
+ * The label, once the worker has decided on one.
+ *
+ * A event of its own rather than a `message:updated`, and the reason is
+ * narrow and important: `message:updated` carries the body, and every
+ * client applies it. A classification does not know the body — it is not
+ * an edit — so reusing that event would mean sending `body: null` and
+ * watching every open thread blank its own messages.
+ *
+ * Carries the minimum: which message, and what it is. Arrives a moment
+ * after the words do, because the model runs after delivery.
+ */
+export interface MessageClassifiedPayload {
+  category: string;
+  conversation_id: string;
+  id: string;
 }
 export interface MessageNewPayload {
   attachments?: {
@@ -222,6 +262,8 @@ export interface VoiceTranscribedPayload {
 /** Events the server emits, mapped to their payload type. */
 export interface ServerEvents {
   'conversation:created': ConversationCreatedPayload;
+  'message:announced': MessageAnnouncedPayload;
+  'message:classified': MessageClassifiedPayload;
   'message:new': MessageNewPayload;
   'message:updated': MessageUpdatedPayload;
   'obligation:changed': ObligationChangedPayload;
@@ -246,6 +288,8 @@ export interface ClientEvents {
 
 export const SERVER_EVENTS = [
   "conversation:created",
+  "message:announced",
+  "message:classified",
   "message:new",
   "message:updated",
   "obligation:changed",

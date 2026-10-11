@@ -12,6 +12,8 @@
  *     sign-in screen for one frame before snapping to the chat list is the
  *     tell of an app that got this wrong.
  */
+import type { components } from '@toktok/api-client';
+
 import {
   createContext,
   useCallback,
@@ -40,14 +42,16 @@ import {
   setStoredUser,
 } from './session';
 
-export interface CurrentUser {
-  id: string;
-  email: string | null;
-  display_name: string;
-  avatar_url: string | null;
-  preferred_language: string;
-  platform_role: string;
-}
+/**
+ * The signed-in person, as the API describes them.
+ *
+ * Generated rather than written out here. The hand-written version drifted
+ * the moment the server grew a preference — `announce_enabled` and
+ * `announce_categories` were on the wire and invisible to every screen,
+ * which is the quiet half of a duplicated type and is part of why no
+ * notification preference had ever been surfaced on either platform.
+ */
+export type CurrentUser = components['schemas']['OwnProfile'];
 
 export type AuthStatus = 'loading' | 'authenticated' | 'anonymous';
 

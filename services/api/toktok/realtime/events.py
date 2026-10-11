@@ -25,6 +25,8 @@ class ServerEvent(StrEnum):
 
     MESSAGE_NEW = "message:new"
     MESSAGE_UPDATED = "message:updated"
+    MESSAGE_CLASSIFIED = "message:classified"
+    MESSAGE_ANNOUNCED = "message:announced"
     RECEIPT_UPDATE = "receipt:update"
     TYPING_START = "typing:start"
     TYPING_STOP = "typing:stop"
@@ -101,6 +103,50 @@ class MessageUpdatedPayload(SocketPayload):
     body: str | None = None
     edited_at: dt.datetime | None = None
     deleted_at: dt.datetime | None = None
+
+
+class MessageClassifiedPayload(SocketPayload):
+    """The label, once the worker has decided on one.
+
+    A event of its own rather than a `message:updated`, and the reason is
+    narrow and important: `message:updated` carries the body, and every
+    client applies it. A classification does not know the body — it is not
+    an edit — so reusing that event would mean sending `body: null` and
+    watching every open thread blank its own messages.
+
+    Carries the minimum: which message, and what it is. Arrives a moment
+    after the words do, because the model runs after delivery.
+    """
+
+    id: str
+    conversation_id: str
+    category: str
+
+
+class MessageAnnouncedPayload(SocketPayload):
+    """Said out loud to one person, in their own words.
+
+    Sent to a user room rather than a conversation room, which is the point:
+    the line has the recipient's name in it and is in their language, and in
+    a group only the people a message was actually aimed at should hear
+    anything. Broadcasting it would both say the wrong name and tell the
+    whole room who was addressed.
+
+    Only reaches somebody with the app open. The same decision for a phone
+    that is not produces a push notification instead, carrying the same
+    line — two transports for one announcement, because a tab can speak and
+    a closed app cannot.
+    """
+
+    message_id: str
+    conversation_id: str
+    category: str
+    # The finished sentence, built server-side so both transports say the
+    # same thing.
+    line: str
+    # What to speak it in. The client has this on its own profile too, but
+    # sending it keeps the announcement self-contained.
+    language: str | None = None
 
 
 class ReceiptUpdatePayload(SocketPayload):
@@ -299,6 +345,8 @@ class ObligationChangedPayload(SocketPayload):
 SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.MESSAGE_NEW: MessageNewPayload,
     ServerEvent.MESSAGE_UPDATED: MessageUpdatedPayload,
+    ServerEvent.MESSAGE_CLASSIFIED: MessageClassifiedPayload,
+    ServerEvent.MESSAGE_ANNOUNCED: MessageAnnouncedPayload,
     ServerEvent.RECEIPT_UPDATE: ReceiptUpdatePayload,
     ServerEvent.TYPING_START: TypingPayload,
     ServerEvent.TYPING_STOP: TypingPayload,

@@ -43,6 +43,12 @@ from toktok.logging import get_logger
 from toktok.modules.messages import announce
 from toktok.providers.registry import get_llm_provider, get_push_provider
 from toktok.realtime import presence
+from toktok.realtime.events import (
+    MessageAnnouncedPayload,
+    MessageClassifiedPayload,
+    ServerEvent,
+)
+from toktok_worker import emit
 
 log = get_logger(__name__)
 
@@ -68,17 +74,26 @@ MAX_BODY_CHARS = 180
 
 
 async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
-    """Notify the members of a conversation who are not currently connected.
+    """Classify the message, label it, and tell whoever should hear about it.
 
     Takes an id rather than the message itself. The row is already committed
     by the time this runs, and re-reading it means a message edited or deleted
     in the second between sending and notifying is not announced in its old
     form.
 
-    Since announcements, this job also classifies. That happens here rather
-    than in the send path on purpose: the message is committed and already
-    out over the socket before anything reaches a model, so a slow or failed
-    classifier costs a label and an announcement, never a delivery.
+    Three things leave this job, and they go to different people:
+
+    **The label** goes to the whole conversation, over the socket. Everyone
+    draws the same word on their copy of the message, and it arrives a moment
+    after the words do because the model runs after delivery.
+
+    **The announcement** goes to the people it was meant for, in their own
+    name and language — over the socket if they have the app open, and as a
+    push notification if they do not. Two transports because a tab can speak
+    and a closed app cannot.
+
+    **The ordinary notification** goes to everyone else who is offline,
+    exactly as it did before any of this existed.
     """
     provider = get_push_provider()
     redis: Redis = ctx["redis"]
@@ -100,59 +115,106 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             select(Conversation).where(Conversation.id == message.conversation_id)
         )
         recipient_ids = await _recipients(db, message)
-        if not recipient_ids:
-            return {"skipped": "no recipients"}
 
-        # Classified before presence is checked, so the label is written for
-        # everyone's thread even when every recipient is online and no push
-        # goes out at all.
+        # Classified before anything else, so the label reaches the thread
+        # even when every recipient is online and no push goes out at all.
         category, addressed = await announce.classify(db, get_llm_provider(), message)
 
-        offline = [
-            user_id
-            for user_id, status in (await presence.snapshot(redis, recipient_ids)).items()
-            if status != "online"
-        ]
-        if not offline:
-            # Everyone is connected; the socket already told them.
-            return {"skipped": "all online", "recipients": len(recipient_ids), "category": category}
-
         announced: dict[str, tuple[str | None, str | None]] = {}
-        if category is not None:
+        if category is not None and recipient_ids:
             announced = await announce.recipients(
                 db,
                 message=message,
-                candidates=offline,
+                candidates=recipient_ids,
                 category=category,
                 addressed=addressed,
             )
 
+        online: set[str] = set()
+        if recipient_ids:
+            online = {
+                user_id
+                for user_id, status in (await presence.snapshot(redis, recipient_ids)).items()
+                if status == "online"
+            }
+        offline = [user_id for user_id in recipient_ids if user_id not in online]
+
         devices = (
-            await db.execute(
-                select(Device.user_id, Device.push_token).where(Device.user_id.in_(offline))
-            )
-        ).all()
+            (
+                await db.execute(
+                    select(Device.user_id, Device.push_token).where(Device.user_id.in_(offline))
+                )
+            ).all()
+            if offline
+            else []
+        )
+
+    conversation_id = message.conversation_id
+
+    # --- the label, to everyone looking ------------------------------------
+    if category is not None:
+        await emit.to_conversation(
+            ServerEvent.MESSAGE_CLASSIFIED.value,
+            # Its own event, not a `message:updated`. That one carries the
+            # body and every client applies it, so announcing a label
+            # through it would send `body: null` and blank the message on
+            # every open thread.
+            MessageClassifiedPayload(
+                id=message.id,
+                conversation_id=conversation_id,
+                category=category,
+            ).model_dump(mode="json"),
+            conversation_id=conversation_id,
+        )
+
+    lines: dict[str, str] = {
+        user_id: announcement_line(name=name, category=category or "", language=language)
+        for user_id, (name, language) in announced.items()
+    }
+
+    # --- the announcement, to people who are here --------------------------
+    spoken = 0
+    for user_id in announced:
+        if user_id not in online:
+            continue
+        await emit.to_user(
+            ServerEvent.MESSAGE_ANNOUNCED.value,
+            MessageAnnouncedPayload(
+                message_id=message.id,
+                conversation_id=conversation_id,
+                category=category or "",
+                line=lines[user_id],
+                language=announced[user_id][1],
+            ).model_dump(mode="json"),
+            user_id=user_id,
+        )
+        spoken += 1
 
     if not devices:
-        return {"skipped": "no devices", "offline": len(offline)}
+        return {
+            "skipped": "no devices",
+            "offline": len(offline),
+            "category": category,
+            "spoken": spoken,
+        }
 
     title = _title(sender_name, conversation)
     body = _body(message)
     data: dict[str, str] = {
         "type": "message",
-        "conversation_id": message.conversation_id,
+        "conversation_id": conversation_id,
         "message_id": message.id,
     }
     if category is not None:
-        # Carried on every push for this message, announced or not: the chat
-        # label is drawn from it, and a client that already has the thread
-        # open uses it without refetching.
+        # On every push for this message, announced or not: the chat label is
+        # drawn from it, and a client already holding the thread uses it
+        # without refetching.
         data["category"] = category
 
-    # Everybody who is getting the same words shares one send; the announced
-    # get their own, because the whole point is that the line has their name
-    # in it. In the common case — nothing announced — this is one call, as
-    # it was before.
+    # Everyone getting the same words shares one send; the announced get
+    # their own, because the whole point is that the line has their name in
+    # it. In the common case — nothing announced — this is one call, as it
+    # was before.
     plain = [token for user_id, token in devices if user_id not in announced]
     sent = 0
     invalid: list[str] = []
@@ -164,41 +226,45 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             body=body,
             data=data,
             channel=MESSAGE_CHANNEL,
-            tag=f"conversation:{message.conversation_id}",
+            tag=f"conversation:{conversation_id}",
         )
         sent += len(result.delivered)
         invalid.extend(result.invalid_tokens)
 
-    for user_id, (display_name, language) in announced.items():
+    for user_id, (_name, language) in announced.items():
         tokens = [token for owner, token in devices if owner == user_id]
         if not tokens:
             continue
-        line = announcement_line(name=display_name, category=category or "", language=language)
         result = await provider.send(
             tokens=tokens,
             # The announcement takes the title and the message keeps the
             # body. Replacing both would trade a notification that says what
-            # arrived for one that says only what kind of thing it was,
-            # which is less useful than what it replaced.
-            title=line,
+            # arrived for one that says only what kind of thing it was.
+            title=lines[user_id],
             body=body,
             data={
                 **data,
                 "announce": "1",
-                # What to speak when the app is open, and which bundled clip
-                # to use when it is not. Both, because the phone does not
-                # know in advance which of the two it will be.
-                "announce_line": line,
+                "announce_line": lines[user_id],
+                # Which bundled clip to play. A notification arriving while
+                # the app is closed cannot run code to speak, so the sound
+                # has to be something the app already has.
                 "announce_clip": clip_name(category=category or "", language=language),
                 "announce_language": language or "",
             },
-            # A channel per category, because on Android a notification's
-            # sound is a property of its channel and not of the notification
-            # — so the spoken clip can only be chosen this far in advance.
+            # The channel id *is* the clip name, which is not a shortcut.
+            # On Android a notification's sound belongs to its channel, so
+            # the spoken line has to be chosen before the message exists —
+            # and a channel's settings freeze the moment it is created, so
+            # the id has to change when the language does. One string that
+            # already encodes both category and language gives the server
+            # and the phone no way to disagree.
+            #
             # It is also what puts Do Not Disturb in charge: a channel is
-            # what the system silences.
-            channel=f"{MESSAGE_CHANNEL}.{category}",
-            tag=f"conversation:{message.conversation_id}",
+            # what the system silences, what the volume applies to, and what
+            # a person can turn off on its own.
+            channel=clip_name(category=category or "", language=language),
+            tag=f"conversation:{conversation_id}",
         )
         sent += len(result.delivered)
         invalid.extend(result.invalid_tokens)
@@ -212,12 +278,14 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         delivered=sent,
         category=category,
         announced=len(announced),
+        spoken=spoken,
     )
     return {
         "delivered": sent,
         "devices": len(devices),
         "category": category,
         "announced": len(announced),
+        "spoken": spoken,
     }
 
 

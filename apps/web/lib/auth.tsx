@@ -1,5 +1,7 @@
 'use client';
 
+import type { components } from '@toktok/api-client';
+
 import { useRouter } from 'next/navigation';
 import {
   createContext,
@@ -15,24 +17,20 @@ import {
 import { api, errorMessage } from './api';
 import { setAccessToken } from './session';
 
-export interface CurrentUser {
-  id: string;
-  email: string | null;
-  display_name: string;
-  avatar_url: string | null;
-  preferred_language: string;
-  /**
-   * What this person is in the organisation, and whether they administer it.
-   * One axis — see core/permissions.py for why.
-   *
-   * Used here only to decide whether to *show* the admin link. It is never
-   * what grants access: every admin request is checked again on the server,
-   * so editing this in devtools reveals a link that leads to 404s.
-   */
-  platform_role: string;
-  department: string | null;
-  phone: string | null;
-}
+/**
+ * The signed-in person, as the API describes them.
+ *
+ * Generated rather than written out here. The hand-written version drifted
+ * the moment the server grew a preference — `announce_enabled` and
+ * `announce_categories` were on the wire and invisible to every screen,
+ * which is the quiet half of a duplicated type and is why none of the
+ * notification preferences had ever been surfaced.
+ *
+ * `platform_role` on it decides whether the admin link is *shown*. It is
+ * never what grants access: every admin request is checked again on the
+ * server, so editing this in devtools reveals a link that leads to 404s.
+ */
+export type CurrentUser = components['schemas']['OwnProfile'];
 
 /** True when the admin entry point should be offered. Not an authorisation. */
 export function isAdmin(user: CurrentUser | null): boolean {
@@ -201,7 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   const updateUser = useCallback((patch: Partial<CurrentUser>) => {
-    setUser((current) => (current ? { ...current, ...patch } : current));
+    setUser((current: CurrentUser | null) => (current ? { ...current, ...patch } : current));
   }, []);
 
   const value = useMemo(

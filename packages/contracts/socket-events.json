@@ -64,6 +64,65 @@
         "title": "ConversationJoinPayload",
         "type": "object"
       },
+      "MessageAnnouncedPayload": {
+        "additionalProperties": false,
+        "description": "Said out loud to one person, in their own words.\n\nSent to a user room rather than a conversation room, which is the point:\nthe line has the recipient's name in it and is in their language, and in\na group only the people a message was actually aimed at should hear\nanything. Broadcasting it would both say the wrong name and tell the\nwhole room who was addressed.\n\nOnly reaches somebody with the app open. The same decision for a phone\nthat is not produces a push notification instead, carrying the same\nline — two transports for one announcement, because a tab can speak and\na closed app cannot.",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "line": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "conversation_id",
+          "category",
+          "line"
+        ],
+        "title": "MessageAnnouncedPayload",
+        "type": "object"
+      },
+      "MessageClassifiedPayload": {
+        "additionalProperties": false,
+        "description": "The label, once the worker has decided on one.\n\nA event of its own rather than a `message:updated`, and the reason is\nnarrow and important: `message:updated` carries the body, and every\nclient applies it. A classification does not know the body — it is not\nan edit — so reusing that event would mean sending `body: null` and\nwatching every open thread blank its own messages.\n\nCarries the minimum: which message, and what it is. Arrives a moment\nafter the words do, because the model runs after delivery.",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "category"
+        ],
+        "title": "MessageClassifiedPayload",
+        "type": "object"
+      },
       "MessageNewPayload": {
         "additionalProperties": false,
         "properties": {
@@ -701,6 +760,12 @@
       "ConversationJoinPayload": {
         "$ref": "#/definitions/ConversationJoinPayload"
       },
+      "MessageAnnouncedPayload": {
+        "$ref": "#/definitions/MessageAnnouncedPayload"
+      },
+      "MessageClassifiedPayload": {
+        "$ref": "#/definitions/MessageClassifiedPayload"
+      },
       "MessageNewPayload": {
         "$ref": "#/definitions/MessageNewPayload"
       },
@@ -754,6 +819,8 @@
       "AttachmentRef",
       "ConversationCreatedPayload",
       "ConversationJoinPayload",
+      "MessageAnnouncedPayload",
+      "MessageClassifiedPayload",
       "MessageNewPayload",
       "MessageReadPayload",
       "MessageSendPayload",
@@ -776,6 +843,8 @@
   },
   "serverEvents": {
     "conversation:created": "ConversationCreatedPayload",
+    "message:announced": "MessageAnnouncedPayload",
+    "message:classified": "MessageClassifiedPayload",
     "message:new": "MessageNewPayload",
     "message:updated": "MessageUpdatedPayload",
     "obligation:changed": "ObligationChangedPayload",

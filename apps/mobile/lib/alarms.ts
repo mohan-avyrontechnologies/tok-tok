@@ -53,6 +53,8 @@
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+import { ANNOUNCING, categoryLabel } from "@toktok/contracts";
+
 import { api } from "./api";
 import type { Reminder } from "./reminders";
 
@@ -141,6 +143,64 @@ export const CHANNELS = {
   obligation: "obligations-v1",
 } as const;
 
+/**
+ * One channel per announcing category, each with its spoken clip as its
+ * sound.
+ *
+ * This is the whole mechanism for "the phone says it while the app is
+ * closed", and it is a channel rather than anything cleverer for a reason
+ * worth stating. A data push to a killed Android app cannot reliably start
+ * a process, play audio and finish before the system stops it; the
+ * approaches that try are exactly what Doze and OEM task-killers exist to
+ * prevent, and they work on a developer's phone and fail on a user's. A
+ * notification sound is played by the system, so it plays whether or not
+ * the app can run.
+ *
+ * What it costs: the clip was recorded before the message existed, so it
+ * cannot contain the person's name. A closed phone says "you got a meeting
+ * message"; an open one speaks the full line with their name. The
+ * alternative is synthesising and downloading audio per message per
+ * recipient for a notification that is usually never heard.
+ *
+ * The id is the clip name, which the server also sends as the channel. One
+ * string encoding both category and language means the two cannot
+ * disagree — and because Android freezes a channel's settings at creation
+ * and ignores every later change, a language switch has to produce a
+ * *different* id or it could never take effect. It does, because the
+ * language is in the name.
+ *
+ * Old-language channels are not deleted. They are left because deleting one
+ * somebody has customised throws their choice away, and because a channel
+ * nobody is sent on is inert — it sits in their settings as a category they
+ * used to be announced in, which is true.
+ */
+export async function prepareAnnouncementChannels(language: string): Promise<void> {
+  const tag = language.replace("-", "_").toLowerCase();
+  for (const category of ANNOUNCING) {
+    const id = `announce_${category}_${tag}`;
+    await Notifications.setNotificationChannelAsync(id, {
+      // The person reads this in their own settings, so it says what kind
+      // of message it is rather than naming the file.
+      name: `${categoryLabel(category, language)} messages`,
+      importance: Notifications.AndroidImportance.HIGH,
+      // The bundled clip, by resource name. A name the build does not
+      // contain falls back to the default notification sound, which is the
+      // right failure: a notification that arrives with the wrong noise
+      // beats one that does not arrive.
+      sound: `${id}.wav`,
+      vibrationPattern: [0, 250],
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+      // Deliberately false. Do Not Disturb is the person saying they do not
+      // want to be interrupted, and a feature that announces work messages
+      // out loud is the last one that should overrule it.
+      bypassDnd: false,
+    }).catch(() => {
+      // A channel that could not be created means announcements arrive on
+      // the default channel instead: still delivered, just not spoken.
+    });
+  }
+}
+
 /** Channel ids this app used to create, deleted on sight. */
 const RETIRED_CHANNELS = ["reminders"];
 
@@ -154,7 +214,7 @@ let ready: Promise<boolean> | null = null;
  * Also called by `push.register`, which needs the channels to exist before a
  * server payload can name one.
  */
-export function prepare(): Promise<boolean> {
+export function prepare(language = "en-IN"): Promise<boolean> {
   ready ??= (async () => {
     if (Platform.OS === "android") {
       await Notifications.setNotificationChannelAsync(CHANNELS.reminder, {
@@ -220,6 +280,12 @@ export function prepare(): Promise<boolean> {
           Notifications.AndroidNotificationVisibility.PRIVATE,
         bypassDnd: false,
       });
+
+      // The language this process started with. A person who changes it
+      // later needs new channels — the id carries the language and
+      // Android freezes a channel at creation — so `prepareAnnouncementChannels`
+      // is exported and the profile screen calls it again on a change.
+      await prepareAnnouncementChannels(language);
     }
 
     // Registered on every platform, not just Android: the category is what

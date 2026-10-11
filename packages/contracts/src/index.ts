@@ -26,3 +26,9 @@ export * from './capture';
  * the two platforms cannot disagree about a reloaded history.
  */
 export * from './asking';
+
+/**
+ * What a message was classified as, for the label in the thread. Mirrors
+ * `core/announcements.py`; the server decides, this draws it.
+ */
+export * from './categories';

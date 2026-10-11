@@ -10,17 +10,20 @@
  * up disagreeing.
  *
  * So this points at profile and holds the settings that have nowhere else
- * to go as they arrive: notification preferences, the output language for
- * recordings, reminder cooldowns.
+ * to go as they arrive. Spoken announcements are the first of them: they
+ * belong to no other screen, and they are the first preference in this
+ * product any client has ever surfaced.
  */
 
 import Link from 'next/link';
 
 import { Empty, SectionPage } from '@/components/nav/section-page';
+import { AnnouncementSettings } from '@/components/settings/announcements';
 
 export default function SettingsPage() {
   return (
     <SectionPage title="Settings">
+      <AnnouncementSettings />
       <Empty
         title="Your details live on your profile"
         hint="Display name, language and the other ways people say your name are all there. Notification preferences and recording languages will appear here as they are built."

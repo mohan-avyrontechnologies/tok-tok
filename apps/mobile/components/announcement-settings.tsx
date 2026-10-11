@@ -1,0 +1,175 @@
+/**
+ * Turning spoken announcements on, and choosing what they cover.
+ *
+ * Mirrors `apps/web/components/settings/announcements.tsx`. Two controls
+ * because they answer two questions: the switch is "do I want this at
+ * all", the list is "which kinds are worth interrupting me for". Six
+ * switches and no master one would mean somebody turning the feature off
+ * has to turn six things off and remember what they were to turn it back
+ * on.
+ *
+ * The state that is easy to get wrong: "has not chosen" and "chose none"
+ * are different, and the server stores them as null and `[]`. Null means
+ * all of them, which is what a new account gets; `[]` means somebody
+ * deliberately silenced every category. So null is shown as everything
+ * ticked, and saving always sends a list — once this screen has been used,
+ * a choice has been made, including the choice of none.
+ */
+import { useState } from 'react';
+import { Pressable, Switch, Text, View } from 'react-native';
+
+import { ANNOUNCING, categoryLabel, type Category } from '@toktok/contracts';
+
+import { Button } from '@/components/ui';
+import { api, errorMessage, UNREACHABLE } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import { useTheme, type as typeScale } from '@/lib/theme';
+
+export function AnnouncementSettings() {
+  const theme = useTheme();
+  const { user, updateUser } = useAuth();
+  const language = user?.preferred_language ?? 'en-IN';
+
+  const [enabled, setEnabled] = useState(user?.announce_enabled ?? true);
+  const [chosen, setChosen] = useState<Set<Category>>(
+    () => new Set((user?.announce_categories as Category[] | null) ?? ANNOUNCING),
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  function toggle(category: Category) {
+    setSaved(false);
+    setChosen((current) => {
+      const next = new Set(current);
+      if (next.has(category)) next.delete(category);
+      else next.add(category);
+      return next;
+    });
+  }
+
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { data, error: failure } = await api.PATCH('/v1/users/me', {
+        body: {
+          announce_enabled: enabled,
+          // Always a list. Null is the server's word for "never chosen",
+          // and pressing save is choosing — including choosing none.
+          announce_categories: ANNOUNCING.filter((category) => chosen.has(category)),
+        },
+      });
+      if (failure || !data) {
+        setError(errorMessage(failure, 'That could not be saved.'));
+        return;
+      }
+      updateUser({
+        announce_enabled: data.announce_enabled,
+        announce_categories: data.announce_categories,
+      });
+      setSaved(true);
+    } catch {
+      setError(UNREACHABLE);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={{ gap: theme.space[3] }}>
+      <Text style={[typeScale.title, { color: theme.color.ink }]}>Spoken announcements</Text>
+      <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>
+        Work messages are read out by name. Personal messages are never announced.
+      </Text>
+
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[3] }}>
+        <Switch
+          value={enabled}
+          onValueChange={(next) => {
+            setEnabled(next);
+            setSaved(false);
+          }}
+          trackColor={{ true: theme.color.accent, false: theme.color.rule }}
+          accessibilityLabel="Announce work messages"
+        />
+        <Text style={[typeScale.body, { color: theme.color.ink }]}>Announce work messages</Text>
+      </View>
+
+      <View style={{ gap: theme.space[2], opacity: enabled ? 1 : 0.5 }}>
+        <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Announce these</Text>
+        {ANNOUNCING.map((category) => {
+          const on = chosen.has(category);
+          return (
+            <Pressable
+              key={category}
+              onPress={() => toggle(category)}
+              disabled={!enabled}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: on, disabled: !enabled }}
+              accessibilityLabel={categoryLabel(category, language)}
+              hitSlop={6}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[3] }}
+            >
+              {/* A box drawn from Views, like every other glyph in this app
+                  — there is no icon set, and the tab bar builds its own the
+                  same way. */}
+              <View
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: theme.radius.sm,
+                  borderWidth: 1.5,
+                  borderColor: on ? theme.color.accent : theme.color.rule,
+                  backgroundColor: on ? theme.color.accent : 'transparent',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {on && (
+                  <View
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 2,
+                      backgroundColor: theme.scheme === 'dark' ? theme.color.ground : '#FFFFFF',
+                    }}
+                  />
+                )}
+              </View>
+              <Text style={[typeScale.body, { color: theme.color.ink }]}>
+                {categoryLabel(category, language)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {enabled && chosen.size === 0 ? (
+        // Said rather than prevented. Turning every category off is a
+        // legitimate way to go quiet while leaving the switch on, and a
+        // screen that silently refused to save it would be worse.
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          Nothing is ticked, so nothing will be announced.
+        </Text>
+      ) : null}
+
+      {error ? (
+        <Text
+          accessibilityRole="alert"
+          style={[typeScale.caption, { color: theme.color.danger }]}
+        >
+          {error}
+        </Text>
+      ) : null}
+
+      <Button label={saved ? 'Saved' : 'Save'} onPress={() => void save()} loading={busy} />
+
+      <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+        Announcements use the notification sound, so Do Not Disturb and your notification volume
+        apply. With Tok-Tok open, the message is spoken with your name in it.
+      </Text>
+    </View>
+  );
+}

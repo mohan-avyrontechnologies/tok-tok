@@ -284,3 +284,25 @@ def clip_name(*, category: str, language: str | None) -> str:
     """
     tag = (language or "en-IN").replace("-", "_").lower()
     return f"announce_{category}_{tag}"
+
+
+#: The same announcement without a name in it, for the bundled clips.
+#:
+#: A clip is recorded before any message exists, so it cannot say "Uday".
+#: That is the one thing the closed-app path gives up, and it is stated
+#: here rather than left implicit in a script: a phone with the app shut
+#: says "You got a meeting message", and a phone with it open says "Hey
+#: Uday, you got a meeting message".
+_CLIP_LINES: dict[str, str] = {
+    "en-IN": "You got {what} message",
+    "hi-IN": "आपको एक {what} मैसेज आया है",
+    "te-IN": "మీకు ఒక {what} సందేశం వచ్చింది",
+}
+
+
+def clip_line(*, category: str, language: str | None) -> str:
+    """What to synthesise for this category's clip, in this language."""
+    catalogue = _LINES.get(language or "", _LINES["en-IN"])
+    what = catalogue.get(category) or _LINES["en-IN"].get(category, category)
+    template = _CLIP_LINES.get(language or "", _CLIP_LINES["en-IN"])
+    return template.format(what=what)

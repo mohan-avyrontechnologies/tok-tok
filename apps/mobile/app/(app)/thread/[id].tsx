@@ -47,6 +47,8 @@ import {
   type PendingMessage,
 } from '@/lib/chat';
 import { canRevise } from '@/lib/message-revision';
+import { CategoryLabel } from '@/components/category-label';
+import { speak } from '@/lib/announce';
 import { useSocket, useSocketEvent } from '@/lib/socket';
 import { renderSystemMessage } from '@/lib/system-messages';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -181,6 +183,24 @@ export default function Thread() {
     if (payload.conversation_id !== id) return;
     setMessages((current) => mergeMessages(current, [payload as unknown as PendingMessage]));
     if (payload.sender_id !== viewerId) setPeerTyping(false);
+  });
+
+  // The label, once the worker has decided. Its own event rather than a
+  // `message:updated`, which carries the body and would blank the message
+  // it is labelling.
+  useSocketEvent('message:classified', (payload) => {
+    if (payload.conversation_id !== id) return;
+    setMessages((current) =>
+      current.map((m) => (m.id === payload.id ? { ...m, category: payload.category } : m)),
+    );
+  });
+
+  // The announcement, to this person alone — a user-room event, because the
+  // line has their name in it and in a group only the people a message was
+  // aimed at should hear anything.
+  useSocketEvent('message:announced', (payload) => {
+    if (payload.conversation_id !== id) return;
+    speak(payload.line, payload.language);
   });
 
   useSocketEvent('message:updated', (payload) => {
@@ -885,6 +905,10 @@ function Bubble({
                 marginTop: 2,
               }}
             >
+              {/* Beside the timestamp rather than above the words: it
+                  describes the message, it is not part of it, and a label
+                  that pushes the text down changes how a thread reads. */}
+              <CategoryLabel category={message.category} />
               <Text style={[typeScale.caption, { color: theme.color.inkSoft, fontSize: 10 }]}>
                 {formatTime(message.created_at)}
               </Text>
