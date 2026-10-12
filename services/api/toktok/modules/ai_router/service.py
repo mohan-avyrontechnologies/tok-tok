@@ -342,7 +342,13 @@ class VoiceRoutingService:
         extracted = await self._extract(transcript, language or self.settings.default_language)
 
         candidates = await self.candidates_for(user_id, extracted.recipients)
-        resolutions = tuple(resolve_all(list(extracted.recipients), candidates))
+        resolutions = tuple(
+            resolve_all(
+                list(extracted.recipients),
+                candidates,
+                romanised=list(extracted.recipients_latin) or None,
+            )
+        )
 
         # Confident on every name, and at least one name — otherwise a human
         # decides. Partial certainty is not certainty: sending to the one we
@@ -425,9 +431,27 @@ class VoiceRoutingService:
             log.warning("ai_router.model_output_rejected", model=result.model)
             return intent_rules.extract(transcript, language=language)
 
+        # Positional, and only trusted when the count matches. A model that
+        # returned four names and three spellings would otherwise have its
+        # third spelling scored against the fourth name — a misroute built
+        # out of two correct answers.
+        spoken = tuple(str(name) for name in data["recipients"])
+        romanised = data.get("recipients_latin")
+        latin: tuple[str, ...] = ()
+        if isinstance(romanised, list) and len(romanised) == len(spoken):
+            latin = tuple(str(name) for name in romanised)
+        elif romanised is not None:
+            log.warning(
+                "ai_router.transliteration_discarded",
+                model=result.model,
+                names=len(spoken),
+                romanised=len(romanised) if isinstance(romanised, list) else None,
+            )
+
         return intent_rules.VoiceIntent(
             intent="send_message" if data.get("intent") == "send_message" else "unknown",
-            recipients=tuple(str(name) for name in data["recipients"]),
+            recipients=spoken,
+            recipients_latin=latin,
             message_body=str(data.get("message_body") or ""),
             language=str(data.get("language") or language),
             reason=f"extracted by {result.model}",
@@ -445,6 +469,10 @@ class VoiceRoutingService:
         return {
             "intent_reason": extracted.reason,
             "spoken_names": list(extracted.recipients),
+            # Kept beside the spoken form because a misroute traced back to a
+            # bad transliteration is otherwise indistinguishable from one
+            # traced back to a bad recognition.
+            "romanised_names": list(extracted.recipients_latin),
             "resolutions": [
                 {
                     "spoken": r.spoken,

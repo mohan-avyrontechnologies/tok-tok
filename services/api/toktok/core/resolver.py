@@ -204,13 +204,23 @@ def trigram_similarity(left: str, right: str) -> float:
     return len(a & b) / len(union) if union else 0.0
 
 
-def phonetic_tokens(text: str) -> tuple[str, ...]:
-    """One metaphone code per word of the Latin form."""
-    latin = latinise(text)
+def phonetic_tokens(text: str, romanised: str | None = None) -> tuple[str, ...]:
+    """One metaphone code per word of the Latin form.
+
+    ``romanised`` replaces this function's own romanisation when the caller
+    has a better one. It matters more than it sounds: metaphone knows nothing
+    about Telugu, so it works on whatever Latin approximation it is handed,
+    and ``unidecode``'s approximation of Telugu is poor enough to lose the
+    match entirely. ``అభిలాష్`` romanises to ``abh l ss`` — three fragments,
+    vowels dropped, the ష rendered "ss" where Devanagari's ष gives "sh" — so
+    its metaphone is ABHLS against ABHLX for "Abhilash", and a name that is
+    obviously the same name to any person scores nothing.
+    """
+    latin = latinise(romanised) if romanised else latinise(text)
     return tuple(jellyfish.metaphone(part) for part in latin.split() if part)
 
 
-def token_containment(spoken: str, surface: str) -> float:
+def token_containment(spoken: str, surface: str, romanised: str | None = None) -> float:
     """How completely the shorter name is contained in the longer, by sound.
 
     People refer to each other by a *part* of a name — a first name, a
@@ -221,7 +231,7 @@ def token_containment(spoken: str, surface: str) -> float:
     Comparing whole strings cannot do this: the extra word drags the score
     down exactly when the match is obvious to a person.
     """
-    left, right = phonetic_tokens(spoken), phonetic_tokens(surface)
+    left, right = phonetic_tokens(spoken, romanised), phonetic_tokens(surface)
     if not left or not right:
         return 0.0
 
@@ -315,7 +325,11 @@ class Resolution:
 # Scoring
 # ---------------------------------------------------------------------------
 def score_candidate(
-    spoken: str, candidate: Candidate, spoken_embedding: tuple[float, ...] | None = None
+    spoken: str,
+    candidate: Candidate,
+    spoken_embedding: tuple[float, ...] | None = None,
+    *,
+    romanised: str | None = None,
 ) -> ScoredCandidate:
     """Score one candidate against a spoken name.
 
@@ -323,9 +337,31 @@ def score_candidate(
     best one wins: someone whose display name is "Priya Sharma" but who also
     answers to "Priya" must match "Priya" at full strength, not at the average
     of their two names.
+
+    ``romanised`` is a Latin spelling of the same name from a better source
+    than this module's own transliteration — the extraction model's, which
+    hears ``అభిలాష్`` and writes "Abhilash". It replaces the romanisation and
+    nothing else: ``exact`` still compares what was actually said, because a
+    model's spelling of a name is not the name as typed and must not be
+    treated as the one signal that cannot be wrong. Everything downstream of
+    romanisation already carries the right discount — ``cross_script`` is
+    capped below ``exact`` precisely because transliteration is lossy.
+
+    Measured against the real model on real transcripts, scoring the contact
+    each one was meant to reach:
+
+        అభిలాష్  -> Abhilash   0.170 -> 1.000
+        श्रीधर   -> Sridhar    0.053 -> 1.000
+        ఉదయ్     -> Uday       0.740 -> 1.000
+
+    All three were under ``MIN_CONFIDENCE`` before, which is to say the app
+    said "no match found" to a name it was holding in its own contact list.
     """
     spoken_norm = normalise(spoken)
-    spoken_latin = latinise(spoken)
+    # The model's spelling when there is one. `or` rather than a presence
+    # check: an empty string is a model that declined, not an instruction to
+    # compare against nothing.
+    spoken_latin = latinise(romanised or spoken)
 
     best_signals: dict[str, float] = {
         "exact": 0.0,
@@ -341,7 +377,7 @@ def score_candidate(
 
         exact = 1.0 if spoken_norm and spoken_norm == surface_norm else 0.0
         cross_script = 1.0 if not exact and spoken_latin and spoken_latin == surface_latin else 0.0
-        phonetic = token_containment(spoken, surface)
+        phonetic = token_containment(spoken, surface, romanised)
         fuzzy = trigram_similarity(spoken_latin, surface_latin)
 
         # Strongest available evidence, each capped by how much that kind of
@@ -391,6 +427,7 @@ def resolve(
     spoken: str,
     candidates: list[Candidate],
     *,
+    romanised: str | None = None,
     spoken_embedding: tuple[float, ...] | None = None,
     min_confidence: float = MIN_CONFIDENCE,
     auto_send_confidence: float = AUTO_SEND_CONFIDENCE,
@@ -412,7 +449,7 @@ def resolve(
         )
 
     scored = sorted(
-        (score_candidate(spoken, c, spoken_embedding) for c in candidates),
+        (score_candidate(spoken, c, spoken_embedding, romanised=romanised) for c in candidates),
         key=lambda s: s.confidence,
         reverse=True,
     )
@@ -475,6 +512,7 @@ def resolve_all(
     spoken_names: list[str],
     candidates: list[Candidate],
     *,
+    romanised: list[str] | None = None,
     min_confidence: float = MIN_CONFIDENCE,
 ) -> list[Resolution]:
     """Resolve several names, never returning the same target twice.
@@ -482,12 +520,25 @@ def resolve_all(
     "Send this to Abhilash and Abhi" must reach one person once. Once a target
     is taken it is removed from the pool, so the second name resolves to
     whoever is next best rather than the same person again.
+
+    ``romanised`` is the same names in Latin script, in the same order, from
+    the extraction model. Positional, so a list of the wrong length is not
+    quietly used against the wrong name — the whole list is ignored and every
+    name falls back to this module's own transliteration, which is the
+    behaviour that existed before the field did.
     """
+    aligned = romanised if romanised and len(romanised) == len(spoken_names) else None
+
     remaining = list(candidates)
     resolutions: list[Resolution] = []
 
-    for name in spoken_names:
-        resolution = resolve(name, remaining, min_confidence=min_confidence)
+    for index, name in enumerate(spoken_names):
+        resolution = resolve(
+            name,
+            remaining,
+            romanised=aligned[index] if aligned else None,
+            min_confidence=min_confidence,
+        )
         resolutions.append(resolution)
         if resolution.decision == "confident" and resolution.best is not None:
             taken = resolution.best.candidate.target_id

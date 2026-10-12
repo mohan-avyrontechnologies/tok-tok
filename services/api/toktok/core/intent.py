@@ -293,6 +293,18 @@ class VoiceIntent:
     # Names as spoken. Resolving them to people is the resolver's job; this
     # layer must not guess at identity.
     recipients: tuple[str, ...] = ()
+    # The same names in Latin script, positionally. Empty when nothing
+    # supplied them — the rule-based extractor works on Latin text already,
+    # so it has nothing to add.
+    #
+    # This exists because the recogniser now answers in the language spoken,
+    # and a name in Telugu script cannot be compared to a contact row without
+    # being romanised first. The resolver can romanise, via `unidecode`, and
+    # does it badly enough to lose the match: `అభిలాష్` becomes `abh l ss`
+    # against `abhilash`. A model that hears the name and writes "Abhilash"
+    # is simply better at this, so it is asked, and `core.resolver` scores
+    # the answer under the discount it already applies to transliteration.
+    recipients_latin: tuple[str, ...] = ()
     # The transcript with the routing instruction removed.
     message_body: str = ""
     language: str = "en-IN"
@@ -433,6 +445,17 @@ INTENT_SCHEMA: dict[str, object] = {
                 "speaker did not name."
             ),
         },
+        "recipients_latin": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "The same names, same order, same count, written in the Latin "
+                "alphabet the way the person would spell their own name in "
+                "English. Transliterate the sound; do not translate the meaning "
+                "and do not correct it toward a more common name. If a name is "
+                "already in Latin script, repeat it unchanged."
+            ),
+        },
         "message_body": {
             "type": "string",
             "description": (
@@ -442,5 +465,5 @@ INTENT_SCHEMA: dict[str, object] = {
         },
         "language": {"type": "string", "description": "BCP-47 tag of the speech."},
     },
-    "required": ["intent", "recipients", "message_body", "language"],
+    "required": ["intent", "recipients", "recipients_latin", "message_body", "language"],
 }
