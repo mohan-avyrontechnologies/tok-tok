@@ -414,6 +414,81 @@ export function prepare(): Promise<boolean> {
 }
 
 /**
+ * Read the channels back and say what the system actually holds.
+ *
+ * Every notification setting on Android is write-only in practice. The app
+ * asks for a channel with HIGH importance and the default sound; the system
+ * may hand back something else, and from then on it ignores every further
+ * request — a channel's settings freeze at creation, and the frozen copy is
+ * what decides whether a phone makes a noise. Nothing reports the
+ * difference. A notification that arrives mute looks exactly like one on a
+ * channel configured in silence, which looks exactly like a notification
+ * that was never sent.
+ *
+ * That ambiguity cost a day of guessing on a silent typed message. The
+ * payload was right, the channel code was right, and neither could be
+ * confirmed from outside. So this logs what the system has, next to what
+ * was asked for, on the one occasion anybody will be reading — a device log
+ * with the app starting.
+ *
+ * Diagnostic only, deliberately. It changes nothing: a channel that is
+ * wrong cannot be corrected, only replaced under a new id, and that is a
+ * decision for a person reading this output rather than something to do
+ * behind their back on launch.
+ */
+export async function reportChannels(): Promise<void> {
+  if (Platform.OS !== "android") return;
+  try {
+    const existing = await Notifications.getNotificationChannelsAsync();
+    const byId = new Map(existing.map((channel) => [channel.id, channel]));
+
+    // The ids the server puts in a push payload. A channel it names that is
+    // not here is the whole failure mode: Android does not complain, it
+    // quietly builds the notification somewhere else.
+    const expected = [
+      CHANNELS.reminder,
+      CHANNELS.message,
+      CHANNELS.obligation,
+      ...ANNOUNCEMENT_LANGUAGES.flatMap((language) =>
+        ANNOUNCING.map((category) => clipName(category, language)),
+      ),
+    ];
+
+    const missing = expected.filter((id) => !byId.has(id));
+    if (missing.length > 0) {
+      console.warn(
+        `[channels] the server can name ${missing.length} channel(s) this phone ` +
+          `does not have: ${missing.join(", ")}. A push naming one of these ` +
+          "arrives on a fallback channel, which is how a notification turns up " +
+          "silent with nothing to say why.",
+      );
+    }
+
+    // `sound` reads back as 'default' | 'custom' | null — null is a channel
+    // that will never make a noise however loud the phone is.
+    for (const id of expected) {
+      const channel = byId.get(id);
+      if (!channel) continue;
+      console.log(
+        `[channels] ${id}: importance=${channel.importance} sound=${channel.sound} ` +
+          `vibrate=${channel.enableVibrate} bypassDnd=${channel.bypassDnd}`,
+      );
+    }
+
+    // Anything else the app has accumulated, named so a stale channel from
+    // an older build is visible rather than inferred.
+    const strangers = existing
+      .map((channel) => channel.id)
+      .filter((id) => !expected.includes(id));
+    if (strangers.length > 0) {
+      console.log(`[channels] also present: ${strangers.join(", ")}`);
+    }
+  } catch (error) {
+    console.warn("[channels] cannot read them back:", error);
+  }
+}
+
+/**
  * Show reminders that arrive while the app is open, rather than swallowing
  * them.
  *

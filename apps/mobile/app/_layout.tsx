@@ -36,6 +36,13 @@ void SplashScreen.preventAutoHideAsync();
 // rather than inside a component.
 alarms.presentEvenWhenOpen();
 
+// What the system actually holds, into the device log. Every notification
+// setting on Android is write-only in practice: a channel freezes at
+// creation and the frozen copy decides whether the phone makes a noise,
+// with nothing anywhere reporting the difference. One line at startup is
+// the difference between reading a log and guessing.
+void alarms.reportChannels();
+
 function RootNavigator() {
   const { status } = useAuth();
   const segments = useSegments();
