@@ -9,6 +9,8 @@ import {
   type FormEvent,
 } from "react";
 
+import { sameLanguage } from "@toktok/contracts";
+
 import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
@@ -121,6 +123,22 @@ export function Thread({
     if (payload.conversation_id !== conversationId) return;
     setMessages((current) =>
       current.map((m) => (m.id === payload.id ? { ...m, category: payload.category } : m)),
+    );
+  });
+
+  // The reader's own rendering, once the worker has made it. Its own event
+  // rather than a `message:updated`, which carries the body — applying a
+  // translation through that one would overwrite the original, and the
+  // original is the record.
+  //
+  // Filtered on language here rather than on the server: the rendering goes
+  // to the whole conversation because everyone who chose this language wants
+  // the same text, and a client holding a different one simply drops it.
+  useSocketEvent("message:translated", (payload) => {
+    if (payload.conversation_id !== conversationId) return;
+    if (!sameLanguage(payload.language, language)) return;
+    setMessages((current) =>
+      current.map((m) => (m.id === payload.id ? { ...m, translated_body: payload.text } : m)),
     );
   });
 
@@ -542,6 +560,10 @@ function Bubble({
   onClearTranslation: () => void;
 }) {
   const t = useT();
+  // Whether this reader has asked to see the words as they were written.
+  // Per-bubble and not remembered: "show me the original of this one" is a
+  // glance, not a setting.
+  const [original, setOriginal] = useState(false);
   if (message.deleted_at) {
     return (
       <div className={`flex ${mine ? "justify-end" : "justify-start"} py-0.5`}>
@@ -579,9 +601,24 @@ function Bubble({
         ))}
         {message.body && (
           <p className="whitespace-pre-wrap break-words">
-            {translation ?? message.body}
+            {original ? message.body : (translation ?? message.translated_body ?? message.body)}
           </p>
         )}
+        {/* The words as they were written, one click away. Shown only when
+            there is a difference to show — a rendering identical to the
+            original makes this a control that appears to do nothing. */}
+        {!mine &&
+          !message.deleted_at &&
+          (translation ?? message.translated_body) &&
+          (translation ?? message.translated_body) !== message.body && (
+            <button
+              type="button"
+              onClick={() => setOriginal((value) => !value)}
+              className="self-start text-xs text-[var(--ink-soft)] underline-offset-2 hover:underline"
+            >
+              {original ? t("message.showTranslation") : t("message.showOriginal")}
+            </button>
+          )}
         {/* Offered on other people's messages only: translating your own
             words back to yourself is not a thing anyone needs. */}
         {!mine &&

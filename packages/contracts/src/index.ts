@@ -32,6 +32,7 @@ export * from './asking';
  * `core/announcements.py`; the server decides, this draws it.
  */
 export * from './categories';
+export * from './languages';
 
 /**
  * Bounding a write so a request that has died stops pretending. Nothing in

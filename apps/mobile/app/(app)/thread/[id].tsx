@@ -47,6 +47,8 @@ import {
   type PendingMessage,
 } from '@/lib/chat';
 import { canRevise } from '@/lib/message-revision';
+import { sameLanguage } from '@toktok/contracts';
+
 import { CategoryLabel } from '@/components/category-label';
 import { speak } from '@/lib/announce';
 import { useSocket, useSocketEvent } from '@/lib/socket';
@@ -207,6 +209,22 @@ export default function Thread() {
   useSocketEvent('message:announced', (payload) => {
     if (payload.conversation_id !== id) return;
     speak(payload.line, payload.language);
+  });
+
+  // The reader's own rendering, once the worker has made it. Its own event
+  // rather than a `message:updated`, which carries the body — applying a
+  // translation through that one would overwrite the original, and the
+  // original is the record.
+  //
+  // Filtered on language here rather than on the server: the rendering goes
+  // to the whole conversation because everyone who chose this language wants
+  // the same text, and a client holding a different one simply drops it.
+  useSocketEvent('message:translated', (payload) => {
+    if (payload.conversation_id !== id) return;
+    if (!sameLanguage(payload.language, user?.preferred_language)) return;
+    setMessages((current) =>
+      current.map((m) => (m.id === payload.id ? { ...m, translated_body: payload.text } : m)),
+    );
   });
 
   useSocketEvent('message:updated', (payload) => {
@@ -774,12 +792,28 @@ function Bubble({
   // louder than the messages.
   const revisable = canRevise(message, mine);
   // Held on the bubble rather than in the thread's message list: a translation
-  // is per-reader and per-glance, not a property of the message, and putting it
-  // in the list would mean a refetch silently discarding what somebody asked
-  // for. The original is always one tap away.
+  // asked for by hand is per-reader and per-glance, not a property of the
+  // message, and putting it in the list would mean a refetch silently
+  // discarding what somebody asked for.
   const [translation, setTranslation] = useState<string | null>(null);
+  // Whether this reader has asked to see the words as they were written.
+  // Per-bubble and not remembered: "show me the original of this one" is a
+  // glance, not a setting, and a thread that stayed in the sender's language
+  // because of one tap ten minutes ago would be a worse answer than either.
+  const [original, setOriginal] = useState(false);
 
-  const shown = translation ?? message.body ?? '';
+  // What the server rendered for this reader, in the language they chose.
+  // Absent for three reasons that all mean "show what was written": the
+  // message is already in their language, nobody declared what it was written
+  // in, or the translation has not landed yet — which is the common case for
+  // a second after a message arrives, and exactly why nothing waits for it.
+  const rendered = message.translated_body ?? null;
+  const shown = original ? (message.body ?? '') : (translation ?? rendered ?? message.body ?? '');
+  // Only worth offering when the two actually differ. A rendering identical
+  // to the original is a tap that appears to do nothing.
+  const hasOtherWording = Boolean(
+    (translation ?? rendered) && (translation ?? rendered) !== (message.body ?? ''),
+  );
 
   /**
    * What a long press offers.
@@ -867,6 +901,21 @@ function Bubble({
                   mine={mine}
                 />
               ))}
+
+            {/* The words as they were written, one tap away. Shown only when
+                there is a difference to show — a rendering identical to the
+                original makes this a control that appears to do nothing. */}
+            {!mine && !deleted && hasOtherWording && (
+              <Pressable
+                onPress={() => setOriginal((value) => !value)}
+                hitSlop={8}
+                style={{ marginTop: 4 }}
+              >
+                <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                  {original ? 'Show translation' : 'Show original'}
+                </Text>
+              </Pressable>
+            )}
 
             {/* Only on somebody else's text, and only once it has really been
                 sent. Translating your own message is a round trip to read back
