@@ -51,3 +51,33 @@ async def enqueue(task: str, *args: Any) -> str | None:
         log.warning("jobs.enqueue_failed", task=task, error=str(exc))
         return None
     return job.job_id if job else None
+
+
+async def after_message_sent(message_id: str) -> None:
+    """Everything that happens because a message now exists.
+
+    One function because there are three ways to send one — the REST
+    endpoint, the socket handler, and voice routing — and until now each
+    carried its own idea of what followed. They had drifted into three
+    different answers:
+
+      REST    push + commitments
+      socket  push only
+      voice   nothing at all
+
+    The third is the one that showed. A message spoken rather than typed
+    was delivered to the thread and then dropped out of the system: never
+    classified, so no category and no label; never pushed, so no
+    notification; never announced, so no spoken line; never read for
+    commitments. It simply appeared in the chat the next time the app was
+    opened, which is exactly what was reported.
+
+    Nothing here is awaited by a sender. `enqueue` swallows its own
+    failures, so a queue that is briefly unavailable costs a notification
+    rather than the message.
+    """
+    await enqueue(PUSH_MESSAGE, message_id)
+    # A separate job from the push, not part of it: reading a message for
+    # commitments is a model call, and nobody should wait longer for their
+    # notification because somebody else made a promise.
+    await enqueue(READ_FOR_COMMITMENTS, message_id)

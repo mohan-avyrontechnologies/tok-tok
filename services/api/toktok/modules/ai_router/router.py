@@ -22,6 +22,7 @@ from toktok.api.rate_limit import route_rate_limit, transcribe_rate_limit
 from toktok.core import languages
 from toktok.core.errors import ValidationError
 from toktok.db.models import AiRouting, Conversation, Message
+from toktok.jobs import after_message_sent
 from toktok.modules.ai_router.schemas import (
     ConfirmRoutingRequest,
     RouteTranscriptRequest,
@@ -114,6 +115,10 @@ async def _deliver(
             routing_id=routing.id,
         )
         await broadcast_message_new(sio, message)
+        # The line this path never had. Without it a spoken message reached
+        # the thread and nothing else: no category, no label, no push, no
+        # announcement, no commitment reading.
+        await after_message_sent(message.id)
 
         message_ids.append(message.id)
         conversation_ids.append(conversation_id)
