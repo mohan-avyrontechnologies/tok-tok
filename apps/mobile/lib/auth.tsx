@@ -30,6 +30,7 @@ import * as alarms from './alarms';
 import { api, errorMessage, UNREACHABLE } from './api';
 import { CLIENT_PLATFORM } from './config';
 import * as push from './push';
+import * as shade from './shade';
 import {
   clearStoredSession,
   getRefreshToken,
@@ -353,6 +354,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // would ring at eleven for a meeting the next person to sign in knows
       // nothing about — and the notification would name it.
       await alarms.clear();
+      // And the notifications already delivered, which is the half with
+      // their messages in it: a line in the shade naming a sender and
+      // quoting what they said outlives the session it belongs to.
+      await shade.clearEverything();
     }
   }, [clearSession]);
 

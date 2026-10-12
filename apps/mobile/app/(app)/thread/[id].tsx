@@ -24,7 +24,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 
 import { AttachSheet, type Chosen } from '@/components/attach-sheet';
@@ -50,6 +50,7 @@ import { canRevise } from '@/lib/message-revision';
 import { CategoryLabel } from '@/components/category-label';
 import { speak } from '@/lib/announce';
 import { useSocket, useSocketEvent } from '@/lib/socket';
+import { clearConversation } from '@/lib/shade';
 import { renderSystemMessage } from '@/lib/system-messages';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { newId } from '@/lib/ulid';
@@ -183,6 +184,11 @@ export default function Thread() {
     if (payload.conversation_id !== id) return;
     setMessages((current) => mergeMessages(current, [payload as unknown as PendingMessage]));
     if (payload.sender_id !== viewerId) setPeerTyping(false);
+    // The push for this message is on its way to the shade, and the server
+    // has no way to know the thread it is about is on screen. Clearing on
+    // focus alone would leave it sitting there until the next time the chat
+    // was opened, announcing a message that was read as it arrived.
+    void clearConversation(id);
   });
 
   // The label, once the worker has decided. Its own event rather than a
@@ -259,6 +265,16 @@ export default function Thread() {
   useSocketEvent('presence:update', (payload) => {
     if (other && payload.user_id === other.user_id) setOnline(payload.status === 'online');
   });
+
+  // Reading the thread is what makes its notifications false, so this goes
+  // with the read receipt rather than with the load: on focus, not on mount,
+  // because coming back from a photo or the profile screen is also reading
+  // it, and anything that arrived in between is about a chat now open.
+  useFocusEffect(
+    useCallback(() => {
+      if (id) void clearConversation(id);
+    }, [id]),
+  );
 
   // --- read receipts -------------------------------------------------------
   // Advance the watermark when the newest message is on screen. Receipts move
