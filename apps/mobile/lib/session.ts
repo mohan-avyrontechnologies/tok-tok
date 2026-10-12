@@ -211,3 +211,40 @@ export async function clearStoredSession(): Promise<void> {
 export function statusAtLaunch(hasRefreshToken: boolean): 'authenticated' | 'anonymous' {
   return hasRefreshToken ? 'authenticated' : 'anonymous';
 }
+
+
+/**
+ * Where a launch should land, given who this is and where they already are.
+ *
+ * Pure, and extracted because the two rules it replaces were asymmetric in
+ * a way that read as deliberate and was not:
+ *
+ *     if (anonymous     && !inAuthGroup) -> sign-in
+ *     if (authenticated &&  inAuthGroup) -> chats
+ *
+ * The first says "anywhere outside the auth group"; the second says "only
+ * inside it". So a signed-in person sitting anywhere that is neither group
+ * — which on a cold start is `index`, the only route outside both — matched
+ * nothing and stayed there. `index` renders an empty coloured View, because
+ * it was written when the splash screen was still up at that moment.
+ *
+ * It no longer is. Making the launch resolve from the keychain instead of
+ * from the network fixed a blank screen and created this one: the splash now
+ * hides in milliseconds, uncovering a route that was only ever meant to be
+ * behind it. The sign-in path kept working throughout, which is why a fresh
+ * install looked fine and only the second launch broke.
+ *
+ * Returns null for "stay put".
+ */
+export function landingFor(
+  status: 'loading' | 'authenticated' | 'anonymous',
+  group: string | undefined,
+): '/(auth)/sign-in' | '/(app)/chats' | null {
+  if (status === 'loading') return null;
+  if (status === 'anonymous') {
+    return group === '(auth)' ? null : '/(auth)/sign-in';
+  }
+  // The mirror of the line above, which is the whole fix. Anywhere that is
+  // not the app is somewhere a signed-in person should not be sitting.
+  return group === '(app)' ? null : '/(app)/chats';
+}

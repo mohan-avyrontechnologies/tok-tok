@@ -20,6 +20,7 @@ import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 import * as alarms from '@/lib/alarms';
 import { AlertsProvider } from '@/lib/alerts';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import { landingFor } from '@/lib/session';
 import * as pendingJoin from '@/lib/pending-join';
 import * as push from '@/lib/push';
 import { SocketProvider } from '@/lib/socket';
@@ -90,13 +91,9 @@ function RootNavigator() {
 
     void SplashScreen.hideAsync();
 
-    const inAuthGroup = segments[0] === '(auth)';
-    if (status === 'anonymous' && !inAuthGroup) {
-      router.replace('/(auth)/sign-in');
-      return;
-    }
-    if (status === 'authenticated' && inAuthGroup) {
-      router.replace('/(app)/chats');
+    const landing = landingFor(status, segments[0]);
+    if (landing) {
+      router.replace(landing as never);
       return;
     }
 
