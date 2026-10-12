@@ -28,6 +28,8 @@ from toktok.core.ids import new_id
 from toktok.db.models import EMBEDDING_DIM, Document, DocumentChunk, User
 from toktok.db.session import session_scope
 from toktok.modules.documents.service import (
+    ANSWER_SCHEMA,
+    PRODUCT_ANSWER_SCHEMA,
     PRODUCT_CONFIDENCE,
     DocumentService,
     _clean_product,
@@ -448,3 +450,106 @@ class TestWhenTheLookupCannotHappen:
 
         assert history[0].grounded is True
         assert history[0].citations == [{"title": "CarDekho", "uri": "https://example.com/nexon"}]
+
+
+class TestTheSchemaAgreesWithThePrompt:
+    """The bug that shipped: a prompt and a schema saying opposite things.
+
+    `_PRODUCT_ANSWER_SYSTEM` grants the model general knowledge about the
+    identified product. It was handed `ANSWER_SCHEMA`, whose own field
+    descriptions say "from the passages alone" and "Empty when found is
+    false" — and a field description is not a hint, it travels with the
+    constrained decoding. The schema won.
+
+    What that looked like on a phone: "more details about this HP Victus"
+    returned another description of the photograph, and "what processor
+    does it have" returned nothing at all. Both tested green, because no
+    test compared the two documents to each other.
+    """
+
+    def test_the_product_schema_does_not_say_passages_alone(self) -> None:
+        answer = PRODUCT_ANSWER_SCHEMA["properties"]["answer"]["description"]
+        assert "passages alone" not in answer
+        # And says the thing the system prompt says, in the same words.
+        assert "photograph" in answer
+
+    def test_it_allows_an_answer_the_photograph_cannot_give(self) -> None:
+        found = PRODUCT_ANSWER_SCHEMA["properties"]["found"]["description"]
+        assert "what you know about the identified product" in found
+
+    def test_the_document_schema_is_untouched(self) -> None:
+        """The rule that makes document answers trustworthy stays.
+
+        A rental agreement means what it says, and a model volunteering
+        what it remembers about rental agreements is the failure
+        `_ANSWER_SYSTEM` exists to prevent.
+        """
+        assert "from the passages alone" in ANSWER_SCHEMA["properties"]["answer"]["description"]
+
+    def test_the_two_schemas_are_not_the_same_object(self) -> None:
+        # They were, which is how the contradiction got in.
+        assert PRODUCT_ANSWER_SCHEMA is not ANSWER_SCHEMA
+
+
+@pytest.mark.integration
+class TestAnAnswerIsNotDrawnOverByDoesNotSay:
+    async def test_a_refusal_with_words_in_it_counts_as_an_answer(
+        self, client: AsyncClient
+    ) -> None:
+        """ "Prices change, check separately" was invisible on the phone.
+
+        The model returns the designed refusal with `found` false — it has
+        not answered the question, which is true — and every client draws
+        "This document does not say" when `found` is false. The refusal was
+        written, stored, and never seen.
+
+        Promoted to found on the product path only: for a plain document,
+        `found` is a claim about the document and prose the model did not
+        get from the passages must not become an answer.
+        """
+
+        class RefusingLlm(RoutingLlm):
+            async def extract(self, **kwargs: Any) -> StructuredResult:
+                return StructuredResult(
+                    data={
+                        "found": False,
+                        "answer": "Prices change and need checking separately.",
+                        "quotes": [],
+                    },
+                    model="fake",
+                    input_tokens=0,
+                    output_tokens=0,
+                )
+
+        llm = RefusingLlm(search_raises=True)
+        async with session_scope() as db:
+            owner = await a_user(db)
+            document_id = await a_photo(db, owner, A_NEXON)
+            answer = await DocumentService(db, llm).ask(
+                user_id=owner, document_id=document_id, question="What does it cost?"
+            )
+
+        assert answer.found is True
+        assert "Prices change" in answer.answer
+
+    async def test_a_document_keeps_its_stricter_rule(self, client: AsyncClient) -> None:
+        """No product, so volunteered prose stays not-found."""
+
+        class VolunteeringLlm(RoutingLlm):
+            async def extract(self, **kwargs: Any) -> StructuredResult:
+                return StructuredResult(
+                    data={"found": False, "answer": "I think it is about rent.", "quotes": []},
+                    model="fake",
+                    input_tokens=0,
+                    output_tokens=0,
+                )
+
+        llm = VolunteeringLlm()
+        async with session_scope() as db:
+            owner = await a_user(db)
+            document_id = await a_photo(db, owner, None)
+            answer = await DocumentService(db, llm).ask(
+                user_id=owner, document_id=document_id, question="What is the rent?"
+            )
+
+        assert answer.found is False

@@ -296,6 +296,57 @@ ANSWER_SCHEMA: dict[str, Any] = {
     "required": ["found", "answer", "quotes"],
 }
 
+#: Answering about an identified product, where the photograph is not the
+#: only source.
+#:
+#: A separate schema from `ANSWER_SCHEMA`, and the separation is the whole
+#: point rather than tidiness. That one says, in the field descriptions
+#: themselves, "from the passages alone" and "empty when found is false" —
+#: and a field description is not a hint, it travels with the constrained
+#: decoding and the model obeys it. Pairing it with a system prompt that
+#: grants general knowledge produced exactly the contradiction you would
+#: expect: "more details about this car" returned another description of the
+#: photograph, and "what engine does it have" returned nothing at all.
+#:
+#: So the descriptions here say the opposite, deliberately and in the same
+#: words the system prompt uses.
+PRODUCT_ANSWER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "found": {
+            "type": "boolean",
+            "description": (
+                "True if you can answer at all — from the photograph, from "
+                "what you know about the identified product, or from both. "
+                "False only when you genuinely do not know, which is rare "
+                "for a product you have identified."
+            ),
+        },
+        "answer": {
+            "type": "string",
+            "description": (
+                "The answer, saying which part comes from where. 'The "
+                "photograph shows...' for what is visible in this "
+                "particular item; 'The Nexon generally...' for what is true "
+                "of the model. Somebody deciding on a purchase needs to "
+                "know whether you are describing their car or the model in "
+                "the abstract."
+            ),
+        },
+        "quotes": {
+            "type": "array",
+            "description": (
+                "Short verbatim quotes from the passages, when the answer "
+                "used them. Empty when the answer comes from what you know "
+                "about the product rather than from the photograph."
+            ),
+            "items": {"type": "string"},
+        },
+    },
+    "required": ["found", "answer", "quotes"],
+}
+
+
 _FACTS_SYSTEM = (
     "You read a document and report what is in it.\n\n"
     "Copy values exactly as they are printed. An account number with spaces "
@@ -1254,7 +1305,13 @@ class DocumentService:
             result = await self.llm.extract(
                 system=_PRODUCT_ANSWER_SYSTEM if product else _ANSWER_SYSTEM,
                 prompt=prompt,
-                schema=ANSWER_SCHEMA,
+                # The schema has to agree with the system prompt. The
+                # document one says "from the passages alone" in its own
+                # field descriptions, and those travel with the constrained
+                # decoding — pairing it with the product prompt produced a
+                # model that re-described the photograph and answered
+                # nothing it knew.
+                schema=PRODUCT_ANSWER_SCHEMA if product else ANSWER_SCHEMA,
                 max_tokens=900,
             )
         except Exception:
@@ -1270,6 +1327,20 @@ class DocumentService:
         # because an empty confident answer is the worst of both.
         if found and not answer:
             found = False
+
+        # And the converse, on the product path only. The model routinely
+        # writes something useful while marking it not-found — "prices
+        # change and need checking separately" is the designed refusal and
+        # arrived with `found` false, so the client drew "This document does
+        # not say" over the top of it and the refusal was never seen.
+        #
+        # Scoped to products deliberately. For a plain document, `found` is
+        # a claim about the document, and a model volunteering prose it did
+        # not get from the passages is exactly what `_ANSWER_SYSTEM`
+        # forbids — promoting that to an answer would undo the one rule that
+        # makes document answers trustworthy.
+        if product and not found and answer:
+            found = True
 
         await self._remember(
             document_id=document.id,
