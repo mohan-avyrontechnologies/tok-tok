@@ -17,6 +17,9 @@ import {
   useAudioRecorder,
   type AudioRecorder,
 } from 'expo-audio';
+
+import { microphoneMessage } from './microphone';
+import { askForMicrophone } from './microphone-prompt';
 import { File } from 'expo-file-system';
 
 import type { components } from '@toktok/api-client';
@@ -137,16 +140,12 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
   const start = useCallback(async () => {
     setError(null);
 
-    const permission = await AudioModule.requestRecordingPermissionsAsync();
-    if (!permission.granted) {
-      // Distinguish "not now" from "never again": a permanently denied
-      // permission cannot be re-requested, and telling someone to tap allow
-      // on a prompt that will never appear is worse than saying nothing.
-      setError(
-        permission.canAskAgain
-          ? 'Tok-Tok needs the microphone to send a message by voice.'
-          : 'Microphone access is off for Tok-Tok. Turn it on in Settings to send by voice.',
-      );
+    // Three outcomes, not two. "Never again" and "this build cannot ask"
+    // are indistinguishable from the response alone — both come back
+    // refusing — and only one of them has anything in Settings to change.
+    const mic = await askForMicrophone();
+    if (!mic.ok) {
+      setError(microphoneMessage(mic.reason, 'send a message by voice'));
       return;
     }
 

@@ -32,6 +32,8 @@
  * between a real waveform and a flat line.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { microphoneMessage } from './microphone';
+import { askForMicrophone } from './microphone-prompt';
 import { AudioModule, RecordingPresets, useAudioRecorder, type AudioRecorder } from 'expo-audio';
 
 import { holdMicrophone, releaseMicrophone } from './audio';
@@ -114,16 +116,12 @@ export function useVoiceNoteRecorder(): VoiceNoteRecorder {
   const start = useCallback(async () => {
     setError(null);
 
-    const permission = await AudioModule.requestRecordingPermissionsAsync();
-    if (!permission.granted) {
-      // "Not now" and "never again" need different sentences: a permanently
-      // denied permission cannot be re-requested, so telling somebody to tap
-      // allow on a prompt that will never appear is worse than saying nothing.
-      setError(
-        permission.canAskAgain
-          ? 'Tok-Tok needs the microphone to record a voice note.'
-          : 'Microphone access is off for Tok-Tok. Turn it on in Settings to send a voice note.',
-      );
+    // Three outcomes, not two. "Never again" and "this build cannot ask"
+    // are indistinguishable from the response alone — both come back
+    // refusing — and only one of them has anything in Settings to change.
+    const mic = await askForMicrophone();
+    if (!mic.ok) {
+      setError(microphoneMessage(mic.reason, 'record a voice note'));
       return;
     }
 
