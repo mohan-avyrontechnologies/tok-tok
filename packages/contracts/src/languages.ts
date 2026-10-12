@@ -8,10 +8,25 @@
  * normalise "te" the way the server does decides a message needs translating
  * when it is already in the reader's language.
  *
- * This list exists because it was already written three times — the
- * recordings screen, the call-import screen, and the announcement channels
- * each kept their own. Three copies of a set that governs what a person
- * reads is three places for a fourth language to be forgotten.
+ * **This is not for the picker.** The sign-up and profile controls fetch
+ * `GET /v1/languages`, and should keep doing it: a list typed into a client
+ * drifts from the list the API accepts, and that failure is a sign-up
+ * rejected for a language the form offered. That endpoint exists precisely
+ * to prevent this file from becoming the source of truth for what is on
+ * offer.
+ *
+ * What it is for is the decisions a client has to make *without* asking —
+ * synchronously, per message, offline, and before anyone has signed in:
+ *
+ * - `sameLanguage`, on every incoming message, to decide whether the
+ *   rendering it arrived with is the one this reader wanted.
+ * - labels for the Android notification channels, which are created at
+ *   launch, from a background process, with no session and no network.
+ *
+ * It also replaces copies that had already accumulated: the recordings
+ * screen, the call-import screen, and the announcement channels each kept
+ * their own list. Three copies of a set that governs what a person reads is
+ * three places for a fourth language to be forgotten.
  *
  * The labels are the native names on purpose. A list of language names in
  * English is no use to somebody looking for the one they actually read in,

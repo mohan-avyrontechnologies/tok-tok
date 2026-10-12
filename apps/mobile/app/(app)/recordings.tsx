@@ -25,6 +25,8 @@ import { useFocusEffect } from 'expo-router';
 import { useAudioPlayer } from 'expo-audio';
 import * as Speech from 'expo-speech';
 
+import { LANGUAGES as LANGUAGE_CHOICES, normaliseLanguage } from '@toktok/contracts';
+
 import { Roster } from '@/components/obligations/obligation-list';
 import { Button, EmptyState, Screen } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -32,16 +34,23 @@ import { callCaptureState, type CallCaptureState } from '@/lib/call-capture';
 import { useObligationsUi, type ObligationDetail } from '@/lib/obligations';
 import { formatDuration, useRecordings, type Recording } from '@/lib/recordings';
 import { useTheme, type as typeScale } from '@/lib/theme';
+import { useAuth } from '@/lib/auth';
 
 const FILTERS = ['All', 'Meetings', 'Calls'] as const;
 type Filter = (typeof FILTERS)[number];
 
-/** What the summary comes back in, which need not be what was spoken. */
-const LANGUAGES = [
-  { code: 'en-IN', label: 'English' },
-  { code: 'hi-IN', label: 'Hindi' },
-  { code: 'te-IN', label: 'Telugu' },
-] as const;
+/**
+ * What the transcript and the summary come back in, which need not be what
+ * was spoken.
+ *
+ * From the shared list rather than a copy, and labelled in each language's
+ * own script. "Telugu" is no use to somebody looking for తెలుగు, which is
+ * exactly who this control is for.
+ */
+const LANGUAGES = LANGUAGE_CHOICES.map((choice) => ({
+  code: choice.tag,
+  label: choice.nativeName,
+}));
 
 export default function RecordingsScreen() {
   const theme = useTheme();
@@ -49,7 +58,17 @@ export default function RecordingsScreen() {
   const flow = useRecordings();
 
   const [filter, setFilter] = useState<Filter>('All');
-  const [language, setLanguage] = useState<string>('en-IN');
+  // The language this person chose, not English.
+  //
+  // It defaulted to 'en-IN' for everybody, so a Telugu speaker's meetings
+  // came back in English however their profile was set — the setting existed
+  // and this screen ignored it. `default_recording_language` is the explicit
+  // "recordings specifically" preference when they have set one; otherwise
+  // the language they read the app in is the better guess by far.
+  const { user } = useAuth();
+  const [language, setLanguage] = useState<string>(() =>
+    normaliseLanguage(user?.default_recording_language ?? user?.preferred_language),
+  );
   const [open, setOpen] = useState<Recording | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 

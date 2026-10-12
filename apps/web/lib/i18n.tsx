@@ -56,7 +56,7 @@ const EN = {
   "profile.status": "Status",
   "profile.language": "Language",
   "profile.languageHint":
-    "Voice messages and document summaries come back in this language.",
+    "Messages, voice notes, recordings and document summaries all come back in this language. People still see what you wrote in yours.",
   "profile.nameVariants": "Other ways people say your name",
   "profile.nameVariantsHint":
     "Comma separated. Voice routing checks these too, so a name said differently still reaches you.",
@@ -210,7 +210,8 @@ const HI: Catalogue = {
   "profile.displayName": "नाम",
   "profile.status": "स्थिति",
   "profile.language": "भाषा",
-  "profile.languageHint": "आवाज़ संदेश और दस्तावेज़ सारांश इसी भाषा में आएंगे।",
+  "profile.languageHint":
+    "संदेश, आवाज़ नोट, रिकॉर्डिंग और दस्तावेज़ सारांश सब इसी भाषा में आएंगे। आपने जो लिखा वह दूसरों को उनकी भाषा में दिखेगा।",
   "profile.nameVariants": "आपका नाम और किन तरीकों से कहा जाता है",
   "profile.nameVariantsHint":
     "अल्पविराम से अलग करें। आवाज़ से भेजते समय ये भी देखे जाते हैं।",
@@ -309,7 +310,7 @@ const TE: Catalogue = {
   "profile.status": "స్థితి",
   "profile.language": "భాష",
   "profile.languageHint":
-    "వాయిస్ సందేశాలు, పత్రాల సారాంశాలు ఈ భాషలోనే వస్తాయి.",
+    "సందేశాలు, వాయిస్ నోట్లు, రికార్డింగ్‌లు, పత్రాల సారాంశాలు అన్నీ ఈ భాషలోనే వస్తాయి. మీరు రాసింది ఇతరులకు వారి భాషలో కనిపిస్తుంది.",
   "profile.nameVariants": "మీ పేరును ఇంకా ఎలా పిలుస్తారు",
   "profile.nameVariantsHint":
     "కామాతో వేరు చేయండి. వాయిస్ ద్వారా పంపేటప్పుడు ఇవి కూడా చూస్తాం.",

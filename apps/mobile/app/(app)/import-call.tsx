@@ -38,17 +38,20 @@ import { useRouter } from 'expo-router';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { useShareIntentContext } from 'expo-share-intent';
 
+import { LANGUAGES as LANGUAGE_CHOICES, normaliseLanguage } from '@toktok/contracts';
+
 import { Button, Field, Screen } from '@/components/ui';
 import { formatDuration, useRecordings } from '@/lib/recordings';
 import { judgeSharedFile, type SharedFile } from '@/lib/shared-audio';
 import { useTheme, type as typeScale } from '@/lib/theme';
+import { useAuth } from '@/lib/auth';
 
 /** What the summary comes back in, which need not be what was spoken. */
-const LANGUAGES = [
-  { code: 'en-IN', label: 'English' },
-  { code: 'hi-IN', label: 'Hindi' },
-  { code: 'te-IN', label: 'Telugu' },
-] as const;
+/** From the shared list, labelled in each language's own script. */
+const LANGUAGES = LANGUAGE_CHOICES.map((choice) => ({
+  code: choice.tag,
+  label: choice.nativeName,
+}));
 
 function megabytes(bytes: number | null): string {
   if (bytes === null || bytes <= 0) return '';
@@ -63,7 +66,12 @@ export default function ImportCallScreen() {
   const flow = useRecordings();
   const { shareIntent, resetShareIntent } = useShareIntentContext();
 
-  const [language, setLanguage] = useState<string>('en-IN');
+  // Theirs, not English. See the note in `recordings.tsx`: this defaulted
+  // to English for everybody, which made the profile setting a decoration.
+  const { user } = useAuth();
+  const [language, setLanguage] = useState<string>(() =>
+    normaliseLanguage(user?.default_recording_language ?? user?.preferred_language),
+  );
   const [title, setTitle] = useState('');
   // Defaulted to a call because the dialer is the common case, and because a
   // meeting mis-filed as a call is a filter away from being found either way.

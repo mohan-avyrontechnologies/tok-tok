@@ -169,7 +169,8 @@ export default function ProfileScreen() {
 
             <LanguagePicker languages={languages} value={language} onChange={setLanguage} />
             <Text style={[typeScale.caption, { color: theme.color.inkSoft, marginTop: -theme.space[3] }]}>
-              Voice messages and document summaries come back in this language.
+              Messages, voice notes, recordings and document summaries all come back in
+              this language. People still see what you wrote in yours.
             </Text>
 
             <Field
