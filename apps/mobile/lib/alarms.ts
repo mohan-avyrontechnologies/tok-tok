@@ -53,7 +53,12 @@
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
-import { ANNOUNCING, categoryLabel } from "@toktok/contracts";
+import {
+  ANNOUNCEMENT_LANGUAGES,
+  ANNOUNCING,
+  categoryLabel,
+  clipName,
+} from "@toktok/contracts";
 
 import { formatTime } from "./chat";
 import { api } from "./api";
@@ -145,6 +150,31 @@ export const CHANNELS = {
 } as const;
 
 /**
+ * The settings entry all eighteen announcement channels live under, so a
+ * person sees one line rather than eighteen.
+ */
+const ANNOUNCE_GROUP = "announcements";
+
+/**
+ * "messages", for the channel names — the only word the labels need that
+ * the shared category vocabulary does not carry.
+ *
+ * Here rather than in the contracts package because nothing else wants it:
+ * it exists to finish an Android channel name and reads as a label in a
+ * settings list, not as product copy.
+ */
+function messageWord(language: string): string {
+  switch (language) {
+    case "hi-IN":
+      return "मैसेज";
+    case "te-IN":
+      return "సందేశాలు";
+    default:
+      return "messages";
+  }
+}
+
+/**
  * One channel per announcing category, each with its spoken clip as its
  * sound.
  *
@@ -163,42 +193,73 @@ export const CHANNELS = {
  * alternative is synthesising and downloading audio per message per
  * recipient for a notification that is usually never heard.
  *
- * The id is the clip name, which the server also sends as the channel. One
- * string encoding both category and language means the two cannot
- * disagree — and because Android freezes a channel's settings at creation
- * and ignores every later change, a language switch has to produce a
- * *different* id or it could never take effect. It does, because the
- * language is in the name.
+ * Old channels are not deleted. Deleting one somebody has customised throws
+ * their choice away, and a channel nobody is sent on is inert.
  *
- * Old-language channels are not deleted. They are left because deleting one
- * somebody has customised throws their choice away, and because a channel
- * nobody is sent on is inert — it sits in their settings as a category they
- * used to be announced in, which is true.
+ * ## Every language, not the current one
+ *
+ * This used to take a language and create six channels. It was called in
+ * exactly one place — `prepare`, from `push.register` — with no argument, so
+ * it used the default, so every build that has ever shipped created English
+ * channels and nothing else. A comment two screens down claimed the profile
+ * screen called it again on a language change. Nothing did.
+ *
+ * The result was total and silent. The server reads the recipient's language
+ * out of their row and names `announce_meeting_te_in`; the phone had created
+ * `announce_meeting_en_in`; Android does not complain about a channel id it
+ * has never seen — it falls back to a silent default. So an announcement to
+ * anybody reading Tok-Tok in Hindi or Telugu arrived as a notification with
+ * no sound and no spoken line, indistinguishable from the feature being off.
+ *
+ * Taking the language as an argument was the mistake, not the missing
+ * caller. The language lives in a row on the server, it can change from the
+ * web with this phone closed, and the announcement that follows that change
+ * is precisely the one that must not be silent. A phone cannot be told in
+ * time, so it should not need telling: it creates every channel the server
+ * is capable of naming, and the two can no longer disagree.
+ *
+ * Eighteen channels is more than somebody wants to scroll past in their
+ * notification settings, so they go in a group — one "Spoken announcements"
+ * entry that opens into the categories, and each channel is named in its own
+ * language, which is also how a person tells the three sets apart.
  */
-export async function prepareAnnouncementChannels(language: string): Promise<void> {
-  const tag = language.replace("-", "_").toLowerCase();
-  for (const category of ANNOUNCING) {
-    const id = `announce_${category}_${tag}`;
-    await Notifications.setNotificationChannelAsync(id, {
-      // The person reads this in their own settings, so it says what kind
-      // of message it is rather than naming the file.
-      name: `${categoryLabel(category, language)} messages`,
-      importance: Notifications.AndroidImportance.HIGH,
-      // The bundled clip, by resource name. A name the build does not
-      // contain falls back to the default notification sound, which is the
-      // right failure: a notification that arrives with the wrong noise
-      // beats one that does not arrive.
-      sound: `${id}.wav`,
-      vibrationPattern: [0, 250],
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
-      // Deliberately false. Do Not Disturb is the person saying they do not
-      // want to be interrupted, and a feature that announces work messages
-      // out loud is the last one that should overrule it.
-      bypassDnd: false,
-    }).catch(() => {
-      // A channel that could not be created means announcements arrive on
-      // the default channel instead: still delivered, just not spoken.
-    });
+export async function prepareAnnouncementChannels(): Promise<void> {
+  await Notifications.setNotificationChannelGroupAsync(ANNOUNCE_GROUP, {
+    name: "Spoken announcements",
+    description:
+      "Tok-Tok says what kind of message arrived, so you can leave your phone " +
+      "face down. One entry per kind of message, per language.",
+  }).catch(() => {
+    // Grouping is cosmetic. A channel whose group does not exist is still
+    // created and still works; it just sits at the top level.
+  });
+
+  for (const language of ANNOUNCEMENT_LANGUAGES) {
+    for (const category of ANNOUNCING) {
+      const id = clipName(category, language);
+      await Notifications.setNotificationChannelAsync(id, {
+        // Named in the language it speaks, which is what makes three sets of
+        // the same six categories tellable apart in a settings list.
+        name: `${categoryLabel(category, language)} ${messageWord(language)}`,
+        groupId: ANNOUNCE_GROUP,
+        importance: Notifications.AndroidImportance.HIGH,
+        // The bundled clip, by resource name — copied into `res/raw` by the
+        // `expo-notifications` plugin's `sounds` list in app.config.ts. A
+        // name the build does not contain falls back to the default
+        // notification sound, which is the right failure: a notification
+        // that arrives with the wrong noise beats one that does not arrive.
+        sound: `${id}.wav`,
+        vibrationPattern: [0, 250],
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+        // Deliberately false. Do Not Disturb is the person saying they do not
+        // want to be interrupted, and a feature that announces work messages
+        // out loud is the last one that should overrule it.
+        bypassDnd: false,
+      }).catch(() => {
+        // A channel that could not be created means announcements arrive on
+        // the default channel instead: still delivered, just not spoken.
+      });
+    }
   }
 }
 
@@ -215,7 +276,7 @@ let ready: Promise<boolean> | null = null;
  * Also called by `push.register`, which needs the channels to exist before a
  * server payload can name one.
  */
-export function prepare(language = "en-IN"): Promise<boolean> {
+export function prepare(): Promise<boolean> {
   ready ??= (async () => {
     if (Platform.OS === "android") {
       await Notifications.setNotificationChannelAsync(CHANNELS.reminder, {
@@ -282,11 +343,12 @@ export function prepare(language = "en-IN"): Promise<boolean> {
         bypassDnd: false,
       });
 
-      // The language this process started with. A person who changes it
-      // later needs new channels — the id carries the language and
-      // Android freezes a channel at creation — so `prepareAnnouncementChannels`
-      // is exported and the profile screen calls it again on a change.
-      await prepareAnnouncementChannels(language);
+      // Every language, not this person's. See
+      // `prepareAnnouncementChannels`: their language lives on the server,
+      // can change from the web with this phone closed, and the
+      // announcement that follows that change is the one that must not be
+      // silent.
+      await prepareAnnouncementChannels();
     }
 
     // Registered on every platform, not just Android: the category is what

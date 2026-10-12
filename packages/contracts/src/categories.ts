@@ -204,3 +204,46 @@ export function announcementLine(
   const who = (name ?? '').trim() || SOMEBODY[language ?? ''] || SOMEBODY['en-IN']!;
   return entry.template.replace('{name}', who).replace('{what}', what);
 }
+
+/**
+ * The languages an announcement can be spoken in.
+ *
+ * Derived from `WORDS` rather than listed again: these are the languages
+ * that actually have wording, and a fourth key added above should appear
+ * here the moment it is written rather than the next time somebody
+ * remembers two lists exist.
+ *
+ * The server's `_CLIP_LINES` holds the same three. A Python test compares
+ * them, because a language the server announces in and the phone has never
+ * heard of is the silent failure described on `clipName` below.
+ */
+export const ANNOUNCEMENT_LANGUAGES: readonly string[] = Object.keys(WORDS);
+
+/**
+ * The name of the pre-recorded clip for a category in a language — which is
+ * also the id of the Android notification channel that plays it.
+ *
+ * One string serving as both is not a shortcut. On Android a notification's
+ * sound belongs to its channel, so the sound has to be chosen before the
+ * message exists; and a channel's settings freeze the moment it is created,
+ * so a change of language has to produce a *different* id or it could never
+ * take effect. A name carrying both facts gives the two sides nothing to
+ * disagree about.
+ *
+ * Which matters because they are not in the same place. The server reads
+ * the recipient's language out of their row and names a channel; the phone
+ * creates channels from what it knows. When those disagree the server names
+ * a channel the phone has never created, and Android does not complain — it
+ * falls back to a silent default. The notification arrives with no sound,
+ * no spoken line, and nothing anywhere saying why. That is exactly what
+ * shipped: nothing ever passed a language to the phone's channel setup, so
+ * every build created English channels only, and every announcement to
+ * anybody reading Tok-Tok in Hindi or Telugu arrived mute.
+ *
+ * Mirrors `clip_name` in `core/announcements.py`, which is the authority and
+ * which a test compares this against character for character.
+ */
+export function clipName(category: string, language: string | null | undefined): string {
+  const tag = (language || 'en-IN').replace('-', '_').toLowerCase();
+  return `announce_${category}_${tag}`;
+}

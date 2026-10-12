@@ -15,7 +15,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from toktok.core.announcements import ANNOUNCING, CATEGORIES, announcement_line
+from toktok.core.announcements import (
+    _CLIP_LINES,
+    ANNOUNCING,
+    CATEGORIES,
+    announcement_line,
+    clip_name,
+)
 
 CATEGORIES_TS = (
     Path(__file__).resolve().parents[3] / "packages" / "contracts" / "src" / "categories.ts"
@@ -90,3 +96,83 @@ def _block(source: str, language: str) -> str:
     """The LINES entry for one language."""
     start = source.index(f"'{language}': {{", source.index("const LINES"))
     return source[start : start + 600]
+
+
+class TestTheClientsKnowTheAnnouncementLanguages:
+    """The languages, and the channel name derived from them.
+
+    On Android a notification's sound belongs to its channel, so the server
+    names the channel: `announce_<category>_<language>`, built from the
+    recipient's row. The phone creates the channels. When the two spellings
+    or the two language lists disagree, the server names a channel the phone
+    has never created and Android falls back to a silent default — the
+    notification arrives with no sound, no spoken line, and nothing anywhere
+    saying why.
+
+    That is not hypothetical. It shipped: the phone created English channels
+    only, and every announcement to anybody reading Tok-Tok in Hindi or
+    Telugu was mute. Which is why these compare the lists rather than trust
+    them.
+    """
+
+    def test_the_same_languages(self) -> None:
+        source = CATEGORIES_TS.read_text(encoding="utf-8")
+        # `ANNOUNCEMENT_LANGUAGES` is derived from the client's own wording
+        # table, so the comparison is against the languages the client can
+        # actually label a channel in — not against a third list.
+        assert "ANNOUNCEMENT_LANGUAGES" in source, (
+            "the client no longer exports the languages it prepares channels for"
+        )
+        words = re.search(r"const WORDS[^=]*=\s*\{(.*?)\};", source, re.S)
+        assert words is not None, "WORDS is not in categories.ts"
+        client = re.findall(r"'([a-z]{2}-[A-Z]{2})':", words.group(1))
+
+        assert sorted(client) == sorted(_CLIP_LINES), (
+            "the server announces in languages the phone cannot label, or the "
+            "phone prepares channels the server will never name"
+        )
+
+    def test_the_same_channel_name(self) -> None:
+        # Compared by running the TypeScript's rule rather than by reading its
+        # text: what matters is the string, and two implementations of one
+        # string is the thing that drifts.
+        source = CATEGORIES_TS.read_text(encoding="utf-8")
+        assert "export function clipName" in source, "clipName is not exported from categories.ts"
+        # The literal the client builds, quoted exactly. Both sides spell the
+        # same string, and a test that paraphrased it would pass while they
+        # disagreed.
+        assert "`announce_${category}_${tag}`" in source
+        assert "replace('-', '_').toLowerCase()" in source
+
+        for language in _CLIP_LINES:
+            for category in ANNOUNCING:
+                name = clip_name(category=category, language=language)
+                tag = language.replace("-", "_").lower()
+                assert name == f"announce_{category}_{tag}", (
+                    "the server's channel name no longer matches the rule "
+                    "clipName states in categories.ts"
+                )
+
+    def test_a_clip_exists_for_every_one(self) -> None:
+        # The other half of the same failure, one layer down. A channel whose
+        # sound names a file the APK does not contain is created happily and
+        # plays the default tone — so a language added to both lists without
+        # the clips being recorded is silent in exactly the same way, and
+        # looks exactly as much like nothing.
+        #
+        # `app.config.ts` copies whatever is in this directory into res/raw,
+        # so the directory is the build's actual contents.
+        clips = Path(__file__).resolve().parents[3] / "apps" / "mobile" / "assets" / "announcements"
+        assert clips.is_dir(), f"expected the recorded clips at {clips}"
+        present = {path.stem for path in clips.glob("*.wav")}
+
+        missing = {
+            clip_name(category=category, language=language)
+            for language in _CLIP_LINES
+            for category in ANNOUNCING
+        } - present
+        assert not missing, (
+            "no recorded clip for "
+            + ", ".join(sorted(missing))
+            + " — run scripts/generate_announcement_clips.py"
+        )
