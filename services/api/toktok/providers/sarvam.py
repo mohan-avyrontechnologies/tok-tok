@@ -1,29 +1,61 @@
 """Sarvam AI: speech in, meaning out — and words back out as speech.
 
 Two adapters, two models, one subscription key. ``SarvamAsrProvider`` hears
-(Saaras) and ``SarvamTtsProvider`` speaks (Bulbul). They share nothing but the
-base URL, the key and the timeout, and are kept in one file because what has
-to stay true of both is that the vendor is only known here.
+(Saarika) and ``SarvamTtsProvider`` speaks (Bulbul). They share nothing but
+the base URL, the key and the timeout, and are kept in one file because what
+has to stay true of both is that the vendor is only known here.
 
 That shared key is the reason reading a message aloud needed no second vendor
 and no second account: the key already configured for transcription serves
 synthesis too.
 
-The endpoint the recogniser uses is ``/speech-to-text-translate`` (the Saaras
-family), not ``/speech-to-text``. That is the load-bearing decision in this
-file, and it is worth being explicit about why.
+## The endpoint, and why it changed
 
-Transcribing and then translating is two calls, two failure modes, and a
-word-for-word result — the Telugu sentence "Abhilash ki cheppu login logic
-ivala complete cheyyali" transcribed and then run through a translator comes
-back as something like "Abhilash to tell login logic today complete should
-do". Speech *translation* goes from audio to English meaning in one pass, and
-produces a sentence a person would actually write. Since Tok-Tok never shows
-the speaker's own words back to them and never sends them to a recipient,
-there is nothing the intermediate transcript would be used for.
+The recogniser calls ``/speech-to-text`` (Saarika) with
+``language_code: "unknown"``. It used to call ``/speech-to-text-translate``
+(Saaras), which answers in English whatever was spoken, and the reasoning
+recorded here was that "Tok-Tok never shows the speaker's own words back to
+them and never sends them to a recipient, so there is nothing the
+intermediate transcript would be used for".
 
-So the regional-language text is never fetched, which is a stronger guarantee
-than fetching it and remembering not to display it.
+That premise is now false, by decision: the speaker's own words are the
+record, and each reader is shown the message in the language they chose,
+translated from the original rather than from an English pivot. So the
+original is exactly what has to be fetched.
+
+The old note also warned that transcribing and then translating gives
+word-for-word salad — "Abhilash to tell login logic today complete should
+do" — where speech translation gives a sentence a person would write. That
+warning was aimed at a word-level translator. Translation here is a language
+model working on whole sentences (see ``core.translation``), which is a
+different instrument; and the sentence it starts from is now the real one,
+not an English paraphrase of it.
+
+Measured rather than assumed, by sending the same audio through both
+endpoints:
+
+    spoken (te-IN)   రేపు ఉదయం పది గంటలకు అభిలాష్ గారితో మీటింగ్ ఉంది
+    /speech-to-text  రేపు ఉదయం పది గంటలకు అభిలాష్ గారితో మీటింగ్ ఉంది.
+    /…-translate     Tomorrow morning at 10 o'clock, there is a meeting
+                     with Abhilash.
+
+Both reported ``language_code: te-IN`` at the same confidence, so language
+identification was never what the translate endpoint was buying.
+
+## Phrase hints are accepted and ignored
+
+``phrase_hints`` used to be sent as ``prompt`` with a comment calling it "the
+one lever the API offers" over proper nouns. It is not a lever. The same
+audio with and without it returns character-identical transcripts on both
+endpoints:
+
+    spoken            రుగ్వైలాభ్ గారికి చెప్పు రేపు మీటింగ్ ఉంది
+    with prompt       రుగ్వేలాబ్ గారికి చెప్పు రేపు మీటింగ్ ఉంది.
+    without prompt    రుగ్వేలాబ్ గారికి చెప్పు రేపు మీటింగ్ ఉంది.
+
+So it is no longer sent, and the work of getting a name from speech to a
+contact row happens where it can be measured: the extraction model returns a
+Latin transliteration of each name, and ``core.resolver`` scores it.
 
 Nothing outside this module imports an HTTP client for Sarvam, and nothing
 outside ``providers/`` knows Sarvam exists.
@@ -92,27 +124,27 @@ class SarvamAsrProvider:
         language_hint: str | None = None,
         phrase_hints: list[str] | None = None,
     ) -> Transcript:
-        """Return what was said, rendered in English.
+        """Return what was said, in the language it was said in.
 
-        ``language_hint`` is accepted to satisfy the protocol but not sent:
-        Saaras identifies the spoken language itself, and a speaker whose app
-        is set to English may still say a sentence in Telugu. Trusting the app
-        setting over the audio would mis-handle exactly the code-mixed case
-        this product exists for.
+        ``language_hint`` is accepted to satisfy the protocol but not sent.
+        Saarika identifies the spoken language itself when asked to, and a
+        speaker whose app is set to English may still say a sentence in
+        Telugu — trusting the app setting over the audio would mis-handle
+        exactly the code-mixed case this product exists for.
+
+        ``phrase_hints`` is accepted and not sent either, for a blunter
+        reason: it does nothing. See the module docstring for the two
+        transcripts that establish it.
         """
         files = {"file": (self._filename(mime_type), audio, mime_type or "audio/wav")}
-        data: dict[str, str] = {"model": self._model}
-
-        # Contact names, handed over as a prompt. Proper nouns are where a
-        # general model fails hardest — "Abhilash" is in no training set —
-        # and this is the one lever the API offers over that.
-        if phrase_hints:
-            data["prompt"] = self._prompt(phrase_hints)
+        # "unknown" is Saarika's own spelling of "work it out from the audio".
+        # Omitting the field is not the same thing — it is rejected.
+        data: dict[str, str] = {"model": self._model, "language_code": "unknown"}
 
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 response = await client.post(
-                    f"{self._base_url}/speech-to-text-translate",
+                    f"{self._base_url}/speech-to-text",
                     headers={"api-subscription-key": self._key},
                     files=files,
                     data=data,
@@ -134,7 +166,7 @@ class SarvamAsrProvider:
         except ValueError as exc:
             raise ProviderError("The speech service returned something unreadable.") from exc
 
-        english = str(payload.get("transcript") or "").strip()
+        spoken_text = str(payload.get("transcript") or "").strip()
         spoken = languages.normalise(payload.get("language_code"))
 
         # Language identification confidence, not word confidence — Sarvam
@@ -147,22 +179,20 @@ class SarvamAsrProvider:
         log.info(
             "sarvam.transcribed",
             spoken_language=spoken,
-            characters=len(english),
+            characters=len(spoken_text),
             language_probability=round(confidence, 3),
             bytes=len(audio),
         )
 
         return Transcript(
-            text=english,
+            text=spoken_text,
             language=spoken,
             confidence=confidence,
-            # Saaras does not report duration and the container is not always
+            # Saarika does not report duration and the container is not always
             # one we can cheaply parse. Zero is honest; the interface does not
             # depend on it.
             duration_ms=0,
             words=[],
-            # Never fetched: see the module docstring.
-            source_text=None,
         )
 
     @staticmethod
@@ -170,17 +200,6 @@ class SarvamAsrProvider:
         """Sarvam infers the container from the filename, so it must be right."""
         extension = _EXTENSION_BY_MIME.get((mime_type or "").split(";")[0].strip().lower(), "wav")
         return f"utterance.{extension}"
-
-    @staticmethod
-    def _prompt(phrase_hints: list[str]) -> str:
-        """Names to bias recognition toward, as a short comma-separated list.
-
-        Bounded again here even though the caller already caps it: this string
-        goes into a request body, and a caller changing its own limit should
-        not be able to lengthen a vendor payload without noticing.
-        """
-        names = ", ".join(phrase_hints[:100])
-        return f"The speaker may mention these names: {names}."
 
     @staticmethod
     def _message_for(status: int) -> str:

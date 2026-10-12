@@ -554,7 +554,12 @@ class TestTheAsrAdapterIsUntouched:
 
         asr = SarvamAsrProvider(settings_with(asr_driver="sarvam"))
         assert asr.name == "sarvam"
-        assert asr._model == "saaras:v3"
+        # Saarika, not the Saaras this once named: recognition moved to the
+        # endpoint that answers in the language spoken. That change was its
+        # own, deliberate and tested in `test_sarvam.py`; this assertion only
+        # exists to catch the synthesis work disturbing the recogniser, and
+        # tracks whatever the recogniser's model is meant to be.
+        assert asr._model == "saarika:v2.5"
 
     def test_the_two_adapters_share_a_key_and_nothing_else(self) -> None:
         from toktok.providers.sarvam import SarvamAsrProvider

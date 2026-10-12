@@ -99,35 +99,33 @@ class TestConstruction:
 
 
 class TestTranscription:
-    async def test_calls_the_translate_endpoint_not_plain_transcription(
-        self, patched: InstallTransport
-    ) -> None:
-        """This is the decision the whole English-only guarantee rests on.
+    async def test_asks_for_the_words_that_were_spoken(self, patched: InstallTransport) -> None:
+        """The decision this file used to pin the other way round.
 
-        `/speech-to-text` would return the speaker's own words in their own
-        script, and every layer above would then be one mistake away from
-        showing them. `/speech-to-text-translate` returns English, so the
-        regional text is never in the process at all.
+        `/speech-to-text-translate` answers in English whatever it hears, and
+        the old guarantee was that the regional text was never in the process
+        at all. The product reversed it: the speaker's own words are the
+        record, each reader sees the message in the language they chose, and
+        the original is one tap away — so the original is exactly what has to
+        be fetched.
         """
         transport = patched(
-            FakeTransport(
-                payload={"transcript": "Send this to Abhilash.", "language_code": "te-IN"}
-            )
+            FakeTransport(payload={"transcript": "అభిలాష్ కి చెప్పు", "language_code": "te-IN"})
         )
         provider = SarvamAsrProvider(settings_with())
 
         await provider.transcribe(b"audio-bytes", mime_type="audio/wav")
 
         assert transport.request is not None
-        assert transport.request.url.path == "/speech-to-text-translate"
+        assert transport.request.url.path == "/speech-to-text"
 
-    async def test_returns_english_and_names_the_spoken_language(
+    async def test_returns_the_spoken_words_and_names_the_language(
         self, patched: InstallTransport
     ) -> None:
         patched(
             FakeTransport(
                 payload={
-                    "transcript": "Tell Abhilash the login logic needs finishing today.",
+                    "transcript": "రేపు ఉదయం పది గంటలకు మీటింగ్ ఉంది",
                     "language_code": "te-IN",
                     "language_probability": 0.97,
                 }
@@ -137,31 +135,47 @@ class TestTranscription:
 
         result = await provider.transcribe(b"audio", mime_type="audio/webm")
 
-        assert result.text == "Tell Abhilash the login logic needs finishing today."
-        # The language of the *speech*, not of the text.
+        # In the speaker's own script. Nothing here translates.
+        assert result.text == "రేపు ఉదయం పది గంటలకు మీటింగ్ ఉంది"
         assert result.language == "te-IN"
         assert result.confidence == pytest.approx(0.97)
 
-    async def test_never_carries_the_source_language_words(self, patched: InstallTransport) -> None:
-        """There is nothing to leak because nothing was fetched."""
-        patched(FakeTransport(payload={"transcript": "Good morning.", "language_code": "hi-IN"}))
-        provider = SarvamAsrProvider(settings_with())
-
-        result = await provider.transcribe(b"audio", mime_type="audio/wav")
-
-        assert result.source_text is None
-
     async def test_sends_the_configured_model(self, patched: InstallTransport) -> None:
         transport = patched(FakeTransport(payload={"transcript": "", "language_code": "en-IN"}))
-        provider = SarvamAsrProvider(settings_with(sarvam_stt_model="saaras:v3"))
+        provider = SarvamAsrProvider(settings_with(sarvam_stt_model="saarika:v2.5"))
 
         await provider.transcribe(b"audio", mime_type="audio/wav")
 
         assert transport.request is not None
-        assert b"saaras:v3" in transport.request.content
+        assert b"saarika:v2.5" in transport.request.content
 
-    async def test_contact_names_travel_as_a_prompt(self, patched: InstallTransport) -> None:
-        """Proper nouns are where a general model fails hardest."""
+    async def test_asks_the_engine_to_work_the_language_out(
+        self, patched: InstallTransport
+    ) -> None:
+        """`unknown` is Saarika's spelling of "identify it yourself".
+
+        Not the same as omitting the field, which the endpoint rejects — so
+        this is pinned rather than left to look like an accident.
+        """
+        transport = patched(FakeTransport(payload={"transcript": "ok", "language_code": "te-IN"}))
+        provider = SarvamAsrProvider(settings_with())
+
+        await provider.transcribe(b"audio", mime_type="audio/wav")
+
+        assert transport.request is not None
+        assert b"unknown" in transport.request.content
+
+    async def test_does_not_send_contact_names(self, patched: InstallTransport) -> None:
+        """They were sent for a year and did nothing.
+
+        The adapter used to pass these as `prompt`, described in the code as
+        "the one lever the API offers" over proper nouns. The same audio with
+        and without it returns character-identical transcripts, on both
+        endpoints — "రుగ్వైలాభ్" comes back "రుగ్వేలాబ్" either way. So they
+        are accepted and dropped, and the work of getting a name from speech
+        to a contact row happens in the extraction model's transliteration
+        and `core.resolver`, where it can be measured.
+        """
         transport = patched(FakeTransport(payload={"transcript": "ok", "language_code": "en-IN"}))
         provider = SarvamAsrProvider(settings_with())
 
@@ -170,8 +184,8 @@ class TestTranscription:
         )
 
         assert transport.request is not None
-        assert b"Abhilash" in transport.request.content
-        assert b"Uday" in transport.request.content
+        assert b"Abhilash" not in transport.request.content
+        assert b"prompt" not in transport.request.content
 
     async def test_the_app_language_is_not_asserted_to_the_engine(
         self, patched: InstallTransport
@@ -179,8 +193,10 @@ class TestTranscription:
         """Someone whose app is English may still say a Telugu sentence.
 
         Sending the app's language as ground truth would mis-handle exactly
-        the code-mixed case this product exists for, so the hint is accepted
-        and not forwarded.
+        the code-mixed case this product exists for — and now that the
+        transcript is translated *from* the detected language for every other
+        reader, getting it wrong mistranslates the message rather than merely
+        mislabelling it. So the hint is accepted and not forwarded.
         """
         transport = patched(FakeTransport(payload={"transcript": "ok", "language_code": "te-IN"}))
         provider = SarvamAsrProvider(settings_with())
@@ -188,40 +204,7 @@ class TestTranscription:
         await provider.transcribe(b"audio", mime_type="audio/wav", language_hint="en-IN")
 
         assert transport.request is not None
-        assert b"language_code" not in transport.request.content
-
-    @pytest.mark.parametrize(
-        ("mime", "extension"),
-        [
-            ("audio/wav", "wav"),
-            ("audio/webm", "webm"),
-            ("audio/mp4", "mp4"),
-            ("audio/ogg", "ogg"),
-            ("audio/mpeg", "mp3"),
-            # Unknown containers fall back rather than failing the request:
-            # the type was already checked against the media rules, and this
-            # is the vendor's call to make.
-            ("application/octet-stream", "wav"),
-        ],
-    )
-    def test_the_filename_names_the_container(self, mime: str, extension: str) -> None:
-        """Sarvam infers the format from the filename, so it must be right."""
-        assert SarvamAsrProvider._filename(mime) == f"utterance.{extension}"
-
-    def test_a_codec_parameter_does_not_confuse_the_filename(self) -> None:
-        assert SarvamAsrProvider._filename("audio/webm;codecs=opus") == "utterance.webm"
-
-    async def test_an_unrecognised_language_degrades_to_english(
-        self, patched: InstallTransport
-    ) -> None:
-        """A tag we do not speak should produce a readable result, not a 500."""
-        patched(FakeTransport(payload={"transcript": "Hello.", "language_code": "kn-IN"}))
-        provider = SarvamAsrProvider(settings_with())
-
-        result = await provider.transcribe(b"audio", mime_type="audio/wav")
-
-        assert result.language == "en-IN"
-        assert result.text == "Hello."
+        assert b"en-IN" not in transport.request.content
 
 
 class TestFailures:

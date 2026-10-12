@@ -23,23 +23,29 @@ class Word:
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
-    """What was said, in English.
+    """What was said, in the language it was said in.
 
-    ``text`` is **always the English rendering**, whatever language was
-    spoken. That is a deliberate choice about which field is the easy one to
-    reach for: everything downstream — intent extraction, the routing record,
-    the API response, both clients — wants English, and making the obvious
-    field the safe one means regional text cannot leak by accident.
+    ``text`` is **the speaker's own words**, in their own script. That is a
+    deliberate reversal: it used to be the English rendering, on the
+    reasoning that everything downstream wanted English and making the
+    obvious field the English one meant regional text could not leak by
+    accident.
 
-    ``source_text`` is the words as they were actually said, kept only where a
-    provider gives it for free. Nothing surfaces it to a user; it exists for
-    logs and for a future "show me what I actually said" affordance. A
-    provider that translates during recognition — which is how Sarvam works —
-    never holds it at all, and leaves it None.
+    The product decided the other way. The original is the record, and each
+    reader is shown the message in the language they chose — translated from
+    what was actually said rather than from an English paraphrase of it, with
+    the original one tap away. A pivot through English is a second lossy step
+    nobody asked for, and it threw away the only copy of the sentence
+    somebody actually spoke.
 
-    ``language`` is the language that was *spoken*, not the language of
-    ``text``. It is what lets the interface say "heard Telugu" without
-    quoting a word of it.
+    ``source_text`` therefore had nothing left to hold and is gone. It
+    existed for a "show me what I actually said" affordance that ``text`` now
+    *is*.
+
+    ``language`` is the language that was spoken, reported by the recogniser
+    rather than taken from the speaker's app setting — somebody reading
+    Tok-Tok in English may still say a sentence in Telugu, and that sentence
+    is what has to be translated for everyone else.
     """
 
     text: str
@@ -47,7 +53,6 @@ class Transcript:
     confidence: float
     duration_ms: int
     words: list[Word] = field(default_factory=list)
-    source_text: str | None = None
 
 
 @runtime_checkable
@@ -60,8 +65,13 @@ class AsrProvider(Protocol):
         *,
         mime_type: str,
         language_hint: str | None = None,
-        # Contact names passed to the recogniser as hints. This is the single
-        # biggest lever on proper-name accuracy in code-mixed speech.
+        # Contact names, offered to a recogniser that can bias toward them.
+        # Kept in the protocol because it is the right shape for an engine
+        # that supports it — but measured and found to be ignored by Sarvam,
+        # which is the only one in use. Proper names reach a contact row via
+        # the extraction model's transliteration and `core.resolver`
+        # instead; see the Sarvam adapter's docstring for the two
+        # transcripts that settle it.
         phrase_hints: list[str] | None = None,
     ) -> Transcript: ...
 

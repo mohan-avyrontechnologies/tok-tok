@@ -204,7 +204,10 @@ class Settings(BaseSettings):
     # Saaras is the speech *translation* model: Indic speech in, English text
     # out, in one call. That is the whole reason the interface never has to
     # hold regional-language text — see providers/sarvam.py.
-    sarvam_stt_model: str = "saaras:v3"
+    # Saarika transcribes in the language spoken. The Saaras family that was
+    # here before answers in English whatever it hears, which is no longer
+    # what this product wants — the speaker's own words are the record.
+    sarvam_stt_model: str = "saarika:v2.5"
     # Generous: a minute of audio over a slow uplink plus the model's own
     # latency. Shorter than this and a legitimate recording times out.
     sarvam_timeout_seconds: float = 60.0
