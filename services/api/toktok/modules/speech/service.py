@@ -119,7 +119,15 @@ class SpeechService:
         if not source_text:
             raise ValidationError("There is nothing to translate in that message.")
 
-        declared_source = note.language if note and note.language else None
+        # What this was written in, if anybody said. The voice note's own
+        # language wins: it is what the recogniser actually heard, and a
+        # speaker reading Tok-Tok in English may still have said a sentence
+        # in Telugu. `messages.language` is the fallback and the only source
+        # a typed message has ever had — before that column existed this was
+        # always None for typed text, so the short-circuit below could never
+        # fire and a reader could be sent through a model to be handed back
+        # their own words.
+        declared_source = (note.language if note and note.language else None) or message.language
 
         # Already in the reader's language: nothing to do, and saying so beats
         # a round trip that can only make the text worse.
