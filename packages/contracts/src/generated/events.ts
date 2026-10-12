@@ -14,6 +14,7 @@ export interface SocketPayloadRegistry {
   MessageNewPayload: MessageNewPayload;
   MessageReadPayload: MessageReadPayload;
   MessageSendPayload: MessageSendPayload;
+  MessageTranslatedPayload: MessageTranslatedPayload;
   MessageUpdatedPayload: MessageUpdatedPayload;
   ObligationChangedPayload: ObligationChangedPayload;
   ObligationDuePayload: ObligationDuePayload;
@@ -129,6 +130,29 @@ export interface VoiceNoteInput {
    * @maxItems 512
    */
   waveform_peaks?: number[];
+}
+/**
+ * The message rendered in one language, once the worker has made it.
+ *
+ * Its own event for the same reason `message:classified` is: `message:updated`
+ * carries the body and every client applies it, so announcing a translation
+ * through it would overwrite the original with a rendering — and the
+ * original is the record.
+ *
+ * Sent to the conversation rather than to one reader. Everybody in a group
+ * who chose this language wants the same text, and a client simply ignores
+ * a language that is not the one it is showing.
+ *
+ * Arrives a moment after the words do, which is the intended order. A
+ * message is readable the instant it lands and readable *in your language*
+ * a second later; the alternative is a thread that shows nothing until a
+ * model answers.
+ */
+export interface MessageTranslatedPayload {
+  conversation_id: string;
+  id: string;
+  language: string;
+  text: string;
 }
 export interface MessageUpdatedPayload {
   body?: string | null;
@@ -265,6 +289,7 @@ export interface ServerEvents {
   'message:announced': MessageAnnouncedPayload;
   'message:classified': MessageClassifiedPayload;
   'message:new': MessageNewPayload;
+  'message:translated': MessageTranslatedPayload;
   'message:updated': MessageUpdatedPayload;
   'obligation:changed': ObligationChangedPayload;
   'obligation:due': ObligationDuePayload;
@@ -291,6 +316,7 @@ export const SERVER_EVENTS = [
   "message:announced",
   "message:classified",
   "message:new",
+  "message:translated",
   "message:updated",
   "obligation:changed",
   "obligation:due",

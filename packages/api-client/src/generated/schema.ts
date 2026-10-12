@@ -2540,6 +2540,8 @@ export interface components {
             edited_at: string | null;
             /** Id */
             id: string;
+            /** Language */
+            language?: string | null;
             /** Meta */
             meta?: {
                 [key: string]: unknown;
@@ -2550,6 +2552,8 @@ export interface components {
             sender_id: string | null;
             /** Seq */
             seq: number;
+            /** Translated Body */
+            translated_body?: string | null;
             /**
              * Type
              * @enum {string}

@@ -70,12 +70,21 @@ class TestWhatFollowsAMessage:
         await jobs.after_message_sent("msg-1")
         assert (jobs.READ_FOR_COMMITMENTS, ("msg-1",)) in queued
 
-    async def test_keeps_them_separate(self, queued: list) -> None:
-        # Two jobs, not one doing both. Reading a message for commitments is
-        # a model call; folding it into the push would put a notification
-        # behind somebody else's promise.
+    async def test_renders_it_for_readers_in_another_language(self, queued: list) -> None:
         await jobs.after_message_sent("msg-1")
-        assert [task for task, _ in queued] == [jobs.PUSH_MESSAGE, jobs.READ_FOR_COMMITMENTS]
+        assert (jobs.TRANSLATE_MESSAGE, ("msg-1",)) in queued
+
+    async def test_keeps_them_separate(self, queued: list) -> None:
+        # Separate jobs, not one doing all three. Both the commitment read and
+        # the translation are model calls; folding either into the push would
+        # put a notification behind somebody else's promise, or behind a
+        # translation provider.
+        await jobs.after_message_sent("msg-1")
+        assert [task for task, _ in queued] == [
+            jobs.PUSH_MESSAGE,
+            jobs.TRANSLATE_MESSAGE,
+            jobs.READ_FOR_COMMITMENTS,
+        ]
 
     async def test_pushes_first(self, queued: list) -> None:
         # The ordering is the point of the split: the notification is what
@@ -128,7 +137,7 @@ class TestEverySendPathGoesThroughTheSameDoor:
         # `push_message` directly has started keeping its own, and will
         # drift away the next time something is added to the list.
         source = (API / relative).read_text(encoding="utf-8")
-        for constant in ("PUSH_MESSAGE", "READ_FOR_COMMITMENTS"):
+        for constant in ("PUSH_MESSAGE", "READ_FOR_COMMITMENTS", "TRANSLATE_MESSAGE"):
             assert constant not in source, (
                 f"{description} names {constant} directly instead of calling "
                 "after_message_sent. The three paths disagreeing about this "
@@ -143,3 +152,4 @@ class TestEverySendPathGoesThroughTheSameDoor:
         helper = source.split("async def after_message_sent")[1]
         assert "PUSH_MESSAGE" in helper
         assert "READ_FOR_COMMITMENTS" in helper
+        assert "TRANSLATE_MESSAGE" in helper

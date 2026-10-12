@@ -58,6 +58,23 @@ class MessageOut(BaseModel):
     # all mean the same thing on screen: not classified yet, nothing to
     # classify, or the classifier could not be reached.
     category: str | None = None
+    # The language `body` is written in. Null on every message written before
+    # the column existed, which means "nobody declared one" rather than
+    # English — the client must not label it.
+    language: str | None = None
+    # `body` rendered in the language *this reader* chose, when that differs
+    # from `language` and a translation has been made.
+    #
+    # Null in three situations the client treats identically by showing
+    # `body`: the message is already in the reader's language, nobody declared
+    # a language so there is nothing to translate from, or the translation has
+    # not landed yet. The last one is the common case for a second or two
+    # after a message arrives, and `message:translated` fills it in — which is
+    # why this is allowed to be null rather than making anybody wait for it.
+    #
+    # `body` is always the original. This is the rendering, and the client
+    # shows it with the original one tap away.
+    translated_body: str | None = None
     attachments: list[AttachmentOut] = Field(default_factory=list)
     voice: VoiceNoteOut | None = None
     # Set when reading this message found a commitment in it. Null

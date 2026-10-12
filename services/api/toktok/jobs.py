@@ -29,6 +29,11 @@ PUSH_MESSAGE = "push_message"
 # Reading a message for things somebody will need reminding of. Separate
 # from the push so a model call can never delay a notification.
 READ_FOR_COMMITMENTS = "read_for_commitments"
+# Rendering a message in the languages its readers chose. Queued rather than
+# done on read: a thread opening must never wait on a translation provider,
+# so the original is shown until this lands and `message:translated` fills it
+# in.
+TRANSLATE_MESSAGE = "translate_message"
 # An hour of audio into a transcript and a summary. The slowest job here,
 # which is exactly why it is one.
 TRANSCRIBE_RECORDING = "transcribe_recording"
@@ -77,6 +82,10 @@ async def after_message_sent(message_id: str) -> None:
     rather than the message.
     """
     await enqueue(PUSH_MESSAGE, message_id)
+    # Rendered for whoever reads in another language. Separate from the push
+    # for the same reason the commitment read is: it is a model call, and the
+    # notification is what somebody is waiting for.
+    await enqueue(TRANSLATE_MESSAGE, message_id)
     # A separate job from the push, not part of it: reading a message for
     # commitments is a model call, and nobody should wait longer for their
     # notification because somebody else made a promise.

@@ -28,6 +28,7 @@ from toktok_worker.tasks.obligations import read_recording_obligations, sweep_ob
 from toktok_worker.tasks.push import push_message
 from toktok_worker.tasks.recordings import transcribe_recording
 from toktok_worker.tasks.reminders import sweep_due_reminders
+from toktok_worker.tasks.translate import translate_message
 
 log = get_logger(__name__)
 
@@ -72,6 +73,7 @@ class WorkerSettings:
         read_for_commitments,
         transcribe_recording,
         read_recording_obligations,
+        translate_message,
     ]
 
     # Reminders are the first thing in this product that has to happen

@@ -1941,6 +1941,17 @@
             "title": "Id",
             "type": "string"
           },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
           "meta": {
             "additionalProperties": true,
             "title": "Meta",
@@ -1971,6 +1982,17 @@
           "seq": {
             "title": "Seq",
             "type": "integer"
+          },
+          "translated_body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translated Body"
           },
           "type": {
             "enum": [

@@ -22,6 +22,7 @@ from typing import Any, cast
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.core import languages
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import is_valid_id, new_id
 from toktok.core.permissions import can_delete_message, can_edit_message
@@ -32,6 +33,8 @@ from toktok.db.models import (
     ConversationMember,
     Message,
     MessageIntent,
+    MessageTranslation,
+    User,
     VoiceNote,
 )
 from toktok.logging import get_logger
@@ -72,6 +75,7 @@ class MessageService:
         attachments: list[AttachmentRef] | None = None,
         voice: VoiceNoteInput | None = None,
         routing_id: str | None = None,
+        language: str | None = None,
     ) -> tuple[MessageOut, bool]:
         """Return the message and whether it was newly created."""
         await self.conversations.require_can_post(conversation_id, sender_id)
@@ -122,6 +126,24 @@ class MessageService:
             if parent is None:
                 raise ValidationError("You can only reply to a message in this conversation.")
 
+        # The language this is written in, so every other reader can be shown
+        # it in theirs. A caller that knows better says so — voice routing
+        # passes what the recogniser heard, which beats any setting, because
+        # somebody reading Tok-Tok in English may still say a sentence in
+        # Telugu. Otherwise the sender's own preference stands in, which is
+        # the best available claim and the one the product decided drives
+        # this.
+        #
+        # One PK lookup, and only when nobody told us. Cheaper than the
+        # alternative it buys: knowing the languages match means a reader in
+        # the same language is served the original and no model is called.
+        declared = languages.normalise(language) if language else None
+        if declared is None:
+            declared = await self.db.scalar(
+                select(User.preferred_language).where(User.id == sender_id)
+            )
+            declared = languages.normalise(declared) if declared else None
+
         seq = await self._next_seq(conversation_id)
         now = dt.datetime.now(dt.UTC)
 
@@ -133,6 +155,7 @@ class MessageService:
             type=message_type,
             body=body,
             reply_to_id=reply_to_id,
+            language=declared,
             # Set when the AI router delivered this rather than the user
             # typing it. Undo needs to find exactly these messages, and the
             # audit trail needs to point at them.
@@ -265,8 +288,12 @@ class MessageService:
         conversation = await self.db.scalar(
             select(Conversation).where(Conversation.id == conversation_id)
         )
+        messages = [await self._to_out_full(m) for m in rows]
+        # The reader's own rendering, from cache. Never a model call: a thread
+        # opening must not wait on a translation provider.
+        await self._render_for(messages, user_id=user_id)
         return MessagePage(
-            messages=[await self._to_out_full(m) for m in rows],
+            messages=messages,
             has_more=has_more,
             conversation_last_seq=conversation.last_seq if conversation else 0,
         )
@@ -344,6 +371,46 @@ class MessageService:
             keys.append(derived)
         return keys
 
+    async def _render_for(self, out: list[MessageOut], *, user_id: str) -> None:
+        """Fill in each message's rendering in this reader's language.
+
+        One query for the whole page rather than one per message, and read
+        from the cache only — nothing here calls a model. A translation that
+        has not been made yet leaves `translated_body` null and the client
+        shows the original, which is the right behaviour for the second after
+        a message arrives and the only acceptable behaviour for a history
+        load: a thread must not wait on a translation provider to draw.
+
+        Messages already in the reader's language are skipped before the
+        query. That is what `messages.language` bought — without a declared
+        source there is no way to know, and the reader's own words would come
+        back to them through a model.
+        """
+        if not out:
+            return
+        reader = languages.normalise(
+            await self.db.scalar(select(User.preferred_language).where(User.id == user_id))
+        )
+        wanted = [
+            message.id
+            for message in out
+            if message.body
+            and message.language
+            and not languages.same_language(message.language, reader)
+        ]
+        if not wanted:
+            return
+
+        rows = await self.db.execute(
+            select(MessageTranslation.message_id, MessageTranslation.text).where(
+                MessageTranslation.message_id.in_(wanted),
+                MessageTranslation.language == reader,
+            )
+        )
+        rendered: dict[str, str] = {str(message_id): str(text) for message_id, text in rows.all()}
+        for message in out:
+            message.translated_body = rendered.get(message.id)
+
     async def _to_out_full(self, message: Message) -> MessageOut:
         """Message plus whatever is attached to it."""
         out = self._to_out(message)
@@ -395,6 +462,7 @@ class MessageService:
             type=message.type,
             body=message.body,
             reply_to_id=message.reply_to_id,
+            language=message.language,
             created_at=message.created_at,
             edited_at=message.edited_at,
             deleted_at=message.deleted_at,

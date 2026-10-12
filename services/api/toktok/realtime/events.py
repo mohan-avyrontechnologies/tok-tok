@@ -27,6 +27,7 @@ class ServerEvent(StrEnum):
     MESSAGE_UPDATED = "message:updated"
     MESSAGE_CLASSIFIED = "message:classified"
     MESSAGE_ANNOUNCED = "message:announced"
+    MESSAGE_TRANSLATED = "message:translated"
     RECEIPT_UPDATE = "receipt:update"
     TYPING_START = "typing:start"
     TYPING_STOP = "typing:stop"
@@ -121,6 +122,32 @@ class MessageClassifiedPayload(SocketPayload):
     id: str
     conversation_id: str
     category: str
+
+
+class MessageTranslatedPayload(SocketPayload):
+    """The message rendered in one language, once the worker has made it.
+
+    Its own event for the same reason `message:classified` is: `message:updated`
+    carries the body and every client applies it, so announcing a translation
+    through it would overwrite the original with a rendering — and the
+    original is the record.
+
+    Sent to the conversation rather than to one reader. Everybody in a group
+    who chose this language wants the same text, and a client simply ignores
+    a language that is not the one it is showing.
+
+    Arrives a moment after the words do, which is the intended order. A
+    message is readable the instant it lands and readable *in your language*
+    a second later; the alternative is a thread that shows nothing until a
+    model answers.
+    """
+
+    id: str
+    conversation_id: str
+    # Which language this rendering is in — not the reader's, not the source.
+    # A client holding a different one drops it.
+    language: str
+    text: str
 
 
 class MessageAnnouncedPayload(SocketPayload):
@@ -347,6 +374,7 @@ SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.MESSAGE_UPDATED: MessageUpdatedPayload,
     ServerEvent.MESSAGE_CLASSIFIED: MessageClassifiedPayload,
     ServerEvent.MESSAGE_ANNOUNCED: MessageAnnouncedPayload,
+    ServerEvent.MESSAGE_TRANSLATED: MessageTranslatedPayload,
     ServerEvent.RECEIPT_UPDATE: ReceiptUpdatePayload,
     ServerEvent.TYPING_START: TypingPayload,
     ServerEvent.TYPING_STOP: TypingPayload,

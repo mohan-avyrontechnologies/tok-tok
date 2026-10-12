@@ -113,6 +113,11 @@ async def _deliver(
             message_id=None,
             body=body,
             routing_id=routing.id,
+            # What the recogniser heard, not what the sender's profile says.
+            # Somebody reading Tok-Tok in English may still speak Telugu, and
+            # this is the one place that knows which actually happened — every
+            # other reader's copy is translated from it.
+            language=routing.language,
         )
         await broadcast_message_new(sio, message)
         # The line this path never had. Without it a spoken message reached

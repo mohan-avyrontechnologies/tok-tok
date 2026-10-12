@@ -299,6 +299,32 @@
         "title": "MessageSendPayload",
         "type": "object"
       },
+      "MessageTranslatedPayload": {
+        "additionalProperties": false,
+        "description": "The message rendered in one language, once the worker has made it.\n\nIts own event for the same reason `message:classified` is: `message:updated`\ncarries the body and every client applies it, so announcing a translation\nthrough it would overwrite the original with a rendering — and the\noriginal is the record.\n\nSent to the conversation rather than to one reader. Everybody in a group\nwho chose this language wants the same text, and a client simply ignores\na language that is not the one it is showing.\n\nArrives a moment after the words do, which is the intended order. A\nmessage is readable the instant it lands and readable *in your language*\na second later; the alternative is a thread that shows nothing until a\nmodel answers.",
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "language",
+          "text"
+        ],
+        "title": "MessageTranslatedPayload",
+        "type": "object"
+      },
       "MessageUpdatedPayload": {
         "additionalProperties": false,
         "properties": {
@@ -775,6 +801,9 @@
       "MessageSendPayload": {
         "$ref": "#/definitions/MessageSendPayload"
       },
+      "MessageTranslatedPayload": {
+        "$ref": "#/definitions/MessageTranslatedPayload"
+      },
       "MessageUpdatedPayload": {
         "$ref": "#/definitions/MessageUpdatedPayload"
       },
@@ -824,6 +853,7 @@
       "MessageNewPayload",
       "MessageReadPayload",
       "MessageSendPayload",
+      "MessageTranslatedPayload",
       "MessageUpdatedPayload",
       "ObligationChangedPayload",
       "ObligationDuePayload",
@@ -846,6 +876,7 @@
     "message:announced": "MessageAnnouncedPayload",
     "message:classified": "MessageClassifiedPayload",
     "message:new": "MessageNewPayload",
+    "message:translated": "MessageTranslatedPayload",
     "message:updated": "MessageUpdatedPayload",
     "obligation:changed": "ObligationChangedPayload",
     "obligation:due": "ObligationDuePayload",

@@ -356,6 +356,19 @@ class Message(Base, TimestampMixin):
     type: Mapped[str] = mapped_column(String(16), nullable=False)
     body: Mapped[str | None] = mapped_column(Text)
     reply_to_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
+    # The language `body` is written in, so every other reader can be shown it
+    # in theirs. For a voice message it is what the recogniser heard, which
+    # beats any setting — somebody reading Tok-Tok in English may still say a
+    # sentence in Telugu. For a typed message it is the sender's own language
+    # preference, which is the best available claim and the one the product
+    # decided should drive this.
+    #
+    # Nullable, and NULL means "nobody declared one" rather than English. Every
+    # row written before this column existed is in that state, and the
+    # translator detects the source for them exactly as it always did. The
+    # value of declaring it is the case that needs no model at all: a message
+    # already in the reader's language.
+    language: Mapped[str | None] = mapped_column(String(16))
     # Set when this message was delivered by the AI router rather than typed.
     routing_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), index=True)
     # Payload for type='system': {"event": "member_added", "actor": id,
