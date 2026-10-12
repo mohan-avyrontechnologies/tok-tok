@@ -18,14 +18,18 @@
  * cellular call audio. They arrive instead through the share sheet, from a
  * recording the phone's own dialer made — see `import-call.tsx`.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { useAudioPlayer } from 'expo-audio';
 import * as Speech from 'expo-speech';
 
-import { LANGUAGES as LANGUAGE_CHOICES, normaliseLanguage } from '@toktok/contracts';
+import {
+  LANGUAGES as LANGUAGE_CHOICES,
+  normaliseLanguage,
+  sameLanguage,
+} from '@toktok/contracts';
 
 import { Roster } from '@/components/obligations/obligation-list';
 import { Button, EmptyState, Screen } from '@/components/ui';
@@ -463,6 +467,7 @@ function Detail({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
   const [audio, setAudio] = useState<string | null>(null);
   // `useAudioPlayer` wants a source at construction; an empty string means
   // "nothing loaded yet" and it is replaced once the link comes back.
@@ -471,7 +476,8 @@ function Detail({
   const [retrying, setRetrying] = useState(false);
 
   // Which language the written half is shown in. Starts as the one it was
-  // read in, which always exists and never needs fetching.
+  // read in, which always exists and never needs fetching — then moves to
+  // this person's own language a moment later, see below.
   const [shown, setShown] = useState(recording.language);
   const [translating, setTranslating] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -513,6 +519,40 @@ function Detail({
     },
     [flow, recording.id, recording.language, recording.translations],
   );
+
+  /**
+   * Show the reading in this person's language, not the one it was read in.
+   *
+   * The transcript stays in the words that were spoken — that is what a
+   * transcript is for, and a translated one is a different document. The
+   * *reading* is different: the summary, the key points and the action items
+   * are Tok-Tok explaining the meeting, and an explanation belongs in the
+   * language the person chose to read the app in.
+   *
+   * This is for recordings made before that was true. A new one is already
+   * read in their language, because the picker defaults to it now. An old one
+   * was read in English for everybody, so without this a Telugu speaker opens
+   * their own archive and finds all of it in English with no sign that
+   * anything else is available.
+   *
+   * Deliberately after the first render rather than as the initial state. The
+   * original always exists and needs no fetching, so the screen draws at once
+   * and the words are replaced when the translation lands — rather than
+   * claiming Telugu is selected while showing English, or showing nothing
+   * while a model is called.
+   *
+   * Runs once per recording. `chooseLanguage` is a no-op when the translation
+   * is already on the row, and the row is the cache, so reopening is free.
+   */
+  const followedProfile = useRef(false);
+  useEffect(() => {
+    if (followedProfile.current) return;
+    const mine = normaliseLanguage(user?.default_recording_language ?? user?.preferred_language);
+    if (sameLanguage(mine, recording.language)) return;
+    followedProfile.current = true;
+    void chooseLanguage(mine);
+  }, [chooseLanguage, recording.language, user]);
+
 
   /**
    * Read it aloud with the voices the phone already has.
