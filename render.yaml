@@ -131,11 +131,18 @@ services:
         value: "true"
       # --- speech ---
       # Sarvam is the production speech engine. The adapter calls
-      # `/speech-to-text-translate` (the Saaras family): Indian-language audio
-      # in, English meaning out, in one pass. It backs `POST /v1/ai/transcribe`
-      # and nothing else — voice routing and spoken reminders, on both
-      # clients. Recordings do not come through here; they are read by the LLM
-      # driver below.
+      # `/speech-to-text` (the Saarika family) with `language_code: unknown`:
+      # Indian-language audio in, the same words back out in the language they
+      # were spoken in. It backs `POST /v1/ai/transcribe` and nothing else —
+      # voice routing and spoken reminders, on both clients. Recordings do not
+      # come through here; they are read by the LLM driver below.
+      #
+      # It used to call `/speech-to-text-translate`, which answers in English
+      # whatever it hears. That changed when the product decided the speaker's
+      # own words are the record and each reader is shown the message in the
+      # language they chose — translated from the original rather than from an
+      # English paraphrase of it. See the adapter's docstring for the two
+      # transcripts that were measured before the switch.
       #
       # Declared as a value rather than left to the default, because the
       # default is `stub` and `stub` does not fail: it returns placeholder text
