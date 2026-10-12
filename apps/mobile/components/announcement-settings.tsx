@@ -15,12 +15,19 @@
  * ticked, and saving always sends a list — once this screen has been used,
  * a choice has been made, including the choice of none.
  */
-import { useState } from 'react';
-import { Pressable, Switch, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Platform, Pressable, Switch, Text, View } from 'react-native';
+import * as Notifications from 'expo-notifications';
 
-import { ANNOUNCING, categoryLabel, type Category } from '@toktok/contracts';
+import { ANNOUNCING, categoryLabel, clipName, type Category } from '@toktok/contracts';
 
 import { Button } from '@/components/ui';
+import {
+  announceProblemMessage,
+  announceProblems,
+  VOLUME_CAVEAT,
+  type ChannelState,
+} from '@/lib/announce-health';
 import { api, errorMessage, UNREACHABLE } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -37,6 +44,62 @@ export function AnnouncementSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+
+  /**
+   * What the system says about actually being able to play one.
+   *
+   * Read here rather than assumed, because every link between this switch
+   * and a sound fails silently: permission can be off, the channel can be
+   * missing on an old build, and the person can have silenced it in system
+   * settings. All three present as "the feature does not work".
+   *
+   * Re-read on focus is deliberately *not* done. Somebody who leaves to
+   * change a setting comes back through the profile screen, which remounts
+   * this; and polling the notification manager while a settings screen sits
+   * open is work for nothing.
+   */
+  const [channel, setChannel] = useState<ChannelState | null | undefined>(undefined);
+  const [permitted, setPermitted] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const permission = await Notifications.getPermissionsAsync();
+        if (!cancelled) setPermitted(permission.granted);
+        if (Platform.OS !== 'android') {
+          if (!cancelled) setChannel(null);
+          return;
+        }
+        // The channel an announcement for the commonest category arrives on.
+        // One is enough: they are created together, in one loop, so either
+        // all of them exist or none do.
+        // `clipName`, not a template literal: this id is also what the
+        // server puts in the push payload, and a fourth place spelling it by
+        // hand is a fourth place to get it wrong.
+        const found = await Notifications.getNotificationChannelAsync(
+          clipName('meeting', language),
+        );
+        if (cancelled) return;
+        setChannel(
+          found ? { importance: found.importance, sound: found.sound ?? null } : null,
+        );
+      } catch {
+        // The notification module is unavailable — Expo Go, or a build
+        // without it. Nothing to report, and inventing a warning from a
+        // failed read would be worse than staying quiet.
+        if (!cancelled) setChannel(undefined);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [language]);
+
+  // `undefined` means the check has not finished or could not run; only a
+  // completed read is allowed to produce a warning.
+  const problems =
+    channel === undefined ? [] : announceProblems(enabled, permitted, channel);
 
   function toggle(category: Category) {
     setSaved(false);
@@ -96,6 +159,34 @@ export function AnnouncementSettings() {
         />
         <Text style={[typeScale.body, { color: theme.color.ink }]}>Announce work messages</Text>
       </View>
+
+      {/* Why a switch that is on still produces silence.
+          Only shown when announcements are on: warning somebody about a
+          feature they have deliberately turned off is nagging. */}
+      {problems.map((problem) => (
+        <View
+          key={problem}
+          style={{
+            backgroundColor: theme.color.accentWash,
+            borderRadius: theme.radius.sm,
+            padding: theme.space[3],
+          }}
+        >
+          <Text style={[typeScale.caption, { color: theme.color.ink }]}>
+            {announceProblemMessage(problem)}
+          </Text>
+        </View>
+      ))}
+
+      {/* Advice, not a detected fault. The notification stream's volume is
+          the likeliest reason nothing is heard and the app cannot read it —
+          `AudioManager.getStreamVolume` is native, and there is no Expo
+          binding — so this says what to check rather than claiming to know.
+          Phrased to be useful next to the warnings above without looking
+          like one of them. */}
+      {enabled && (
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{VOLUME_CAVEAT}</Text>
+      )}
 
       <View style={{ gap: theme.space[2], opacity: enabled ? 1 : 0.5 }}>
         <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Announce these</Text>
