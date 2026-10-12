@@ -55,6 +55,7 @@ import { Platform } from "react-native";
 
 import { ANNOUNCING, categoryLabel } from "@toktok/contracts";
 
+import { formatTime } from "./chat";
 import { api } from "./api";
 import type { Reminder } from "./reminders";
 
@@ -370,6 +371,101 @@ export function presentEvenWhenOpen(): void {
   });
 }
 
+/**
+ * Marks an alarm this phone set before the server had heard of it.
+ *
+ * The prefix is how `sync` tells the two apart. A server-backed alarm is
+ * keyed on the reminder's own id and is cancelled the moment the server
+ * stops listing it — correct, and fatal for an optimistic one, which the
+ * server has never listed and never will if the request that was meant to
+ * create it died.
+ */
+const LOCAL_PREFIX = "local:";
+
+/** When a local alarm is for, so a later sync can recognise its twin. */
+const LOCAL_DUE = "localDueAt";
+
+/**
+ * How close two times must be to count as the same reminder.
+ *
+ * The server rounds nothing, but a reminder created from a spoken phrase
+ * gets its `due_at` from the server's own parse, which can differ from the
+ * phone's preview by a second or two. Two seconds is wide enough to match
+ * the same intention and far too narrow to match a different reminder.
+ */
+const SAME_MOMENT_MS = 2_000;
+
+/**
+ * Ring at this time whatever the server says.
+ *
+ * Set *before* the reminder is sent, which is the whole point: the request
+ * may hang against a sleeping instance, the app may be backgrounded, the
+ * write may be lost — and the phone still rings, because the alarm was
+ * never waiting on any of that.
+ *
+ * Returns the handle to stand it down with. The caller does that as soon
+ * as the server confirms, because from then on `sync` owns the alarm and
+ * two alarms for one reminder is two notifications.
+ */
+export async function scheduleLocally(title: string, dueAt: string): Promise<string | null> {
+  if (!(await prepare())) return null;
+
+  const when = new Date(dueAt);
+  // A time already past either fires at once or is dropped, depending on
+  // the platform. Neither is what anybody asked for.
+  if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) return null;
+
+  const identifier = `${LOCAL_PREFIX}${when.getTime()}`;
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier,
+      content: {
+        title: title || "Reminder",
+        // No `due_label` to borrow — that is the server's phrasing and the
+        // server has not answered. The phone's own formatting is used
+        // instead, and is replaced by the server's wording if the sync
+        // later succeeds.
+        body: formatTime(when.toISOString()),
+        sound: "default",
+        data: { [LOCAL_DUE]: when.getTime() },
+        categoryIdentifier: CATEGORIES.reminder,
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: when,
+        channelId: CHANNELS.reminder,
+      },
+    });
+    return identifier;
+  } catch {
+    // No permission, or the platform refused. The server call is still
+    // going out; this was the belt, not the braces.
+    return null;
+  }
+}
+
+/** Stand down a local alarm, once the server has taken responsibility. */
+export async function forgetLocal(identifier: string | null): Promise<void> {
+  if (!identifier) return;
+  try {
+    await Notifications.cancelScheduledNotificationAsync(identifier);
+  } catch {
+    // Already fired, or already gone.
+  }
+}
+
+/** Every optimistic alarm currently set, by the moment it is set for. */
+async function localAlarms(): Promise<Map<number, string>> {
+  const all = await Notifications.getAllScheduledNotificationsAsync();
+  const mine = new Map<number, string>();
+  for (const item of all) {
+    const due = item.content.data?.[LOCAL_DUE];
+    if (typeof due === "number") mine.set(due, item.identifier);
+  }
+  return mine;
+}
+
+
 /** Everything currently scheduled by us, keyed by reminder. */
 async function scheduled(): Promise<Map<string, string>> {
   const all = await Notifications.getAllScheduledNotificationsAsync();
@@ -422,6 +518,31 @@ export async function sync(reminders: Reminder[]): Promise<number> {
   const existing = await scheduled();
   const wanted = dueForAlarm(reminders);
   const wantedIds = new Set(wanted.map((reminder) => reminder.id));
+
+  // Optimistic alarms are not in `existing` — they carry no reminder id,
+  // because when they were set there was none. They therefore survive the
+  // cancellation below, which is the entire reason they exist: the server
+  // has never listed them and may never do so.
+  //
+  // What is cleared here is the ones it *has* caught up with. A reminder
+  // whose creation succeeded after the app stopped waiting for it appears
+  // in this list for the first time, and its optimistic twin would ring
+  // beside it. Matched on the moment rather than the title, because the
+  // server re-parses a spoken phrase and may word it differently; the
+  // time is the thing both agree on.
+  const locals = await localAlarms();
+  if (locals.size > 0) {
+    await Promise.all(
+      wanted.flatMap((reminder) => {
+        const at = new Date(reminder.due_at).getTime();
+        return [...locals.entries()]
+          .filter(([when]) => Math.abs(when - at) <= SAME_MOMENT_MS)
+          .map(([, handle]) =>
+            Notifications.cancelScheduledNotificationAsync(handle).catch(() => {}),
+          );
+      }),
+    );
+  }
 
   // Anything we scheduled that is no longer wanted — completed, cancelled,
   // snoozed to a new time, or deleted on another device.

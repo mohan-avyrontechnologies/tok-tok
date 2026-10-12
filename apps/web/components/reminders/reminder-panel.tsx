@@ -24,6 +24,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "@toktok/api-client";
 
 import { Button } from "@/components/ui/button";
+import { SAVE_TIMEOUT_MS, timedOut, timeoutSignal } from "@toktok/contracts";
+
 import { api, errorMessage } from "@/lib/api";
 import { useEnglishT } from "@/lib/i18n";
 import { ObligationList } from "@/components/obligations/obligation-list";
@@ -380,8 +382,17 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
     setStage("saving");
     setError(null);
 
-    const { error: failed } = await api.POST("/v1/reminders", {
-      body: {
+    // Bounded, where nothing in this app was before. A reminder created
+    // against a sleeping instance used to hang with the panel stuck on
+    // "saving" and no error anywhere — which is how one set for 6pm never
+    // rang and nothing said why. Ninety seconds outlasts the 72-second
+    // cold start that was measured, so a slow server still succeeds.
+    const deadline = timeoutSignal(SAVE_TIMEOUT_MS);
+    let failed: unknown = null;
+    try {
+      ({ error: failed } = await api.POST("/v1/reminders", {
+        signal: deadline.signal,
+        body: {
         title: cleaned,
         due_at: preview.due_at,
         timezone: preview.timezone,
@@ -399,10 +410,24 @@ export function ReminderPanel({ onClose }: { onClose: () => void }) {
               minute: preview.recurrence.minute,
             }
           : null,
-        source: "text",
-        source_transcript: text || null,
-      },
-    });
+          source: "text",
+          source_transcript: text || null,
+        },
+      }));
+    } catch (thrown) {
+      // A browser has no alarm to fall back on — the phone keeps a local
+      // one, a tab cannot — so the only thing that helps here is saying
+      // plainly that nobody knows whether it saved. Claiming it failed
+      // would be a guess, and acting on that guess means setting the same
+      // reminder twice.
+      setStage("confirming");
+      setError(
+        timedOut(thrown) ? t("reminders.errorSlow") : t("reminders.errorSave"),
+      );
+      return;
+    } finally {
+      deadline.cancel();
+    }
 
     if (failed) {
       setStage("confirming");

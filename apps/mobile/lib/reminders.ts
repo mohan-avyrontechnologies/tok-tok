@@ -25,6 +25,8 @@ import type { components } from '@toktok/api-client';
 
 import * as alarms from './alarms';
 
+import { SAVE_TIMEOUT_MS, timedOut, timeoutSignal } from '@toktok/contracts';
+
 import { api, errorMessage } from './api';
 import { holdMicrophone, releaseMicrophone } from './audio';
 
@@ -446,8 +448,24 @@ export function useReminders(): ReminderFlow {
     setStage('saving');
     setError(null);
 
+    // Set the alarm before asking the server, not after.
+    //
+    // This phone can ring on its own; the server call is what makes the
+    // reminder exist on every *other* device. Doing them in this order is
+    // what makes a lost request cost a row rather than a reminder — and a
+    // lost request is the ordinary case here, because the API sleeps and a
+    // cold start outlasts somebody's patience with a spinner.
+    const localAlarm = await alarms.scheduleLocally(cleaned, preview.due_at);
+
+    // Bounded, where nothing in this app was before. Ninety seconds is
+    // longer than the 72-second cold start that was measured, so a slow
+    // server still succeeds; what it stops is a request that has died
+    // leaving the screen on "saving" for ever.
+    const deadline = timeoutSignal(SAVE_TIMEOUT_MS);
+
     try {
       const result = await api.POST('/v1/reminders', {
+        signal: deadline.signal,
         body: {
           title: cleaned,
           due_at: preview.due_at,
@@ -471,14 +489,32 @@ export function useReminders(): ReminderFlow {
         },
       });
       if (result.error) {
+        // The server answered and said no, so the local alarm would be
+        // ringing for something that does not exist.
+        await alarms.forgetLocal(localAlarm);
         setStage('confirming');
         setError(errorMessage(result.error, 'That reminder could not be set.'));
         return;
       }
-    } catch {
+      // Confirmed. `sync` owns the alarm from here, and two alarms for one
+      // reminder is two notifications.
+      await alarms.forgetLocal(localAlarm);
+    } catch (failure) {
+      // Deliberately *not* cancelled here. Nobody knows whether the write
+      // landed — a timeout is silence, not a refusal — and a reminder that
+      // rings on this phone while the server never heard of it is far
+      // better than one that rings nowhere.
       setStage('confirming');
-      setError('Could not reach Tok-Tok. Check your connection.');
+      setError(
+        localAlarm
+          ? timedOut(failure)
+            ? 'Tok-Tok is slow to answer. This phone will still remind you, but it may not appear on your other devices.'
+            : 'Could not reach Tok-Tok. This phone will still remind you, but it may not appear on your other devices.'
+          : 'Could not reach Tok-Tok. Check your connection.',
+      );
       return;
+    } finally {
+      deadline.cancel();
     }
 
     setStage('idle');

@@ -32,3 +32,10 @@ export * from './asking';
  * `core/announcements.py`; the server decides, this draws it.
  */
 export * from './categories';
+
+/**
+ * Bounding a write so a request that has died stops pretending. Nothing in
+ * this product set a timeout on anything, and a reminder is where that
+ * cost somebody a notification.
+ */
+export * from './timeouts';

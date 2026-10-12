@@ -163,6 +163,11 @@ const EN = {
   "reminders.dueNow": "Reminder",
   "reminders.errorParse": "Could not work out what to remind you about.",
   "reminders.errorSave": "That reminder could not be set.",
+  // Distinct from errorSave on purpose: a refusal is known, a timeout is
+  // not. Nobody can say whether the reminder was saved, and claiming it
+  // failed could be a lie that costs somebody the reminder twice.
+  "reminders.errorSlow":
+    "Tok-Tok is taking too long to answer. Your reminder may not have been saved — check your reminders before setting it again.",
   "reminders.errorLoad": "Could not load your reminders.",
   "reminders.nothingMatched": "No reminder matches that.",
 } as const;
