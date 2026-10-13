@@ -192,6 +192,28 @@ services:
       # embeddings and image reading.
       - key: TOKTOK_LLM_DRIVER
         value: google
+      # The model, and the one to use when that model is busy.
+      #
+      # Declared here rather than left to the defaults in `config.py`,
+      # because the pair is a cost decision and a cost decision belongs
+      # somewhere a person can read it. Flash-lite is the cheap default and
+      # the right one; flash is more expensive per call and is only reached
+      # after the retries on flash-lite are spent.
+      #
+      # That arrangement exists because of a real outage: every AI feature in
+      # the product went down at once while `gemini-3.5-flash-lite` returned
+      # 503 "experiencing high demand" on four attempts in five, and
+      # `gemini-3.5-flash` answered every time — same key, same project, same
+      # minute. The extra cost is therefore paid only during an outage, which
+      # is exactly when it is worth paying.
+      #
+      # To turn the fallback off and fail instead, set this to the same value
+      # as TOKTOK_GOOGLE_MODEL. The retries still happen; only the second
+      # model stops being tried.
+      - key: TOKTOK_GOOGLE_MODEL
+        value: gemini-3.5-flash-lite
+      - key: TOKTOK_GOOGLE_FALLBACK_MODEL
+        value: gemini-3.5-flash
       # Translating a message for its reader runs on the same Gemini key,
       # through a second adapter rather than a second vendor. Declared
       # separately from `TOKTOK_LLM_DRIVER` on purpose: the translation adapter
