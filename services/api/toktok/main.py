@@ -17,10 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from toktok import embedded_worker
+from toktok.api import timing
 from toktok.api.errors import register_exception_handlers
 from toktok.api.v1 import api_v1
 from toktok.config import Settings, get_settings
 from toktok.db.session import dispose_engine, init_engine
+from toktok.jobs import close_queue
 from toktok.logging import configure_logging, get_logger
 from toktok.modules.health.router import router as health_router
 from toktok.realtime.server import SOCKETIO_PATH, close_presence_redis, create_sio
@@ -47,7 +49,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        init_engine(settings)
+        # The engine half of the request timings. The middleware half went
+        # on at construction: Starlette refuses new middleware once the app
+        # has started, and this runs after it has.
+        timing.watch_engine(init_engine(settings).sync_engine)
         app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
         app.state.sio = sio if sio is not None else create_sio(settings)
         # Read by `client_fingerprint` in api/rate_limit.py. Held on the app
@@ -95,6 +100,9 @@ def create_app(
                 await embedded_worker.stop(*worker)
             await app.state.redis.aclose()
             await close_presence_redis()
+            # The queue's shared pool, before the engine: both are held for the
+            # life of the process and both should be let go of deliberately.
+            await close_queue()
             await dispose_engine()
             log.info("api.shutdown")
 
@@ -118,6 +126,10 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Before anything is served, and before the lifespan runs: middleware
+    # cannot be added to a started application.
+    timing.install(app)
 
     register_exception_handlers(app)
 

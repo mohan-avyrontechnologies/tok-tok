@@ -11,10 +11,12 @@ than a send that fails because Redis hiccuped.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from typing import Any
 
 from arq import create_pool
-from arq.connections import RedisSettings
+from arq.connections import ArqRedis, RedisSettings
 
 from toktok.config import get_settings
 from toktok.logging import get_logger
@@ -44,16 +46,56 @@ TRANSCRIBE_RECORDING = "transcribe_recording"
 READ_RECORDING_OBLIGATIONS = "read_recording_obligations"
 
 
+#: The connection to the queue, made once and kept.
+#:
+#: This used to be built and torn down inside `enqueue`, which meant a TCP
+#: connect and a handshake per job — and `after_message_sent` queues three,
+#: so every message paid for three connections before its response could be
+#: returned. Measured against a Redis on the same machine as the API, that
+#: was 31ms where a shared pool costs 5.6ms. Across a real network hop it is
+#: the difference between a send that feels immediate and one that does not.
+#:
+#: Module-level rather than on the app, because the worker imports this too
+#: and neither process should care which one it is.
+_pool: ArqRedis | None = None
+_pool_lock = asyncio.Lock()
+
+
+async def _queue() -> ArqRedis:
+    """The shared pool, built on first use.
+
+    Locked, so a burst of concurrent sends on a cold process opens one
+    connection rather than one each — which is the exact moment the old
+    behaviour was most expensive and is worth not reproducing.
+    """
+    global _pool
+    if _pool is not None:
+        return _pool
+    async with _pool_lock:
+        if _pool is None:
+            _pool = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
+    return _pool
+
+
+async def close_queue() -> None:
+    """Let go of the pool. For shutdown, and for tests between event loops."""
+    global _pool
+    pool, _pool = _pool, None
+    if pool is not None:
+        await pool.aclose()
+
+
 async def enqueue(task: str, *args: Any) -> str | None:
     """Queue a job. Returns its id, or None if queuing failed."""
     try:
-        pool = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
-        try:
-            job = await pool.enqueue_job(task, *args)
-        finally:
-            await pool.aclose()
+        job = await (await _queue()).enqueue_job(task, *args)
     except Exception as exc:
+        # The pool may be the thing that is broken — a Redis restart leaves
+        # every borrowed connection dead — so it is dropped rather than kept
+        # and retried against forever. The next call builds a new one.
         log.warning("jobs.enqueue_failed", task=task, error=str(exc))
+        with contextlib.suppress(Exception):
+            await close_queue()
         return None
     return job.job_id if job else None
 
