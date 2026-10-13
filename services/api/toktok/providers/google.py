@@ -30,9 +30,13 @@ nothing anywhere to say so. That is why ``_unit`` exists.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
-from typing import Any, Literal, cast
+import random
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal, TypeVar, cast
 
 import pydantic
 from google import genai
@@ -195,6 +199,163 @@ def _grounding(response: Any) -> tuple[list[Citation], list[str]]:
     return citations, queries
 
 
+# ---------------------------------------------------------------------------
+# Riding out an overloaded model
+# ---------------------------------------------------------------------------
+# Every AI feature in this product went down at once, and none of the usual
+# suspects was responsible. The key was valid, the project was in good
+# standing, and the quota was untouched. Asked directly, Gemini said:
+#
+#     503 UNAVAILABLE — "This model is currently experiencing high demand.
+#     Spikes in demand are usually temporary. Please try again later."
+#
+# Four attempts in five failed that way on `gemini-3.5-flash-lite`, while
+# `gemini-3.5-flash` answered every time on the same key in the same minute.
+# So the outage was one model being busy, and the app had no answer to it:
+# one attempt, no wait, a ProviderError, and a sentence in front of somebody
+# that read as though their request was wrong.
+#
+# Three things follow, in order of how much they help.
+
+T = TypeVar("T")
+
+#: What somebody is told when the model is simply busy.
+#:
+#: Worth getting right. "Gemini is unavailable" names a vendor the person
+#: has never heard of and implies their request failed; this says the system
+#: is busy, says it is temporary, and asks for the one thing that actually
+#: works — waiting a moment. No version of this should suggest they did
+#: something wrong, because they did not.
+OVERLOADED_MESSAGE = (
+    "Tok-Tok's AI is busy right now — that is temporary and nothing to do "
+    "with your message. Try again in a moment."
+)
+
+#: How many times a call is attempted before the fallback model is tried.
+#:
+#: Three, not more. These are overload errors, and a model that is busy now
+#: is usually busy a second later — past about three attempts the waiting
+#: costs more than it buys, and somebody is watching a spinner.
+MAX_ATTEMPTS = 3
+
+#: The longest this will spend trying before giving up, across every attempt
+#: and both models.
+#:
+#: Measured rather than guessed. During the outage, a failing call took
+#: anywhere from under a second (a fast 503) to the full 30-second client
+#: timeout (a 504). Three attempts on each of two models is therefore
+#: somewhere between a blink and two minutes, and two minutes is not a
+#: retry — it is a person deciding the app is broken and closing it.
+#:
+#: So the attempt count bounds the *calls* and this bounds the *waiting*.
+#: Whichever runs out first stops it.
+BUDGET_SECONDS = 45.0
+
+#: The first backoff, doubling each time: 0.5s, 1s, 2s.
+#:
+#: Short on purpose. Every caller of this is either a person waiting or a
+#: queued job behind a notification, and a minute of patient retrying is a
+#: minute of neither happening.
+BASE_BACKOFF_SECONDS = 0.5
+
+#: Added to each wait, at random, in the range [0, JITTER_SECONDS).
+#:
+#: Not decoration. A worker processing a backlog retries every job on the
+#: same schedule, so fixed backoff turns a queue into a volley arriving at
+#: the same instant — the one thing an overloaded model least needs. The
+#: jitter spreads them.
+JITTER_SECONDS = 0.4
+
+
+def _retryable(exc: BaseException) -> bool:
+    """Whether trying again could plausibly work.
+
+    Two cases, and only two.
+
+    ``ServerError`` is Gemini's 5xx. The 503 that prompted all this says
+    "This model is currently experiencing high demand" — nothing about the
+    request is wrong, and the same bytes sent again often succeed.
+
+    429 is rate limiting rather than a permanent refusal. Deliberately *not*
+    a daily quota distinction: the API returns the same status for both, and
+    the only honest difference is that one of them stops failing sooner.
+
+    Everything else is ours — a bad key, a malformed schema, a prompt that
+    was refused — and retrying it is paying twice for the same answer.
+    """
+    if isinstance(exc, genai_errors.ServerError):
+        return True
+    code = getattr(exc, "code", None)
+    return isinstance(exc, genai_errors.ClientError) and code == 429
+
+
+async def _attempt(call: Callable[[str], Awaitable[T]], model: str, fallback: str | None) -> T:
+    """Run ``call`` against ``model``, retrying overload, then ``fallback``.
+
+    The fallback is the part worth explaining. Overload is per-model: when
+    this was written ``gemini-3.5-flash-lite`` returned 503 on four attempts
+    in five while ``gemini-3.5-flash`` answered every time, on the same key,
+    the same project and the same minute. A product that gives up in that
+    situation is choosing to be down while a working model sits next to it.
+
+    It is a fallback and not a replacement because the cheaper model is the
+    right default: the extra cost is paid only during an outage, which is
+    exactly when it is worth paying, and the moment the primary recovers
+    nothing is spent on it again.
+
+    Raised errors keep the *first* failure. The fallback failing too is far
+    less interesting than what the primary said.
+    """
+    models = [model] + ([fallback] if fallback and fallback != model else [])
+    first: BaseException | None = None
+    started = time.monotonic()
+
+    for index, candidate in enumerate(models):
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                return await call(candidate)
+            except Exception as exc:
+                if not _retryable(exc):
+                    raise
+                first = first or exc
+                spent = time.monotonic() - started
+                # Out of attempts on this model, or out of time altogether.
+                # The budget is checked here rather than before the call so
+                # that one attempt always happens: a request that arrives
+                # with the budget already spent should still be tried once.
+                last = attempt == MAX_ATTEMPTS - 1 or spent >= BUDGET_SECONDS
+                log.warning(
+                    "gemini.overloaded",
+                    model=candidate,
+                    attempt=attempt + 1,
+                    status=getattr(exc, "code", None),
+                    # Says what happens next, so a log of these reads as a
+                    # story rather than a repeated complaint.
+                    waited_seconds=round(spent, 1),
+                    next_step=(
+                        "fallback"
+                        if last and index + 1 < len(models)
+                        else "give up"
+                        if last
+                        else "retry"
+                    ),
+                )
+                if last:
+                    if spent >= BUDGET_SECONDS:
+                        # The budget covers the whole operation. Falling back
+                        # after it is spent would double the wait somebody has
+                        # already decided is too long.
+                        log.warning("gemini.budget_spent", seconds=round(spent, 1))
+                        raise ProviderError(OVERLOADED_MESSAGE) from first
+                    break
+                await asyncio.sleep(
+                    BASE_BACKOFF_SECONDS * (2**attempt) + random.random() * JITTER_SECONDS
+                )
+
+    assert first is not None
+    raise ProviderError(OVERLOADED_MESSAGE) from first
+
+
 class GoogleLlmProvider:
     """Structured extraction and retrieval embeddings, via Gemini."""
 
@@ -209,6 +370,7 @@ class GoogleLlmProvider:
                 "TOKTOK_GOOGLE_API_KEY is not set, but TOKTOK_LLM_DRIVER is 'google'."
             )
         self._model = settings.google_model
+        self._fallback_model = settings.google_fallback_model
         self._embedding_model = settings.google_embedding_model
         self._client = genai.Client(
             api_key=settings.google_api_key,
@@ -230,9 +392,10 @@ class GoogleLlmProvider:
         ``LlmProvider`` docstring is explicit that parsing prose is not an
         acceptable fallback, and this is how that promise is kept.
         """
-        try:
-            response = await self._client.aio.models.generate_content(
-                model=self._model,
+
+        async def call(model: str) -> types.GenerateContentResponse:
+            return await self._client.aio.models.generate_content(
+                model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=system,
@@ -248,6 +411,13 @@ class GoogleLlmProvider:
                     thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
                 ),
             )
+
+        try:
+            # Retries an overloaded model and falls back to the other one
+            # before giving up. A 4xx is raised straight through: a bad key
+            # or a schema Gemini will not take does not improve by being
+            # asked again.
+            response = await _attempt(call, self._model, self._fallback_model)
         except genai_errors.ClientError as exc:
             # 4xx: our key, our quota, or our request. Logged without the
             # prompt — it is somebody's message. Gemini's own sentence is
@@ -259,7 +429,7 @@ class GoogleLlmProvider:
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.ServerError as exc:
             log.warning("gemini.unavailable", status=exc.code)
-            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+            raise ProviderError(OVERLOADED_MESSAGE) from exc
         except genai_errors.APIError as exc:
             raise ProviderError("Could not reach Gemini. Try again.") from exc
         except pydantic.ValidationError as exc:
@@ -299,7 +469,12 @@ class GoogleLlmProvider:
         )
         return StructuredResult(
             data=data,
-            model=self._model,
+            # The model that actually answered, not the one that was asked
+            # first. They differ whenever the fallback ran, and this value is
+            # the audit record — `ai_router` writes "extracted by {model}"
+            # into the routing row. Reporting the configured model there would
+            # mean every record from an outage names the model that refused.
+            model=getattr(response, "model_version", None) or self._model,
             input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
             output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
         )
@@ -324,9 +499,10 @@ class GoogleLlmProvider:
         this product that genuinely benefits from it — and the latency is
         already dominated by the searches.
         """
-        try:
-            response = await self._client.aio.models.generate_content(
-                model=self._model,
+
+        async def call(model: str) -> types.GenerateContentResponse:
+            return await self._client.aio.models.generate_content(
+                model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=system,
@@ -334,12 +510,18 @@ class GoogleLlmProvider:
                     max_output_tokens=max_tokens + _THINKING_HEADROOM,
                 ),
             )
+
+        try:
+            # Grounded search, retried like everything else. The fallback
+            # model is a different model, so an overload on one is not an
+            # overload on both.
+            response = await _attempt(call, self._model, self._fallback_model)
         except genai_errors.ClientError as exc:
             log.warning("gemini.search_rejected", status=exc.code, detail=_detail(exc))
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.ServerError as exc:
             log.warning("gemini.search_unavailable", status=exc.code)
-            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+            raise ProviderError(OVERLOADED_MESSAGE) from exc
         except genai_errors.APIError as exc:
             raise ProviderError("Could not reach Gemini. Try again.") from exc
 
@@ -388,9 +570,10 @@ class GoogleLlmProvider:
         rules, and an upload-then-reference round trip would double the
         latency of something a person is waiting on.
         """
-        try:
-            response = await self._client.aio.models.generate_content(
-                model=self._model,
+
+        async def call(model: str) -> types.GenerateContentResponse:
+            return await self._client.aio.models.generate_content(
+                model=model,
                 contents=cast(
                     Any,
                     [
@@ -403,11 +586,17 @@ class GoogleLlmProvider:
                     thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
                 ),
             )
+
+        try:
+            # Reading a document, retried like everything else. The fallback
+            # model is a different model, so an overload on one is not an
+            # overload on both.
+            response = await _attempt(call, self._model, self._fallback_model)
         except genai_errors.ClientError as exc:
             log.warning("gemini.image_rejected", status=exc.code, detail=_detail(exc))
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.ServerError as exc:
-            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+            raise ProviderError(OVERLOADED_MESSAGE) from exc
         except genai_errors.APIError as exc:
             raise ProviderError("Could not reach Gemini. Try again.") from exc
 
@@ -436,9 +625,10 @@ class GoogleLlmProvider:
         rather than letting the request fail with a size error nobody can
         act on.
         """
-        try:
-            response = await self._client.aio.models.generate_content(
-                model=self._model,
+
+        async def call(model: str) -> types.GenerateContentResponse:
+            return await self._client.aio.models.generate_content(
+                model=model,
                 contents=cast(
                     Any,
                     [
@@ -451,11 +641,17 @@ class GoogleLlmProvider:
                     thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
                 ),
             )
+
+        try:
+            # An hour of meeting audio. Worth retrying hardest: this is the
+            # longest call in the product and the most expensive to lose,
+            # and somebody has already waited through an upload for it.
+            response = await _attempt(call, self._model, self._fallback_model)
         except genai_errors.ClientError as exc:
             log.warning("gemini.audio_rejected", status=exc.code, detail=_detail(exc))
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.ServerError as exc:
-            raise ProviderError("Gemini is unavailable. Try again shortly.") from exc
+            raise ProviderError(OVERLOADED_MESSAGE) from exc
         except genai_errors.APIError as exc:
             raise ProviderError("Could not reach Gemini. Try again.") from exc
 

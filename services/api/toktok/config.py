@@ -297,6 +297,16 @@ class Settings(BaseSettings):
     # requests came back 429 or 503 while the lite tier sat idle. Cheaper,
     # faster, higher quota, and no worse at the job.
     google_model: str = "gemini-3.5-flash-lite"
+    # Where to go when the model above is busy rather than broken.
+    #
+    # Overload is per-model: measured during one outage, flash-lite returned
+    # 503 on four attempts in five while this one answered every time, on the
+    # same key in the same minute. A fallback rather than a replacement,
+    # because the cheaper model is the right default and the extra cost is
+    # then only paid during an outage — which is exactly when it is worth
+    # paying. Set it to the same value as `google_model` to disable the
+    # fallback and fail instead.
+    google_fallback_model: str = "gemini-3.5-flash"
     # Embeddings are a separate lineage and this one is still current. It also
     # cannot be changed casually: `document_chunks.embedding` is Vector(1536),
     # and a model with a different width means re-embedding every document.

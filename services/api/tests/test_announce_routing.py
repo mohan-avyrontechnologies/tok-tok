@@ -13,12 +13,14 @@ than with messages.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.core.announcements import obviously_chit_chat
 from toktok.core.ids import new_id
 from toktok.db.models import Conversation, ConversationMember, Message, Profile, User
 from toktok.db.session import session_scope
@@ -396,3 +398,55 @@ class TestTheCheapGateInPractice:
             await announce.classify(db, llm, message)
 
         assert llm.calls == 1
+
+
+class TestTranslationUsesTheSameGate:
+    """ "ok" must not reach a translation model, once per reader language.
+
+    The classifier has skipped chit-chat since the gate was written. The
+    translation job, added later, did not — so the commonest message in any
+    chat ("ok", "thanks", "done") was being sent to a model once for every
+    distinct language anybody in the conversation read in. That is the most
+    expensive possible way to render a word already understood in all three.
+
+    Pinned as "the same function", not "a similar rule". A gate that skipped
+    more here than in the classifier would produce a message labelled
+    `meeting` in the thread and left untranslated underneath the label,
+    which is a stranger failure than either one alone.
+    """
+
+    def test_the_job_consults_the_gate(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[3]
+            / "services"
+            / "worker"
+            / "toktok_worker"
+            / "tasks"
+            / "translate.py"
+        ).read_text(encoding="utf-8")
+        # The *call*, not the import. Checking only that the name appears
+        # somewhere passes happily when the import survives and the branch
+        # using it has gone — which is exactly what the first version of this
+        # test did, and it let a deliberately broken gate through.
+        assert "obviously_chit_chat(message.body" in source, (
+            "the translation job no longer skips chit-chat, so every 'ok' is a "
+            "model call per reader language"
+        )
+
+    @pytest.mark.parametrize("body", ["ok", "thanks", "done", "👍", "ok ok"])
+    def test_what_it_skips(self, body: str) -> None:
+        assert obviously_chit_chat(body) is True
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Can we move the 3pm meeting to 4?",
+            "Payment of 40,000 is due Friday",
+            "approved, go ahead with the vendor",
+        ],
+    )
+    def test_what_it_still_translates(self, body: str) -> None:
+        # The gate is cheap *and* narrow on purpose. A message somebody
+        # actually needs to read in their own language must never be dropped
+        # to save a call.
+        assert obviously_chit_chat(body) is False

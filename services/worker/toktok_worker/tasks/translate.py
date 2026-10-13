@@ -33,6 +33,7 @@ from sqlalchemy import select
 
 from toktok.config import get_settings
 from toktok.core import languages
+from toktok.core.announcements import obviously_chit_chat
 from toktok.db.models import ConversationMember, Message, User
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
@@ -63,6 +64,18 @@ async def translate_message(ctx: dict[str, Any], message_id: str) -> dict[str, A
             return {"skipped": "system"}
         if not (message.body or "").strip():
             return {"skipped": "no text"}
+        if obviously_chit_chat(message.body or ""):
+            # The same gate the classifier uses, and it was missing here.
+            # "ok", "thanks", "done" were being sent to a translation model
+            # once per reader language — the most expensive possible way to
+            # render a word that is already understood in every language this
+            # product supports, and on the commonest message in any chat.
+            #
+            # Deliberately the same function rather than a looser one. A gate
+            # that skipped more here than there would mean a message labelled
+            # `meeting` in the thread and left untranslated beneath the
+            # label, which is a stranger failure than either.
+            return {"skipped": "chit-chat"}
         if not message.language:
             # Nobody declared a source. Translating is still possible — the
             # provider would detect it — but then "already in your language"
