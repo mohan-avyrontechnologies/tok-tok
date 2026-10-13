@@ -30,6 +30,7 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
 import * as alarms from './alarms';
+import { loadSettings } from './app-lock-prompt';
 import { api } from './api';
 
 /** Matches the `platform` vocabulary the server's device table constrains. */
@@ -44,6 +45,16 @@ const PLATFORM = Platform.OS === 'ios' ? 'ios' : 'android';
  * fail at precisely the time we most need it to succeed.
  */
 let current: string | null = null;
+
+/**
+ * The privacy preference that went with it.
+ *
+ * Held beside the token because the two are sent together: a change to
+ * either has to re-register, and without this a person turning on "hide
+ * message text" would see nothing happen until FCM rotated their token of
+ * its own accord — which can be days.
+ */
+let currentPrivacy = false;
 
 /**
  * Ask FCM for this installation's token.
@@ -71,7 +82,12 @@ async function deviceToken(): Promise<string | null> {
  * Returns whether the server now has the token, which is what a test asserts
  * on and what nothing else needs.
  */
-export async function register(): Promise<boolean> {
+export async function register(hideNotificationContent?: boolean): Promise<boolean> {
+  // Read from the keystore when the caller does not say. `applySession`
+  // calls this from outside React and has no access to the lock's context;
+  // making it fetch the value itself keeps that path from having to know
+  // the feature exists at all.
+  const hidden = hideNotificationContent ?? (await loadSettings()).hideNotificationContent;
   // Permission first: a token that cannot draw a notification is not much use,
   // and this is the natural moment to ask — the person has just signed in and
   // the reason for the dialog is obvious. `prepare` is idempotent and also
@@ -96,14 +112,26 @@ export async function register(): Promise<boolean> {
   // app comes back to the foreground — and re-sending an unchanged string that
   // often is a request for nothing.
   //
+  // The privacy preference is part of what was sent, so a change to it has
+  // to re-register even when the token has not moved. Without that, turning
+  // the option on would do nothing until FCM happened to rotate the token.
+  //
   // Deliberately per-process rather than persisted. A cold start re-registers,
   // which is what repairs a row the server pruned while this device was
   // unreachable; sign-out clears it, so the next person gets their own claim.
-  if (token === current) return true;
+  if (token === current && hidden === currentPrivacy) return true;
 
   try {
     const { error } = await api.PUT('/v1/notifications/devices', {
-      body: { push_token: token, platform: PLATFORM },
+      body: {
+        push_token: token,
+        platform: PLATFORM,
+        // Which channel the server should address this phone on. The app
+        // lock itself never leaves the device; this is the one part the
+        // server has to know, because lock-screen visibility belongs to an
+        // Android channel and the channel is named in the push payload.
+        hide_notification_content: hidden,
+      },
     });
     if (error) return false;
   } catch {
@@ -112,6 +140,7 @@ export async function register(): Promise<boolean> {
   }
 
   current = token;
+  currentPrivacy = hidden;
   return true;
 }
 
@@ -127,6 +156,7 @@ export async function register(): Promise<boolean> {
 export async function unregister(): Promise<void> {
   const token = current ?? (await deviceToken());
   current = null;
+  currentPrivacy = false;
   if (!token) return;
 
   try {

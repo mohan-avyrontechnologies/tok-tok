@@ -19,6 +19,7 @@ import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 
 import * as alarms from '@/lib/alarms';
 import { AlertsProvider } from '@/lib/alerts';
+import { AppLockProvider } from '@/lib/app-lock-context';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { landingFor } from '@/lib/session';
 import * as pendingJoin from '@/lib/pending-join';
@@ -174,16 +175,21 @@ export default function RootLayout() {
     >
       <GestureHandlerRootView style={{ flex: 1 }}>
         <SafeAreaProvider>
-          <AuthProvider>
-            <SocketProvider>
-              {/* Inside the socket, because that is where its news comes from,
-                  and inside auth, because it needs to know whose messages are
-                  whose. */}
-              <AlertsProvider>
-                <RootNavigator />
-              </AlertsProvider>
-            </SocketProvider>
-          </AuthProvider>
+          {/* Outside auth, because the lock is a property of this phone
+              rather than of whoever is signed in — and it is read from the
+              keystore, which has no opinion about sessions. */}
+          <AppLockProvider>
+            <AuthProvider>
+              <SocketProvider>
+                {/* Inside the socket, because that is where its news comes
+                    from, and inside auth, because it needs to know whose
+                    messages are whose. */}
+                <AlertsProvider>
+                  <RootNavigator />
+                </AlertsProvider>
+              </SocketProvider>
+            </AuthProvider>
+          </AppLockProvider>
         </SafeAreaProvider>
       </GestureHandlerRootView>
     </ShareIntentProvider>

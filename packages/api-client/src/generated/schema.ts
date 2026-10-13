@@ -3069,6 +3069,11 @@ export interface components {
         /** RegisterDeviceRequest */
         RegisterDeviceRequest: {
             /**
+             * Hide Notification Content
+             * @default false
+             */
+            hide_notification_content: boolean;
+            /**
              * Platform
              * @default android
              * @enum {string}

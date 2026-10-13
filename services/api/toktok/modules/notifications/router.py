@@ -53,6 +53,11 @@ class RegisterDeviceRequest(BaseModel):
     # Literal so an unknown value is a 422 naming the field, and so the
     # generated TypeScript client cannot send one.
     platform: Literal["web", "android", "ios"] = "android"
+    # Whether this phone wants message text kept off its lock screen — the
+    # app lock's notification option. Sent at registration, which runs on
+    # every launch and every sign-in, so a change reaches the server by the
+    # next time the app opens without needing an endpoint of its own.
+    hide_notification_content: bool = False
 
 
 class DeviceOut(BaseModel):
@@ -91,6 +96,7 @@ async def register_device(
             user_id=user_id,
             platform=body.platform,
             push_token=body.push_token,
+            hide_notification_content=body.hide_notification_content,
             last_seen_at=now,
         )
         .on_conflict_do_update(
@@ -98,6 +104,7 @@ async def register_device(
             set_={
                 "user_id": user_id,
                 "platform": body.platform,
+                "hide_notification_content": body.hide_notification_content,
                 "last_seen_at": now,
                 "updated_at": now,
             },

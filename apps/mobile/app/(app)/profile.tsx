@@ -21,6 +21,7 @@ import { LanguagePicker, useLanguages } from '@/components/language-picker';
 import { Avatar, Button, Field, Screen, Skeleton } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { AnnouncementSettings } from '@/components/announcement-settings';
+import { AppLockSettingsPanel } from '@/components/app-lock-settings';
 import { useAuth } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -204,6 +205,9 @@ export default function ProfileScreen() {
                 the one thing on this screen you cannot undo by scrolling
                 back up. */}
             <AnnouncementSettings />
+            {/* Below announcements and above sign-out. A lock is a
+                preference like the others, and sign-out stays last. */}
+            <AppLockSettingsPanel />
             <Button label="Sign out" variant="ghost" onPress={() => void signOut()} />
           </Animated.View>
         </ScrollView>

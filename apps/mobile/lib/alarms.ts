@@ -137,6 +137,13 @@ export const CHANNELS = {
   // their notification settings, one of them dead.
   reminder: "reminders-v2",
   message: "messages",
+  // The same notifications for a phone that has asked to keep message text
+  // off its lock screen — the app lock's notification option. A separate
+  // channel rather than a setting on the existing one, because Android
+  // freezes a channel's visibility at creation and the only way to ship
+  // different settings is a different id. Named by `PRIVATE_MESSAGE_CHANNEL`
+  // in the worker's push task, which decides per device which to address.
+  privateMessage: "messages-private-v1",
   // Obligations: a notch below reminders, deliberately. A reminder is a
   // moment somebody asked to be interrupted at; an obligation nudge is the
   // assistant forming an opinion about their work. Giving both MAX importance
@@ -325,6 +332,28 @@ export function prepare(): Promise<boolean> {
         // conversation to whoever walks past it.
         lockscreenVisibility:
           Notifications.AndroidNotificationVisibility.PRIVATE,
+        bypassDnd: false,
+      });
+
+      // Created unconditionally, like every other channel. A channel the
+      // device has never created falls back to a silent default, and this
+      // one is addressed by the server the moment somebody turns the option
+      // on — which may be before this code next runs.
+      await Notifications.setNotificationChannelAsync(CHANNELS.privateMessage, {
+        name: "Messages (private)",
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: "default",
+        vibrationPattern: [0, 250],
+        // SECRET, and the choice is forced. The ordinary `messages` channel
+        // is already PRIVATE, and PRIVATE defers to the phone's own
+        // "sensitive notifications" setting — so a channel that merely
+        // repeated it would change nothing for most people, which is the
+        // worst possible outcome for a privacy toggle. SECRET keeps the
+        // notification off a secure lock screen outright, sender included.
+        //
+        // The cost is stated on the settings screen rather than hidden
+        // here: nothing shows until the phone is unlocked.
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.SECRET,
         bypassDnd: false,
       });
 

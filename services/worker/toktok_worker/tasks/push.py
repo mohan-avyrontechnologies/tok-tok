@@ -58,6 +58,19 @@ log = get_logger(__name__)
 # broken rather than misaddressed.
 MESSAGE_CHANNEL = "messages"
 
+# The same notifications, for a phone that has asked to keep message text
+# off its lock screen — the app lock's notification option.
+#
+# A separate channel and not a flag on the payload, because on Android
+# lock-screen visibility is a property of the channel and a channel's
+# settings freeze the moment it is created. There is no way to turn
+# visibility down on a channel that already exists; the only way to ship
+# different settings is a different id.
+#
+# `-v1` because that freezing applies here too: if this channel's settings
+# ever need to change, the id has to change with them.
+PRIVATE_MESSAGE_CHANNEL = "messages-private-v1"
+
 # What a message says when its content is not text. The body of a push
 # notification appears on a lock screen, so this is also the privacy line:
 # a voice note's transcript is not put on it.
@@ -142,7 +155,11 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         devices = (
             (
                 await db.execute(
-                    select(Device.user_id, Device.push_token).where(Device.user_id.in_(offline))
+                    select(
+                        Device.user_id,
+                        Device.push_token,
+                        Device.hide_notification_content,
+                    ).where(Device.user_id.in_(offline))
                 )
             ).all()
             if offline
@@ -215,24 +232,35 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
     # their own, because the whole point is that the line has their name in
     # it. In the common case — nothing announced — this is one call, as it
     # was before.
-    plain = [token for user_id, token in devices if user_id not in announced]
+    # Split by what each phone asked for rather than by who owns it. The
+    # words are identical — only the channel differs, and with it whether
+    # the text shows on a lock screen — so this is at most two sends where
+    # it used to be one, and exactly one whenever nobody has turned the
+    # option on.
+    plain = [token for user_id, token, _ in devices if user_id not in announced]
+    private = {token for _, token, hidden in devices if hidden}
     sent = 0
     invalid: list[str] = []
 
-    if plain:
+    for tokens, channel in (
+        ([token for token in plain if token not in private], MESSAGE_CHANNEL),
+        ([token for token in plain if token in private], PRIVATE_MESSAGE_CHANNEL),
+    ):
+        if not tokens:
+            continue
         result = await provider.send(
-            tokens=plain,
+            tokens=tokens,
             title=title,
             body=body,
             data=data,
-            channel=MESSAGE_CHANNEL,
+            channel=channel,
             tag=f"conversation:{conversation_id}",
         )
         sent += len(result.delivered)
         invalid.extend(result.invalid_tokens)
 
     for user_id, (_name, language) in announced.items():
-        tokens = [token for owner, token in devices if owner == user_id]
+        tokens = [token for owner, token, _ in devices if owner == user_id]
         if not tokens:
             continue
         result = await provider.send(

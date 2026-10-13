@@ -3,14 +3,14 @@
     "name": "Tok-Tok",
     "slug": "toktok",
     "version": "0.1.0",
-    "runtimeVersion": "8",
+    "runtimeVersion": "9",
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.toktok.app",
-      "versionCode": 21,
+      "versionCode": 22,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",
@@ -21,6 +21,7 @@
         "android.permission.CAMERA",
         "android.permission.INTERNET",
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.USE_BIOMETRIC",
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.USE_EXACT_ALARM"
       ]
@@ -58,6 +59,12 @@
             "audio/*"
           ],
           "disableIOS": true
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Tok-Tok uses Face ID to unlock the app, so your messages stay private if somebody else picks up your phone."
         }
       ],
       [

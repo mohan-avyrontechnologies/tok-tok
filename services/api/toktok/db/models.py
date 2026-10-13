@@ -854,6 +854,20 @@ class Device(Base, TimestampMixin):
     )
     platform: Mapped[str] = mapped_column(String(16), nullable=False)
     push_token: Mapped[str] = mapped_column(String(512), unique=True)
+    # Whether this phone wants message text kept off its lock screen.
+    #
+    # On the device rather than the user because that is what it means:
+    # somebody with a locked phone at work and an unlocked tablet at home
+    # wants one hidden and not the other.
+    #
+    # The server has to know, even though the app lock itself is entirely
+    # local, because on Android lock-screen visibility belongs to a
+    # notification's *channel* — and a channel freezes at creation, so the
+    # only way to ship different settings is a different channel id, which
+    # is named by the push payload the server builds.
+    hide_notification_content: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (

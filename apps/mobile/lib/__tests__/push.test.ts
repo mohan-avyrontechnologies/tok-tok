@@ -128,7 +128,35 @@ describe('register', () => {
     // a name its `valid_platform` constraint accepts.
     const platform = Platform.OS === 'ios' ? 'ios' : 'android';
     expect(mockPut).toHaveBeenCalledWith('/v1/notifications/devices', {
-      body: { push_token: 'fcm-token', platform },
+      // `hide_notification_content` travels with the token because the
+      // server decides which Android channel to address this phone on, and
+      // lock-screen visibility is a property of the channel.
+      body: { push_token: 'fcm-token', platform, hide_notification_content: false },
+    });
+  });
+
+  it('registers again when the privacy preference changes', async () => {
+    /**
+     * The token is unchanged, so the usual "already sent this process"
+     * short-circuit would skip the request — and turning on "hide messages
+     * on the lock screen" would do nothing until FCM happened to rotate the
+     * token of its own accord, which can be days.
+     */
+    mockGetDevicePushToken.mockResolvedValue({ type: 'android', data: 'fcm-token' });
+    mockPut.mockResolvedValue({ data: { id: 'd1' }, error: undefined });
+
+    await push.register(false);
+    expect(mockPut).toHaveBeenCalledTimes(1);
+
+    // Same token, same preference: nothing to say.
+    await push.register(false);
+    expect(mockPut).toHaveBeenCalledTimes(1);
+
+    // Same token, different preference: the server has to be told.
+    await push.register(true);
+    expect(mockPut).toHaveBeenCalledTimes(2);
+    expect(mockPut).toHaveBeenLastCalledWith('/v1/notifications/devices', {
+      body: expect.objectContaining({ hide_notification_content: true }),
     });
   });
 

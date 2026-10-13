@@ -33,6 +33,11 @@ const REQUIRED = [
   'android.permission.CAMERA',
   'android.permission.INTERNET',
   'android.permission.POST_NOTIFICATIONS',
+  // The app lock. Added by the expo-local-authentication plugin as well,
+  // and listed here anyway: this app has already lost a permission to a
+  // plugin once, silently, and the only reason it was found was somebody
+  // reporting that voice messages had stopped.
+  'android.permission.USE_BIOMETRIC',
 ];
 
 const expo = config.expo as {
@@ -78,10 +83,10 @@ describe('the build identity moves when the native side does', () => {
     // is baked into the APK. Shipping this as JavaScript only would have
     // left every installed build exactly as broken, with the fix appearing
     // to have been delivered.
-    expect(Number(expo.runtimeVersion)).toBeGreaterThanOrEqual(8);
+    expect(Number(expo.runtimeVersion)).toBeGreaterThanOrEqual(9);
   });
 
   it('installs over the build it replaces', () => {
-    expect(expo.android.versionCode).toBeGreaterThanOrEqual(21);
+    expect(expo.android.versionCode).toBeGreaterThanOrEqual(22);
   });
 });

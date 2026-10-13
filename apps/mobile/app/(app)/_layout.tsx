@@ -24,7 +24,9 @@ import { Tabs } from 'expo-router';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AppLockGate } from '@/components/app-lock-gate';
 import { Waveform } from '@/components/brand';
+import { useAppLock } from '@/lib/app-lock-context';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 function TabIcon({
@@ -117,7 +119,28 @@ function TabIcon({
 // The tabs themselves, before anything the system reserves underneath them.
 const TAB_CONTENT_HEIGHT = 56;
 
+/**
+ * The signed-in app, behind the lock when there is one.
+ *
+ * The gate wraps the navigator rather than living inside it, which is the
+ * only placement that works: a lock rendered within the tabs is a lock with
+ * the chat list already mounted behind it — one dropped frame from being
+ * visible, and already in whatever the recents switcher captured.
+ *
+ * Only the signed-in group. Sign-in itself has nothing worth locking and
+ * locking it would be a loop: no account, no lock, no way past the lock.
+ */
 export default function AppLayout() {
+  const { settings, ready } = useAppLock();
+
+  return (
+    <AppLockGate settings={settings} ready={ready}>
+      <AppTabs />
+    </AppLockGate>
+  );
+}
+
+function AppTabs() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
 

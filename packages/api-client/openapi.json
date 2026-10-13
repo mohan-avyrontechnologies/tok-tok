@@ -3251,6 +3251,11 @@
       "RegisterDeviceRequest": {
         "additionalProperties": false,
         "properties": {
+          "hide_notification_content": {
+            "default": false,
+            "title": "Hide Notification Content",
+            "type": "boolean"
+          },
           "platform": {
             "default": "android",
             "enum": [
