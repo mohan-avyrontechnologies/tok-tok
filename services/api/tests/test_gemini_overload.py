@@ -31,15 +31,15 @@ import pytest
 from google.genai import errors as genai_errors
 
 from toktok.core.errors import ProviderError
-from toktok.providers.google import (
+from toktok.providers import budget
+from toktok.providers.budget import (
     BASE_BACKOFF_SECONDS,
-    BUDGET_SECONDS,
     JITTER_SECONDS,
     MAX_ATTEMPTS,
     OVERLOADED_MESSAGE,
-    GoogleLlmProvider,
-    _attempt,
+    ProviderUnavailableError,
 )
+from toktok.providers.google import GoogleLlmProvider, _attempt
 
 PRIMARY = "gemini-3.5-flash-lite"
 FALLBACK = "gemini-3.5-flash"
@@ -170,13 +170,15 @@ class TestTheOtherModel:
 
 
 class TestWhatMustNotBeRetried:
-    @pytest.mark.parametrize("code", [400, 401, 403, 404])
-    async def test_a_refusal_is_raised_immediately(self, code: int) -> None:
-        """Our key, our schema, our prompt. Asking again changes nothing.
+    @pytest.mark.parametrize("code", [400, 404, 422])
+    async def test_a_bad_request_is_raised_immediately(self, code: int) -> None:
+        """Our schema, our prompt, our path. Asking again changes nothing.
 
-        And it is not free: during the outage that prompted this, every
-        retried 4xx would have been a second call billed for the same
-        refusal, at the moment the quota mattered most.
+        And it is not free: every retried 4xx is a second call billed for
+        the same refusal, at the moment the quota matters most. These also
+        must not fall through to the next provider — a schema Gemini will
+        not accept will not be accepted by Groq either, and trying turns one
+        broken call site into every provider being asked for nothing.
         """
         tried: list[str] = []
 
@@ -189,14 +191,42 @@ class TestWhatMustNotBeRetried:
         assert tried == [PRIMARY]
 
     async def test_the_original_error_survives(self) -> None:
-        # A 403 must still arrive at the caller as a 403, so the adapter can
-        # turn it into "the key is wrong" rather than "the model is busy".
+        # A 400 must still arrive at the caller as a 400, so the adapter can
+        # turn it into a sentence about the request rather than about
+        # availability.
         async def call(model: str) -> str:
-            raise refused(403)
+            raise refused(400)
 
         with pytest.raises(genai_errors.ClientError) as caught:
             await _attempt(call, PRIMARY, FALLBACK)
-        assert caught.value.code == 403
+        assert caught.value.code == 400
+
+
+class TestAKeyThatHasStoppedWorking:
+    @pytest.mark.parametrize("code", [401, 403])
+    async def test_is_not_retried_here(self, code: int) -> None:
+        """Retrying and falling through are two decisions, not one.
+
+        A dead key should move the product onto the next provider — the
+        adapter raises `ProviderUnavailableError` for exactly that, and
+        `test_google.py` pins it. What must not happen is asking the same
+        dead key six more times first: it will not have recovered, and the
+        attempts spend the budget the next provider needs.
+
+        Conflating the two is the mistake this exists to stop.
+        """
+        tried: list[str] = []
+
+        async def call(model: str) -> str:
+            tried.append(model)
+            raise refused(code)
+
+        # `_attempt` itself does not retry credentials — that is the
+        # adapter's job, one level up, where the 4xx is turned into an
+        # error. Here a 401 is simply not retryable and comes straight back.
+        with pytest.raises(genai_errors.ClientError):
+            await _attempt(call, PRIMARY, FALLBACK)
+        assert tried == [PRIMARY]
 
 
 class TestRateLimiting:
@@ -232,33 +262,36 @@ class TestWhatSomebodyIsTold:
 
 
 class TestTheWaitingIsBounded:
-    async def test_stops_once_the_budget_is_spent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_stops_once_the_budget_is_spent(self) -> None:
         """A retry nobody is still waiting for is not a retry.
 
-        Attempts bound the number of calls; this bounds the wall clock. A
-        failing call took anywhere from under a second to the full 30-second
-        client timeout during the outage, so three attempts across two models
-        is somewhere between a blink and two minutes — and two minutes is a
-        person deciding the app is broken.
+        Attempts bound the number of calls; the budget bounds the wall
+        clock. A failing call took anywhere from under a second to the full
+        30-second client timeout during the outage, so an unbounded chain is
+        somewhere between a blink and several minutes — and several minutes
+        is a person deciding the app is broken.
+
+        Opened for real rather than with a fake clock: the budget is a
+        context variable now, and `remaining()` does not look at the clock at
+        all when nobody has opened one. Patching `monotonic` therefore
+        measured nothing, which is the sort of test that passes forever
+        while checking nothing.
         """
-        # Two readings: the start, then one slow call that spends the lot.
-        # The budget is checked *after* a failure, so a fast first attempt
-        # correctly still gets a second — this exercises the slow case.
-        clock = iter([0.0, BUDGET_SECONDS + 1.0])
-        monkeypatch.setattr(
-            "toktok.providers.google.time.monotonic", lambda: next(clock, BUDGET_SECONDS + 1.0)
-        )
+        token = budget.start(0.0)
         tried: list[str] = []
 
         async def call(model: str) -> str:
             tried.append(model)
             raise overloaded()
 
-        with pytest.raises(ProviderError) as caught:
-            await _attempt(call, PRIMARY, FALLBACK)
+        try:
+            with pytest.raises(ProviderUnavailableError) as caught:
+                await _attempt(call, PRIMARY, FALLBACK)
+        finally:
+            budget.finish(token)
 
-        # One slow call was enough to spend it, so the fallback is never
-        # reached: it would double a wait already judged too long.
+        # One attempt, then stop. The fallback is never reached: it would
+        # double a wait already judged too long.
         assert tried == [PRIMARY]
         assert str(caught.value) == OVERLOADED_MESSAGE
 

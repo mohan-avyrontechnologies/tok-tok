@@ -14,7 +14,9 @@
  *
  * Alongside them sits the gate. Launch used to hold the splash screen until
  * the server said who you were, which meant the app opened as slowly as the
- * server woke — up to a minute on a free instance that had gone to sleep.
+ * server woke — up to a minute, on the plan this ran on then. The API no
+ * longer sleeps, which shortens the wait without changing the argument:
+ * the launch still must not depend on a network call at all.
  * Now the app opens immediately and the *requests* wait here instead. A
  * person looking at their chat list while it fills in is in a far better
  * place than a person looking at a logo, even when both wait the same

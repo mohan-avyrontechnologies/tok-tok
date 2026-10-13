@@ -10,14 +10,21 @@
  *
  * ## Why ninety seconds and not ten
  *
- * The API is on a plan that spins down when idle, and a cold start was
- * measured at **72 seconds**. A timeout under that would abort perfectly
- * good requests — and worse, abort them *after* the server had already
- * committed the write, so retrying would produce two reminders.
+ * It was chosen against a cold start. The API used to sleep after fifteen
+ * minutes idle and its first request afterwards was measured at **72
+ * seconds** to first byte; a timeout under that would abort perfectly good
+ * requests — and worse, abort them *after* the server had committed the
+ * write, so retrying would produce two reminders.
  *
- * So this is not a latency budget. It is a liveness bound: long enough
- * that a real cold start finishes, short enough that a request which has
- * genuinely died stops pretending.
+ * The API has since moved to a plan that does not sleep, and warm requests
+ * answer in about 100ms. So this is now a generous bound rather than a
+ * necessary one, and it is left generous deliberately: it is not a latency
+ * budget, it is a liveness bound, and the cost of it being too long is a
+ * spinner on a request that was already lost. The cost of it being too
+ * short is a duplicate reminder, which is worse and silent.
+ *
+ * Worth revisiting as a deliberate decision, with the 100ms figure in hand
+ * — not worth quietly tightening because the plan changed.
  */
 
 /** How long a write may take before it is treated as dead. */

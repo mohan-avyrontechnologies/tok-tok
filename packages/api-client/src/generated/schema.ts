@@ -1555,13 +1555,19 @@ export interface paths {
         put?: never;
         /**
          * Read it in another language
-         * @description The summary, points and actions in another language.
+         * @description The whole reading in another language — transcript included.
          *
-         *     The transcript is not translated — it is the record of what was said, in
-         *     the words it was said in.
+         *     The transcript used to be excluded, on the grounds that it is the record
+         *     of what was said and a translated one is a different document. That is
+         *     true and it was the wrong trade: somebody who does not read Telugu gets
+         *     nothing from a Telugu transcript, so the choice was never between the
+         *     real words and a translation, it was between a translation and an
+         *     unreadable page. The spoken words stay on the recording and the clients
+         *     keep them one tap away.
          *
-         *     Cached per language on the recording, so switching back and forth costs
-         *     one model call per language rather than one per look.
+         *     Cached per language on the recording — not per viewer — so nine people
+         *     reading one meeting in two languages cost two translations, and
+         *     switching back and forth costs nothing after the first look.
          */
         post: operations["translate_recording_v1_recordings__recording_id__translate_post"];
         delete?: never;

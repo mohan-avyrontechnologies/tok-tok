@@ -16,8 +16,10 @@ from functools import lru_cache
 from toktok.config import Settings, get_settings
 from toktok.core import languages
 from toktok.providers.anthropic import AnthropicLlmProvider
+from toktok.providers.chain import ChainedLlmProvider
 from toktok.providers.firebase import FirebasePushProvider
 from toktok.providers.google import GoogleLlmProvider, GoogleTranslationProvider
+from toktok.providers.groq import GroqLlmProvider
 from toktok.providers.interfaces import (
     AsrProvider,
     LlmProvider,
@@ -75,7 +77,18 @@ def get_llm_provider() -> LlmProvider:
         case "anthropic":
             return AnthropicLlmProvider(settings)
         case "google":
-            return GoogleLlmProvider(settings)
+            # Gemini first, Groq behind it when a key exists. The chain is
+            # built here rather than inside the Gemini adapter because a
+            # fallback across vendors is a composition decision, not
+            # something one vendor's client should know about.
+            #
+            # No key means no chain: `ChainedLlmProvider` with one provider
+            # would work, but a plain adapter is one fewer layer in every
+            # stack trace for a deployment that has not opted in.
+            gemini = GoogleLlmProvider(settings)
+            if not settings.groq_api_key:
+                return gemini
+            return ChainedLlmProvider([gemini, GroqLlmProvider(settings)])
         case driver:
             raise UnknownDriverError("LLM", driver)
 

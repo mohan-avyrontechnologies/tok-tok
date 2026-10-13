@@ -44,8 +44,10 @@ log = get_logger(__name__)
 #: Requests above this are logged at warning rather than info.
 #:
 #: One second, because that is roughly where a person stops believing they
-#: caused the thing that is happening. It is not an error — a cold start is
-#: slow and correct — so it is a warning and not an error either.
+#: caused the thing that is happening. A warning rather than an error: a
+#: slow request is usually something legitimate taking its time — a long
+#: recording, a model call — not a fault. Warm requests on this API answer
+#: in about 100ms, so anything over a second is worth a second look.
 SLOW_REQUEST_MS = 1000.0
 
 

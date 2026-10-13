@@ -29,6 +29,7 @@ from google.genai import types
 from toktok.config import Settings
 from toktok.core.errors import ProviderError
 from toktok.db.models import EMBEDDING_DIM
+from toktok.providers.budget import ProviderUnavailableError
 from toktok.providers.google import GoogleLlmProvider, _closed, _unit
 from toktok.providers.registry import get_llm_provider, reset_provider_cache
 
@@ -65,8 +66,12 @@ class FakeModels:
         self.raises = raises
         self.generate_kwargs: dict[str, Any] | None = None
         self.embed_kwargs: dict[str, Any] | None = None
+        # How many times the vendor was actually asked. The retry policy is
+        # only assertable against a count.
+        self.calls = 0
 
     async def generate_content(self, **kwargs: Any) -> Any:
+        self.calls += 1
         if self.raises:
             raise self.raises
         self.generate_kwargs = kwargs
@@ -281,8 +286,12 @@ class TestExtract:
     @pytest.mark.parametrize(
         ("status", "expected"),
         [
-            (401, "credentials"),
-            (403, "credentials"),
+            # 401 and 403 are not here any more: a key this vendor will not
+            # accept is unavailability, not a fault in somebody's message,
+            # and it is now raised as `ProviderUnavailableError` so the chain
+            # moves to the next provider. The 401 itself is in the
+            # `gemini.rejected` log line for whoever can act on it — which is
+            # not the person who sent the message. See the test below.
             (429, "busy"),
             (400, "Could not read"),
             # A model this key cannot reach gets its own sentence. It is the
@@ -299,6 +308,26 @@ class TestExtract:
 
         with pytest.raises(ProviderError, match=expected):
             await provider.extract(system="s", prompt="p", schema=SCHEMA)
+
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_a_key_this_vendor_will_not_take_moves_on(
+        self, provider_with: Any, status: int
+    ) -> None:
+        """A dead key should route around, not take the product down.
+
+        Raised once rather than retried — the key will not have recovered by
+        the second attempt — and as unavailability, which is the signal the
+        chain acts on. Told to the person as busyness, because they cannot
+        fix our credentials and the alternative is an error that blames
+        their message for our configuration.
+        """
+        provider, models = provider_with(FakeModels(raises=client_error(status)))
+
+        with pytest.raises(ProviderUnavailableError):
+            await provider.extract(system="s", prompt="p", schema=SCHEMA)
+        # Once. Asking a dead key six times is six calls to be told the same
+        # thing, and it spends the budget the next provider needs.
+        assert models.calls == 1
 
 
 class TestThinkingBudget:

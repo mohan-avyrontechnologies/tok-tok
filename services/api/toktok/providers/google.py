@@ -30,13 +30,10 @@ nothing anywhere to say so. That is why ``_unit`` exists.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
-import random
-import time
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, cast
 
 import pydantic
 from google import genai
@@ -48,6 +45,8 @@ from toktok.core import languages
 from toktok.core.errors import ProviderError
 from toktok.db.models import EMBEDDING_DIM
 from toktok.logging import get_logger
+from toktok.providers import budget
+from toktok.providers.budget import OVERLOADED_MESSAGE, ProviderUnavailableError, T
 from toktok.providers.interfaces import (
     Citation,
     GroundedAnswer,
@@ -202,86 +201,35 @@ def _grounding(response: Any) -> tuple[list[Citation], list[str]]:
 # ---------------------------------------------------------------------------
 # Riding out an overloaded model
 # ---------------------------------------------------------------------------
-# Every AI feature in this product went down at once, and none of the usual
-# suspects was responsible. The key was valid, the project was in good
-# standing, and the quota was untouched. Asked directly, Gemini said:
+# The retry policy, the backoff and the budget now live in `providers.budget`,
+# because they are shared with every other adapter and with the chain that
+# strings them together. One budget, not one each: three providers politely
+# waiting 45 seconds apiece is a two-minute spinner, not resilience.
 #
-#     503 UNAVAILABLE — "This model is currently experiencing high demand.
-#     Spikes in demand are usually temporary. Please try again later."
-#
-# Four attempts in five failed that way on `gemini-3.5-flash-lite`, while
-# `gemini-3.5-flash` answered every time on the same key in the same minute.
-# So the outage was one model being busy, and the app had no answer to it:
-# one attempt, no wait, a ProviderError, and a sentence in front of somebody
-# that read as though their request was wrong.
-#
-# Three things follow, in order of how much they help.
-
-T = TypeVar("T")
-
-#: What somebody is told when the model is simply busy.
-#:
-#: Worth getting right. "Gemini is unavailable" names a vendor the person
-#: has never heard of and implies their request failed; this says the system
-#: is busy, says it is temporary, and asks for the one thing that actually
-#: works — waiting a moment. No version of this should suggest they did
-#: something wrong, because they did not.
-OVERLOADED_MESSAGE = (
-    "Tok-Tok's AI is busy right now — that is temporary and nothing to do "
-    "with your message. Try again in a moment."
-)
-
-#: How many times a call is attempted before the fallback model is tried.
-#:
-#: Three, not more. These are overload errors, and a model that is busy now
-#: is usually busy a second later — past about three attempts the waiting
-#: costs more than it buys, and somebody is watching a spinner.
-MAX_ATTEMPTS = 3
-
-#: The longest this will spend trying before giving up, across every attempt
-#: and both models.
-#:
-#: Measured rather than guessed. During the outage, a failing call took
-#: anywhere from under a second (a fast 503) to the full 30-second client
-#: timeout (a 504). Three attempts on each of two models is therefore
-#: somewhere between a blink and two minutes, and two minutes is not a
-#: retry — it is a person deciding the app is broken and closing it.
-#:
-#: So the attempt count bounds the *calls* and this bounds the *waiting*.
-#: Whichever runs out first stops it.
-BUDGET_SECONDS = 45.0
-
-#: The first backoff, doubling each time: 0.5s, 1s, 2s.
-#:
-#: Short on purpose. Every caller of this is either a person waiting or a
-#: queued job behind a notification, and a minute of patient retrying is a
-#: minute of neither happening.
-BASE_BACKOFF_SECONDS = 0.5
-
-#: Added to each wait, at random, in the range [0, JITTER_SECONDS).
-#:
-#: Not decoration. A worker processing a backlog retries every job on the
-#: same schedule, so fixed backoff turns a queue into a volley arriving at
-#: the same instant — the one thing an overloaded model least needs. The
-#: jitter spreads them.
-JITTER_SECONDS = 0.4
+# What stays here is the part that is Gemini's: which of its errors are worth
+# asking again about, and the two models to ask in order.
 
 
 def _retryable(exc: BaseException) -> bool:
-    """Whether trying again could plausibly work.
+    """Whether asking Gemini again could plausibly work.
 
-    Two cases, and only two.
+    ``ServerError`` is its 5xx. The 503 that started all of this says "this
+    model is currently experiencing high demand" — nothing about the request
+    is wrong, and the same bytes often succeed a moment later.
 
-    ``ServerError`` is Gemini's 5xx. The 503 that prompted all this says
-    "This model is currently experiencing high demand" — nothing about the
-    request is wrong, and the same bytes sent again often succeed.
+    429 is rate limiting: a statement about timing rather than about the
+    request.
 
-    429 is rate limiting rather than a permanent refusal. Deliberately *not*
-    a daily quota distinction: the API returns the same status for both, and
-    the only honest difference is that one of them stops failing sooner.
+    Credentials are deliberately *not* here, and the distinction is worth
+    stating because it was got wrong once. A dead key should move the
+    product onto the next provider — but asking the same dead key six more
+    times first achieves nothing. "Retry this" and "fall through to the next
+    provider" are two decisions, and only the first belongs in this
+    function; the second is handled where the 4xx is turned into an error,
+    below.
 
-    Everything else is ours — a bad key, a malformed schema, a prompt that
-    was refused — and retrying it is paying twice for the same answer.
+    Everything else is ours. A malformed schema or a refused prompt fails
+    identically everywhere, and retrying is paying twice to be told so.
     """
     if isinstance(exc, genai_errors.ServerError):
         return True
@@ -290,70 +238,16 @@ def _retryable(exc: BaseException) -> bool:
 
 
 async def _attempt(call: Callable[[str], Awaitable[T]], model: str, fallback: str | None) -> T:
-    """Run ``call`` against ``model``, retrying overload, then ``fallback``.
+    """Ask Gemini, cheap model first, then the other one.
 
-    The fallback is the part worth explaining. Overload is per-model: when
-    this was written ``gemini-3.5-flash-lite`` returned 503 on four attempts
-    in five while ``gemini-3.5-flash`` answered every time, on the same key,
-    the same project and the same minute. A product that gives up in that
-    situation is choosing to be down while a working model sits next to it.
-
-    It is a fallback and not a replacement because the cheaper model is the
-    right default: the extra cost is paid only during an outage, which is
-    exactly when it is worth paying, and the moment the primary recovers
-    nothing is spent on it again.
-
-    Raised errors keep the *first* failure. The fallback failing too is far
-    less interesting than what the primary said.
+    The fallback is per-model because overload is per-model: measured during
+    one outage, flash-lite returned 503 on four attempts in five while flash
+    answered every time on the same key in the same minute. The cheaper
+    model stays the default and the dearer one is paid for only while the
+    first is unavailable.
     """
     models = [model] + ([fallback] if fallback and fallback != model else [])
-    first: BaseException | None = None
-    started = time.monotonic()
-
-    for index, candidate in enumerate(models):
-        for attempt in range(MAX_ATTEMPTS):
-            try:
-                return await call(candidate)
-            except Exception as exc:
-                if not _retryable(exc):
-                    raise
-                first = first or exc
-                spent = time.monotonic() - started
-                # Out of attempts on this model, or out of time altogether.
-                # The budget is checked here rather than before the call so
-                # that one attempt always happens: a request that arrives
-                # with the budget already spent should still be tried once.
-                last = attempt == MAX_ATTEMPTS - 1 or spent >= BUDGET_SECONDS
-                log.warning(
-                    "gemini.overloaded",
-                    model=candidate,
-                    attempt=attempt + 1,
-                    status=getattr(exc, "code", None),
-                    # Says what happens next, so a log of these reads as a
-                    # story rather than a repeated complaint.
-                    waited_seconds=round(spent, 1),
-                    next_step=(
-                        "fallback"
-                        if last and index + 1 < len(models)
-                        else "give up"
-                        if last
-                        else "retry"
-                    ),
-                )
-                if last:
-                    if spent >= BUDGET_SECONDS:
-                        # The budget covers the whole operation. Falling back
-                        # after it is spent would double the wait somebody has
-                        # already decided is too long.
-                        log.warning("gemini.budget_spent", seconds=round(spent, 1))
-                        raise ProviderError(OVERLOADED_MESSAGE) from first
-                    break
-                await asyncio.sleep(
-                    BASE_BACKOFF_SECONDS * (2**attempt) + random.random() * JITTER_SECONDS
-                )
-
-    assert first is not None
-    raise ProviderError(OVERLOADED_MESSAGE) from first
+    return await budget.attempt(call, models=models, retryable=_retryable, provider="google")
 
 
 class GoogleLlmProvider:
@@ -426,6 +320,15 @@ class GoogleLlmProvider:
             # the outside. It describes our request shape, not the text we
             # sent, which is why it is safe to keep here.
             log.warning("gemini.rejected", status=exc.code, detail=_detail(exc))
+            if exc.code in (401, 403):
+                # The request is fine and this vendor will not serve it,
+                # which is precisely what the chain exists to route around.
+                # Raised without retrying — the key will not have recovered
+                # by the second attempt — and as unavailability rather than
+                # as a sentence about credentials, because the person
+                # reading it cannot fix our key. `gemini.rejected` above
+                # carries the 401 for whoever can.
+                raise ProviderUnavailableError(OVERLOADED_MESSAGE) from exc
             raise ProviderError(self._message_for(exc.code)) from exc
         except genai_errors.ServerError as exc:
             log.warning("gemini.unavailable", status=exc.code)

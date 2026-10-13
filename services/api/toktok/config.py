@@ -307,6 +307,20 @@ class Settings(BaseSettings):
     # paying. Set it to the same value as `google_model` to disable the
     # fallback and fail instead.
     google_fallback_model: str = "gemini-3.5-flash"
+    # --- the free end of the chain ---
+    #
+    # Groq, behind both Gemini models. Absent key means the chain simply
+    # ends at Gemini — this is additive, and a deployment that has never
+    # heard of Groq behaves exactly as it did.
+    #
+    # The model is the only one on Groq's documented lineup that does both
+    # vision and schema-constrained JSON, so "cheapest that supports vision
+    # and structured output" has one candidate rather than a shortlist.
+    # Settable because Groq's lineup moves often and that should be a
+    # dashboard change rather than a deploy.
+    groq_api_key: str = ""
+    groq_model: str = "qwen/qwen3.8-27b"
+    groq_timeout_seconds: float = 30.0
     # Embeddings are a separate lineage and this one is still current. It also
     # cannot be changed casually: `document_chunks.embedding` is Vector(1536),
     # and a model with a different width means re-embedding every document.

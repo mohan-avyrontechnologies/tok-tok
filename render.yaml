@@ -42,7 +42,16 @@ services:
   - type: web
     name: toktok-api
     runtime: docker
-    plan: free
+    # Starter, not free, and that is a correctness setting rather than a
+    # comfort one. A free instance sleeps after fifteen minutes idle and its
+    # first request afterwards was measured at 72 seconds to first byte —
+    # against ~100ms warm. No amount of query tuning hides that, and the
+    # phone's first chat open of the day pays it every time.
+    #
+    # Left as `free` here, a blueprint re-sync would quietly downgrade the
+    # service and the symptom would be the performance report all over
+    # again, with nothing in the diff to explain it.
+    plan: starter
     region: singapore        # nearest to India, where the users are
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -54,6 +63,18 @@ services:
       # driver prefix and strips the `sslmode`/`channel_binding` parameters
       # that asyncpg rejects, so the value copied out of the Neon dashboard
       # works without being hand-edited first.
+      #
+      # Use the **pooled** host: `ep-….-pooler.<region>.aws.neon.tech`. It
+      # is PgBouncer in transaction mode, which `db/session.py` detects by
+      # that `-pooler.` in the hostname and responds to by turning off both
+      # prepared-statement caches — SQLAlchemy's and asyncpg's. Without
+      # that, queries fail intermittently under load with
+      # `prepared statement "__asyncpg_stmt_1__" does not exist`, and never
+      # on a developer's machine, which talks to Postgres directly.
+      #
+      # The direct endpoint still works and skips that handling. The pooler
+      # is worth having because a 0.25 CU compute runs out of connections
+      # long before it runs out of CPU.
       - key: TOKTOK_DATABASE_URL
         sync: false
       # The internal URL of a Key Value instance created in the *same region*

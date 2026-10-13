@@ -9416,7 +9416,7 @@
     },
     "/v1/recordings/{recording_id}/translate": {
       "post": {
-        "description": "The summary, points and actions in another language.\n\nThe transcript is not translated — it is the record of what was said, in\nthe words it was said in.\n\nCached per language on the recording, so switching back and forth costs\none model call per language rather than one per look.",
+        "description": "The whole reading in another language — transcript included.\n\nThe transcript used to be excluded, on the grounds that it is the record\nof what was said and a translated one is a different document. That is\ntrue and it was the wrong trade: somebody who does not read Telugu gets\nnothing from a Telugu transcript, so the choice was never between the\nreal words and a translation, it was between a translation and an\nunreadable page. The spoken words stay on the recording and the clients\nkeep them one tap away.\n\nCached per language on the recording — not per viewer — so nine people\nreading one meeting in two languages cost two translations, and\nswitching back and forth costs nothing after the first look.",
         "operationId": "translate_recording_v1_recordings__recording_id__translate_post",
         "parameters": [
           {

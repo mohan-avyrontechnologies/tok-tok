@@ -22,15 +22,58 @@ _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
+def _pooled(url: str) -> bool:
+    """Whether this URL points at a transaction pooler rather than Postgres.
+
+    Neon spells it in the hostname — `…-pooler.…` — and the distinction is
+    not cosmetic. The pooler is PgBouncer in *transaction* mode, where a
+    connection is handed to a different client between transactions.
+
+    asyncpg prepares statements and caches them per connection, which is a
+    good optimisation against a real backend and a bug against a pooler: the
+    statement is prepared on one server, the next transaction lands on
+    another, and the query fails with `prepared statement "__asyncpg_stmt_1__"
+    does not exist`. Intermittently, under load, and never on a developer's
+    machine — which talks to Postgres directly.
+    """
+    return "-pooler." in url
+
+
 def init_engine(settings: Settings) -> AsyncEngine:
     global _engine, _session_factory
     if _engine is None:
+        # Caching prepared statements is only safe when the connection is
+        # ours for the length of the session. Through a transaction pooler
+        # it is not, so both layers that cache are turned off: SQLAlchemy's
+        # asyncpg dialect keeps its own cache, and asyncpg keeps another.
+        pooled = _pooled(settings.database_url)
         _engine = create_async_engine(
             settings.database_url,
             echo=settings.db_echo,
             pool_size=settings.db_pool_size,
             max_overflow=settings.db_max_overflow,
             pool_pre_ping=True,
+            **(
+                {
+                    "connect_args": {
+                        # SQLAlchemy's asyncpg dialect prepares every
+                        # statement and caches the prepared objects per
+                        # connection, 100 of them by default. Its own
+                        # documentation calls this a DBAPI argument rather
+                        # than a dialect one, which is why it goes here and
+                        # not beside `pool_size` — passed there it is
+                        # rejected outright, which is at least a loud
+                        # failure.
+                        "prepared_statement_cache_size": 0,
+                        # And asyncpg's own cache underneath it. Two layers,
+                        # two switches; turning off only the first leaves
+                        # the driver still preparing.
+                        "statement_cache_size": 0,
+                    }
+                }
+                if pooled
+                else {}
+            ),
         )
         _session_factory = async_sessionmaker(_engine, expire_on_commit=False, autoflush=False)
     return _engine

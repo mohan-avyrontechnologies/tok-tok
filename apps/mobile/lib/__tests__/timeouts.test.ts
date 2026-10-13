@@ -6,16 +6,22 @@
  *
  * The thing worth pinning is the *value*. Nothing in this product set a
  * timeout on anything, and the obvious fix — ten seconds, like any sane
- * API — would have been worse than none: the API sleeps, a cold start was
+ * API — would have been worse than none: the API slept, a cold start was
  * measured at 72 seconds, and a ten-second abort would cancel perfectly
  * good requests *after* the server had committed the write. Retrying then
- * produces two reminders. So the bound is a liveness bound, not a latency
- * budget, and a future tightening of it should fail this file.
+ * produces two reminders.
+ *
+ * The API has since moved to a plan that does not sleep, so that 72 seconds
+ * is history rather than a live constraint. The assertion stays, and so
+ * does the number: the bound is a liveness bound rather than a latency
+ * budget, the cost of it being too short is a duplicate reminder, and
+ * tightening it should be a decision somebody takes on purpose — which is
+ * exactly what failing this file makes it.
  */
 
 import { SAVE_TIMEOUT_MS, timedOut, timeoutSignal } from '@toktok/contracts';
 
-/** What a cold start on the deployed plan actually took, measured. */
+/** What a cold start took on the plan this was chosen against, measured. */
 const MEASURED_COLD_START_MS = 72_000;
 
 describe('how long a write may take', () => {

@@ -451,15 +451,16 @@ export function useReminders(): ReminderFlow {
     //
     // This phone can ring on its own; the server call is what makes the
     // reminder exist on every *other* device. Doing them in this order is
-    // what makes a lost request cost a row rather than a reminder — and a
-    // lost request is the ordinary case here, because the API sleeps and a
-    // cold start outlasts somebody's patience with a spinner.
+    // what makes a lost request cost a row rather than a reminder. Less
+    // common now that the API no longer sleeps — a warm request answers in
+    // about 100ms — but a phone on a train still loses requests, and the
+    // ordering costs nothing when nothing goes wrong.
     const localAlarm = await alarms.scheduleLocally(cleaned, preview.due_at);
 
-    // Bounded, where nothing in this app was before. Ninety seconds is
-    // longer than the 72-second cold start that was measured, so a slow
-    // server still succeeds; what it stops is a request that has died
-    // leaving the screen on "saving" for ever.
+    // Bounded, where nothing in this app was before. Ninety seconds was
+    // chosen against a 72-second cold start that no longer happens; it
+    // stays because what it exists to stop is a request that has died
+    // leaving the screen on "saving" for ever, and that is unchanged.
     const deadline = timeoutSignal(SAVE_TIMEOUT_MS);
 
     try {
