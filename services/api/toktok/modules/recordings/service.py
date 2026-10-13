@@ -71,6 +71,35 @@ _TRANSCRIBE = (
     "a passage is inaudible, write [inaudible] rather than guessing."
 )
 
+#: The transcript, translated turn by turn.
+#:
+#: Separate from `SUMMARY_SCHEMA` and a separate call, because the two have
+#: nothing in common but the language they are going into. A summary is four
+#: sentences; a transcript is an hour of talking, and asking for both at once
+#: means the long one decides the token budget for the short one.
+#:
+#: Turn by turn rather than as one block, so the speaker labels and
+#: timestamps survive. Translating the flattened text would produce a wall of
+#: prose with the turns dissolved into it — unreadable next to an audio
+#: player, where the point is to follow along.
+TRANSCRIPT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "segments": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Each turn translated, in the same order and the same number. "
+                "One entry in, one entry out — these line up with speaker "
+                "labels and timestamps that are not being sent to you, and a "
+                "list of a different length silently reattributes every turn "
+                "after the gap to the wrong person."
+            ),
+        }
+    },
+    "required": ["segments"],
+}
+
 SUMMARY_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -373,17 +402,94 @@ class RecordingService:
         )
         return recording
 
+    async def _translate_segments(
+        self, recording: Recording, language: str
+    ) -> list[dict[str, str]] | None:
+        """The transcript's turns, translated, or None if that could not be done.
+
+        Returns None rather than raising, and that is the whole shape of the
+        decision: the summary has already been translated by the time this
+        runs, and losing it because an hour of talking would not fit through
+        a model is a bad trade. A missing transcript translation shows the
+        spoken words instead — the previous behaviour, which was never
+        unusable, only unreadable to somebody who does not speak the
+        language.
+
+        The count check is load-bearing. These entries line up positionally
+        with speaker labels and timestamps that are deliberately not sent to
+        the model, so a list of the wrong length does not mangle a sentence,
+        it reattributes every turn after the gap to the wrong person. A
+        meeting where the wrong person appears to have agreed to something is
+        worse than one nobody can read.
+        """
+        turns = list(recording.segments or [])
+        if not turns:
+            return None
+
+        try:
+            result = await self.llm.extract(
+                system=_translate_system(language),
+                prompt=json.dumps(
+                    {"segments": [str(turn.get("text") or "") for turn in turns]},
+                    ensure_ascii=False,
+                ),
+                schema=TRANSCRIPT_SCHEMA,
+                # An hour of conversation. Generous, because the failure mode
+                # of being too small is a transcript that stops mid-meeting.
+                max_tokens=16384,
+            )
+        except Exception as exc:
+            log.warning(
+                "recordings.transcript_not_translated",
+                recording_id=recording.id,
+                language=language,
+                error=type(exc).__name__,
+            )
+            return None
+
+        translated = result.data.get("segments")
+        if not isinstance(translated, list) or len(translated) != len(turns):
+            log.warning(
+                "recordings.transcript_misaligned",
+                recording_id=recording.id,
+                language=language,
+                sent=len(turns),
+                received=len(translated) if isinstance(translated, list) else None,
+            )
+            return None
+
+        # Speaker and timestamp from the original, words from the
+        # translation. The model never saw the labels, so it cannot have
+        # changed them.
+        return [
+            {
+                "start": str(turn.get("start") or ""),
+                "speaker": str(turn.get("speaker") or ""),
+                "text": str(text),
+            }
+            for turn, text in zip(turns, translated, strict=True)
+        ]
+
     async def translate(self, *, owner_id: str, recording_id: str, language: str) -> Recording:
-        """The same reading, in another language.
+        """The same recording, read in another language.
 
-        Only the short parts — summary, key points, action items. The
-        transcript stays in the words it was spoken in, because that is what a
-        transcript is for; a translated one is a different document and
-        pretending otherwise is how a quote gets attributed to somebody who
-        never said it.
+        The transcript included, which reverses what this used to do. The
+        argument against was that a translated transcript is a different
+        document and that is how a quote gets attributed to somebody who
+        never said it — true, and not the point. Somebody who cannot read
+        Telugu gets nothing at all from a Telugu transcript, so the choice
+        was never "the real words or a translation of them", it was "a
+        translation or an unreadable page". The real words are still one tap
+        away, which is the part that answers the original objection.
 
-        Cached on the row. A person comparing two languages flips between them
-        several times, and each flip would otherwise be a model call.
+        Two calls rather than one, because a summary is four sentences and a
+        transcript is an hour of talking. Sharing a request would let the
+        long one decide the token budget for the short one, and a truncated
+        summary is worse than a slow one.
+
+        Cached on the row, per language, not per viewer: nine people reading
+        one meeting in two languages cost two translations. A person flipping
+        between languages to compare pays for each language once.
         """
         recording = await self.get(owner_id=owner_id, recording_id=recording_id)
         if recording.status != "ready" or not recording.summary:
@@ -412,6 +518,13 @@ class RecordingService:
             raise ValidationError(f"That could not be translated ({type(exc).__name__}).") from exc
 
         data = result.data
+
+        # The transcript, in its own call. Failure here is not failure of the
+        # whole translation: the summary is the part most people read, and a
+        # transcript that could not be translated falls back to the spoken
+        # words — which is exactly what used to be shown always.
+        segments = await self._translate_segments(recording, language)
+
         # Reassigned rather than mutated: SQLAlchemy does not see an in-place
         # change to a JSONB dict, and the write would be silently dropped.
         recording.translations = {
@@ -422,6 +535,9 @@ class RecordingService:
                 "action_items": [
                     item for item in (data.get("action_items") or []) if isinstance(item, dict)
                 ],
+                # Absent when the transcript could not be translated, which
+                # the clients read as "show the spoken words".
+                **({"segments": segments} if segments is not None else {}),
             },
         }
         await self.db.flush()

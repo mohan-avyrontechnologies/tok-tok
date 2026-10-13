@@ -58,6 +58,11 @@ export interface Reading {
   summary: string;
   key_points: string[];
   action_items: ActionItem[];
+  // The transcript, turn by turn. Optional because a translation can be made
+  // without it — an hour of talking does not always fit through a model, and
+  // losing the summary over that would be the wrong trade. Absent means
+  // "show the words that were spoken".
+  segments?: Segment[];
 }
 
 export type Stage = 'idle' | 'recording' | 'saving';

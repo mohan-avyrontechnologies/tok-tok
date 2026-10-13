@@ -504,8 +504,22 @@ function Detail({
       summary: translated?.summary ?? recording.summary ?? '',
       key_points: translated?.key_points ?? recording.key_points ?? [],
       action_items: translated?.action_items ?? recording.action_items ?? [],
+      // The transcript follows the reader's language too, which it did not
+      // used to. Falls back to the spoken words whenever there is no
+      // translation — not yet fetched, or too long to translate — which is
+      // the behaviour that used to be the only behaviour.
+      segments: translated?.segments ?? recording.segments ?? [],
     };
   }, [recording, shown]);
+
+  // Whether the transcript on screen is a rendering rather than the words
+  // that were spoken. Drives the toggle, and is false when `shown` is the
+  // language it was recorded in, so the control never offers to show the
+  // original of the original.
+  const transcriptIsTranslated = Boolean(recording.translations?.[shown]?.segments);
+  const [spokenTranscript, setSpokenTranscript] = useState(false);
+  const segments =
+    spokenTranscript || !transcriptIsTranslated ? (recording.segments ?? []) : reading.segments;
 
   const hasVoice = voices.some((tag) => tag.split('-')[0] === shown.split('-')[0]);
 
@@ -787,9 +801,18 @@ function Detail({
 
         <TrackedRoster recordingId={recording.id} />
 
-        {recording.segments?.length ? (
+        {segments.length ? (
           <Section title="Transcript">
-            {recording.segments.map((segment, index) => (
+            {/* The words as they were spoken, one tap away — offered only
+                when what is on screen is a translation of them. */}
+            {transcriptIsTranslated && (
+              <Pressable onPress={() => setSpokenTranscript((value) => !value)} hitSlop={8}>
+                <Text style={[typeScale.caption, { color: theme.color.accent }]}>
+                  {spokenTranscript ? 'Show translation' : 'Show original'}
+                </Text>
+              </Pressable>
+            )}
+            {segments.map((segment, index) => (
               <View key={index} style={{ gap: 2 }}>
                 {(segment.speaker || segment.start) && (
                   <Text

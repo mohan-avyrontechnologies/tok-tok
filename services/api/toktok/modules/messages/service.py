@@ -405,9 +405,7 @@ class MessageService:
         # rendering of them. One hop fewer and a better answer: a round trip
         # back to Telugu would reconstruct a sentence we are still holding.
         for message in out:
-            if message.original_body and languages.same_language(
-                message.original_language, reader
-            ):
+            if message.original_body and languages.same_language(message.original_language, reader):
                 message.translated_body = message.original_body
 
         wanted = [

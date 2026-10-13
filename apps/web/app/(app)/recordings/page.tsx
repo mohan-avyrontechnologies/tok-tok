@@ -286,8 +286,21 @@ function Detail({
       summary: translated?.summary ?? recording.summary ?? '',
       key_points: translated?.key_points ?? recording.key_points ?? [],
       action_items: translated?.action_items ?? recording.action_items ?? [],
+      // The transcript follows the reader's language too, which it did not
+      // used to. Falls back to the spoken words when there is no translation
+      // — not fetched yet, or too long to translate — which is the behaviour
+      // that used to be the only behaviour.
+      segments: translated?.segments ?? recording.segments ?? [],
     };
   }, [recording, shown]);
+
+  // Whether what is on screen is a rendering rather than the spoken words.
+  // False when `shown` is the recorded language, so the control never offers
+  // to show the original of the original.
+  const transcriptIsTranslated = Boolean(recording.translations?.[shown]?.segments);
+  const [spokenTranscript, setSpokenTranscript] = useState(false);
+  const segments =
+    spokenTranscript || !transcriptIsTranslated ? (recording.segments ?? []) : reading.segments;
 
   const chooseLanguage = useCallback(
     async (tag: string) => {
@@ -605,11 +618,24 @@ function Detail({
 
       <Roster recordingId={recording.id} />
 
-      {!!recording.segments?.length && (
+      {!!segments.length && (
         <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-semibold text-ink">Transcript</h2>
+          <div className="flex items-baseline gap-3">
+            <h2 className="text-sm font-semibold text-ink">Transcript</h2>
+            {/* The words as they were spoken, one click away — offered only
+                when what is on screen is a translation of them. */}
+            {transcriptIsTranslated && (
+              <button
+                type="button"
+                onClick={() => setSpokenTranscript((value) => !value)}
+                className="text-xs text-[var(--ink-soft)] underline-offset-2 hover:underline"
+              >
+                {spokenTranscript ? 'Show translation' : 'Show original'}
+              </button>
+            )}
+          </div>
           <div className="flex flex-col gap-2">
-            {recording.segments.map((segment, index) => (
+            {segments.map((segment, index) => (
               <p key={index} className="flex gap-3 text-sm">
                 <span className="w-24 shrink-0 text-xs tabular-nums text-ink-soft">
                   {[segment.start, segment.speaker].filter(Boolean).join(' ')}

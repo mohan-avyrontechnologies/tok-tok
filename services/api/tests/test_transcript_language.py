@@ -1,0 +1,116 @@
+"""The transcript, in the language the reader chose.
+
+This reverses an argument the code itself used to make. The transcript was
+excluded from translation on the grounds that it is the record of what was
+said, and that a translated one is a different document — "how a quote gets
+attributed to somebody who never said it".
+
+That is true, and it was the wrong trade. Somebody who does not read Telugu
+gets nothing at all from a Telugu transcript, so the choice was never
+between the real words and a translation of them; it was between a
+translation and an unreadable page. The spoken words stay on the recording
+and both clients keep them one tap away, which is what actually answers the
+original objection.
+
+What these pin is mostly the ways the new behaviour can go wrong quietly.
+A translation that comes back the wrong length does not mangle a sentence —
+it reattributes every turn after the gap to the wrong speaker, which is a
+meeting where the wrong person appears to have agreed to something. And a
+transcript too long to translate must cost the transcript, never the
+summary.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from toktok.modules.recordings.service import TRANSCRIPT_SCHEMA
+
+SERVICE = (
+    Path(__file__).resolve().parents[1] / "toktok" / "modules" / "recordings" / "service.py"
+).read_text(encoding="utf-8")
+
+#: The helper, from its def to the start of the next one. Sliced by the
+#: following definition rather than by a character count, which silently
+#: truncated this and made a test pass against the half it could see.
+SEGMENTS_HELPER = SERVICE.split("async def _translate_segments")[1].split(
+    chr(10) + "    async def "
+)[0]
+
+
+class TestTheTranscriptIsTranslated:
+    def test_there_is_a_schema_for_it(self) -> None:
+        assert TRANSCRIPT_SCHEMA["required"] == ["segments"]
+
+    def test_it_asks_turn_by_turn_rather_than_as_one_block(self) -> None:
+        # Translating the flattened text would give a wall of prose with the
+        # turns dissolved into it — unreadable beside an audio player, where
+        # the whole point is following along.
+        assert TRANSCRIPT_SCHEMA["properties"]["segments"]["type"] == "array"  # type: ignore[index]
+
+    def test_the_schema_warns_about_the_count(self) -> None:
+        description = TRANSCRIPT_SCHEMA["properties"]["segments"]["description"]  # type: ignore[index]
+        assert "same number" in description
+        assert "wrong person" in description
+
+    def test_it_is_a_separate_call_from_the_summary(self) -> None:
+        # A summary is four sentences and a transcript is an hour of talking.
+        # Sharing a request lets the long one decide the token budget for the
+        # short one, and a truncated summary is worse than a slow one.
+        assert "_translate_segments" in SERVICE
+        assert "max_tokens=16384" in SERVICE
+
+
+class TestWhenItCannotBeDone:
+    def test_a_failed_transcript_does_not_lose_the_summary(self) -> None:
+        # The summary has already been translated by the time the transcript
+        # is attempted. Raising here would throw it away to report a failure
+        # in the part most people do not read.
+        assert "return None" in SEGMENTS_HELPER
+        assert "recordings.transcript_not_translated" in SEGMENTS_HELPER
+
+    def test_a_misaligned_translation_is_refused_whole(self) -> None:
+        # Not "use what lines up". The entries are positional against speaker
+        # labels the model never saw, so a short list silently reattributes
+        # every later turn rather than dropping one.
+        assert "len(translated) != len(turns)" in SEGMENTS_HELPER
+        assert "recordings.transcript_misaligned" in SEGMENTS_HELPER
+
+    def test_the_labels_come_from_the_original(self) -> None:
+        # Speaker and timestamp are taken from the recording, never from the
+        # model's answer — it was not sent them and cannot have changed them.
+        assert 'turn.get("speaker")' in SEGMENTS_HELPER
+        assert 'turn.get("start")' in SEGMENTS_HELPER
+        assert "strict=True" in SEGMENTS_HELPER, (
+            "a length mismatch would be silently truncated by zip"
+        )
+
+
+class TestTheCostIsBounded:
+    def test_nothing_is_translated_into_the_language_it_is_in(self) -> None:
+        assert "if language == recording.language or language in recording.translations:" in SERVICE
+
+    def test_the_result_is_cached_on_the_row(self) -> None:
+        # Per language, not per viewer: nine people reading one meeting in
+        # two languages cost two translations, and flipping between them
+        # after that costs nothing.
+        assert "recording.translations = {" in SERVICE
+        assert '**({"segments": segments} if segments is not None else {})' in SERVICE
+
+
+class TestTheOldArgumentIsAnswered:
+    def test_the_spoken_words_are_still_stored(self) -> None:
+        # The objection was that a translated transcript misattributes
+        # quotes. It is answered by keeping the original rather than by
+        # refusing to translate — nothing here overwrites `segments`.
+        assert "recording.segments = " not in SERVICE.split("async def translate")[1]
+
+    def test_both_clients_offer_the_original(self) -> None:
+        root = Path(__file__).resolve().parents[3] / "apps"
+        for path in [
+            root / "mobile" / "app" / "(app)" / "recordings.tsx",
+            root / "web" / "app" / "(app)" / "recordings" / "page.tsx",
+        ]:
+            source = path.read_text(encoding="utf-8")
+            assert "transcriptIsTranslated" in source, f"{path.name} shows no way back"
+            assert "Show original" in source, f"{path.name} has no control for it"
