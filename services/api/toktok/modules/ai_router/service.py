@@ -382,7 +382,22 @@ class VoiceRoutingService:
             transcript=transcript,
             language=extracted.language,
             intent=extracted.intent,
-            message_body=extracted.message_body,
+            # English is what gets stored and sent — one canonical rendering,
+            # so every other language is produced from the same text. The
+            # spoken words go beside it, not instead of it.
+            #
+            # `or extracted.message_body` because the rule-based extractor
+            # supplies no English rendering: its input was already Latin and
+            # there is nothing to convert. Falling back to the spoken form
+            # keeps that path working exactly as it did.
+            message_body=extracted.message_body_english or extracted.message_body,
+            message_body_original=(
+                extracted.message_body
+                if extracted.message_body_english
+                and extracted.message_body
+                and extracted.message_body_english != extracted.message_body
+                else None
+            ),
             candidates=self._evidence(extracted, resolutions),
             chosen_ids=[
                 r.best.candidate.target_id
@@ -453,6 +468,7 @@ class VoiceRoutingService:
             recipients=spoken,
             recipients_latin=latin,
             message_body=str(data.get("message_body") or ""),
+            message_body_english=str(data.get("message_body_english") or ""),
             language=str(data.get("language") or language),
             reason=f"extracted by {result.model}",
         )

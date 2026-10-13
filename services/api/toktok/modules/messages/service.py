@@ -76,6 +76,8 @@ class MessageService:
         voice: VoiceNoteInput | None = None,
         routing_id: str | None = None,
         language: str | None = None,
+        original_body: str | None = None,
+        original_language: str | None = None,
     ) -> tuple[MessageOut, bool]:
         """Return the message and whether it was newly created."""
         await self.conversations.require_can_post(conversation_id, sender_id)
@@ -156,6 +158,13 @@ class MessageService:
             body=body,
             reply_to_id=reply_to_id,
             language=declared,
+            # What was actually said, when `body` is a rendering of it. Only
+            # a spoken message has one; a typed message's own words are in
+            # `body` already.
+            original_body=(original_body or "").strip() or None,
+            original_language=(
+                languages.normalise(original_language) if original_language else None
+            ),
             # Set when the AI router delivered this rather than the user
             # typing it. Undo needs to find exactly these messages, and the
             # audit trail needs to point at them.
@@ -391,11 +400,22 @@ class MessageService:
         reader = languages.normalise(
             await self.db.scalar(select(User.preferred_language).where(User.id == user_id))
         )
+        # Somebody reading in the language the message was *spoken* in gets
+        # the words that were actually said, not a translation of the English
+        # rendering of them. One hop fewer and a better answer: a round trip
+        # back to Telugu would reconstruct a sentence we are still holding.
+        for message in out:
+            if message.original_body and languages.same_language(
+                message.original_language, reader
+            ):
+                message.translated_body = message.original_body
+
         wanted = [
             message.id
             for message in out
             if message.body
             and message.language
+            and not message.translated_body
             and not languages.same_language(message.language, reader)
         ]
         if not wanted:
@@ -409,7 +429,10 @@ class MessageService:
         )
         rendered: dict[str, str] = {str(message_id): str(text) for message_id, text in rows.all()}
         for message in out:
-            message.translated_body = rendered.get(message.id)
+            # `or` rather than assignment: the loop above may already have
+            # served the spoken original to a reader of that language, and a
+            # cached translation must not overwrite the real words.
+            message.translated_body = message.translated_body or rendered.get(message.id)
 
     async def _to_out_full(self, message: Message) -> MessageOut:
         """Message plus whatever is attached to it."""
@@ -463,6 +486,8 @@ class MessageService:
             body=message.body,
             reply_to_id=message.reply_to_id,
             language=message.language,
+            original_body=message.original_body,
+            original_language=message.original_language,
             created_at=message.created_at,
             edited_at=message.edited_at,
             deleted_at=message.deleted_at,

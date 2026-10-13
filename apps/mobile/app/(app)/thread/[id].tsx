@@ -808,12 +808,18 @@ function Bubble({
   // in, or the translation has not landed yet — which is the common case for
   // a second after a message arrives, and exactly why nothing waits for it.
   const rendered = message.translated_body ?? null;
-  const shown = original ? (message.body ?? '') : (translation ?? rendered ?? message.body ?? '');
-  // Only worth offering when the two actually differ. A rendering identical
-  // to the original is a tap that appears to do nothing.
-  const hasOtherWording = Boolean(
-    (translation ?? rendered) && (translation ?? rendered) !== (message.body ?? ''),
-  );
+
+  // What the person actually said, which is not always `body`.
+  //
+  // A spoken message is stored canonically in English so every language is
+  // produced from one agreed text — so for those, `body` is itself a
+  // rendering and the real sentence is `original_body`. For a typed message
+  // there is no such distinction and `body` is the original.
+  const spoken = message.original_body ?? message.body ?? '';
+  const shown = original ? spoken : (translation ?? rendered ?? message.body ?? '');
+  // Only worth offering when there is something different to show. A
+  // rendering identical to the original is a tap that appears to do nothing.
+  const hasOtherWording = shown !== spoken;
 
   /**
    * What a long press offers.

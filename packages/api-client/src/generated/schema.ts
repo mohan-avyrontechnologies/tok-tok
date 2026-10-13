@@ -2546,6 +2546,10 @@ export interface components {
             meta?: {
                 [key: string]: unknown;
             };
+            /** Original Body */
+            original_body?: string | null;
+            /** Original Language */
+            original_language?: string | null;
             /** Reply To Id */
             reply_to_id: string | null;
             /** Sender Id */

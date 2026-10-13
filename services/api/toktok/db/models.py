@@ -369,6 +369,21 @@ class Message(Base, TimestampMixin):
     # value of declaring it is the case that needs no model at all: a message
     # already in the reader's language.
     language: Mapped[str | None] = mapped_column(String(16))
+    # What was actually said, when `body` is a rendering of it rather than
+    # the thing itself.
+    #
+    # Only voice messages have these. A spoken message is stored canonically
+    # in English — one agreed original, so every other language is produced
+    # from the same text rather than each reader getting a translation of a
+    # translation — and this is the sentence the person really spoke.
+    #
+    # Null for everything typed, and that is not a gap. Somebody who types in
+    # Telugu already has their own words in `body`; copying them here would
+    # make the column mean two different things, and `original_body IS NOT
+    # NULL` is precisely the question both the API and the translation worker
+    # need to ask: is the stored body a rendering?
+    original_body: Mapped[str | None] = mapped_column(Text)
+    original_language: Mapped[str | None] = mapped_column(String(16))
     # Set when this message was delivered by the AI router rather than typed.
     routing_id: Mapped[str | None] = mapped_column(String(ID_LENGTH), index=True)
     # Payload for type='system': {"event": "member_added", "actor": id,
@@ -683,6 +698,12 @@ class AiRouting(Base, TimestampMixin):
     language: Mapped[str | None] = mapped_column(String(16))
     intent: Mapped[str | None] = mapped_column(String(32))
     message_body: Mapped[str | None] = mapped_column(Text)
+    # The same message in the words it was spoken in, when those differ.
+    # Kept on the routing row as well as on the message because this is the
+    # audit record of what the model was given and what it produced — and the
+    # two legitimately diverge, since the message can be edited before it is
+    # sent.
+    message_body_original: Mapped[str | None] = mapped_column(Text)
     # Every candidate the resolver scored, with its per-signal breakdown.
     # Keeping the losers is what lets us debug a misroute after the fact.
     candidates: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)

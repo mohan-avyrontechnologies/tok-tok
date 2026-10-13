@@ -72,6 +72,7 @@ async def _deliver(
     routing: AiRouting,
     user_id: str,
     body: str,
+    original_body: str | None,
     target_ids: list[str],
     auto_sent: bool,
 ) -> RoutingDelivery:
@@ -113,11 +114,13 @@ async def _deliver(
             message_id=None,
             body=body,
             routing_id=routing.id,
-            # What the recogniser heard, not what the sender's profile says.
-            # Somebody reading Tok-Tok in English may still speak Telugu, and
-            # this is the one place that knows which actually happened — every
-            # other reader's copy is translated from it.
-            language=routing.language,
+            # The body is English, canonically, so `language` says so. The
+            # recogniser's answer describes `original_body` instead — which is
+            # what lets a Telugu reader be shown the words that were really
+            # spoken rather than a round trip back through English.
+            language=None if original_body else routing.language,
+            original_body=original_body,
+            original_language=routing.language if original_body else None,
         )
         await broadcast_message_new(sio, message)
         # The line this path never had. Without it a spoken message reached
@@ -244,6 +247,7 @@ async def send_routing(
         routing=routing,
         user_id=user_id,
         body=routing.message_body or "",
+        original_body=routing.message_body_original,
         target_ids=list(routing.chosen_ids),
         auto_sent=True,
     )
@@ -271,6 +275,11 @@ async def confirm_routing(
     )
     if body.message_body is not None:
         routing.message_body = body.message_body
+        # They rewrote it, so it is theirs now and not a rendering of
+        # anything. Keeping the old original beside an edited body would
+        # offer "Show original" and reveal a sentence that no longer
+        # corresponds to what is on screen.
+        routing.message_body_original = None
 
     delivery = await _deliver(
         db=db,
@@ -280,6 +289,7 @@ async def confirm_routing(
         routing=routing,
         user_id=user_id,
         body=routing.message_body or "",
+        original_body=routing.message_body_original,
         target_ids=chosen,
         auto_sent=False,
     )

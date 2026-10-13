@@ -75,6 +75,16 @@ class MessageOut(BaseModel):
     # `body` is always the original. This is the rendering, and the client
     # shows it with the original one tap away.
     translated_body: str | None = None
+    # What the speaker actually said, when `body` is a rendering of it.
+    #
+    # Only voice messages have this. A spoken message is stored canonically
+    # in English so that every language is produced from one agreed text, and
+    # this is the sentence that was really spoken — what "Show original"
+    # reveals.
+    #
+    # Null for everything typed, where `body` already is the original.
+    original_body: str | None = None
+    original_language: str | None = None
     attachments: list[AttachmentOut] = Field(default_factory=list)
     voice: VoiceNoteOut | None = None
     # Set when reading this message found a commitment in it. Null

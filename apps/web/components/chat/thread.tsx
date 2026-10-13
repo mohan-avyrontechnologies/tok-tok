@@ -564,6 +564,10 @@ function Bubble({
   // Per-bubble and not remembered: "show me the original of this one" is a
   // glance, not a setting.
   const [original, setOriginal] = useState(false);
+  // What the person actually said. A spoken message is stored canonically in
+  // English, so for those `body` is itself a rendering and the real sentence
+  // is `original_body`; a typed message has no such distinction.
+  const spoken = message.original_body ?? message.body ?? '';
   if (message.deleted_at) {
     return (
       <div className={`flex ${mine ? "justify-end" : "justify-start"} py-0.5`}>
@@ -601,7 +605,7 @@ function Bubble({
         ))}
         {message.body && (
           <p className="whitespace-pre-wrap break-words">
-            {original ? message.body : (translation ?? message.translated_body ?? message.body)}
+            {original ? spoken : (translation ?? message.translated_body ?? message.body)}
           </p>
         )}
         {/* The words as they were written, one click away. Shown only when
@@ -609,8 +613,7 @@ function Bubble({
             original makes this a control that appears to do nothing. */}
         {!mine &&
           !message.deleted_at &&
-          (translation ?? message.translated_body) &&
-          (translation ?? message.translated_body) !== message.body && (
+          (translation ?? message.translated_body ?? message.body) !== spoken && (
             <button
               type="button"
               onClick={() => setOriginal((value) => !value)}

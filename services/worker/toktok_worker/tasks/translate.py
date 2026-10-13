@@ -98,11 +98,19 @@ async def translate_message(ctx: dict[str, Any], message_id: str) -> dict[str, A
                 )
             )
         )
+        # The language it was spoken in needs no translation either: the
+        # real words are on the row, and `_render_for` serves them directly.
+        # Translating English back into Telugu to reconstruct a sentence we
+        # are already holding is a model call for a worse answer.
+        held = {source}
+        if message.original_language:
+            held.add(languages.normalise(message.original_language))
+
         wanted = sorted(
             {
                 languages.normalise(reader)
                 for reader in readers
-                if not languages.same_language(reader, source)
+                if languages.normalise(reader) not in held
             }
         )
         if not wanted:

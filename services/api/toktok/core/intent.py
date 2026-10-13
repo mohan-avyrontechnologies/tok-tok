@@ -305,8 +305,23 @@ class VoiceIntent:
     # is simply better at this, so it is asked, and `core.resolver` scores
     # the answer under the discount it already applies to transliteration.
     recipients_latin: tuple[str, ...] = ()
-    # The transcript with the routing instruction removed.
+    # The transcript with the routing instruction removed, in the words it
+    # was spoken in.
     message_body: str = ""
+    # The same message in English, which is what actually gets stored and
+    # sent.
+    #
+    # One canonical rendering rather than "whatever was said", because a
+    # Telugu sentence translated into Hindi for one reader, English for
+    # another and left alone for a third is three documents with no agreed
+    # original — and each translation would be made from a different source.
+    # With this, every other language is produced from the same text, and
+    # "what did they actually say?" has one answer rather than depending on
+    # who is asking. `message_body` is kept beside it and is that answer.
+    #
+    # Empty when nothing supplied it — the rule-based extractor works on text
+    # that is already Latin and has no second rendering to offer.
+    message_body_english: str = ""
     language: str = "en-IN"
     # Why extraction landed where it did, for the audit record.
     reason: str = ""
@@ -463,7 +478,25 @@ INTENT_SCHEMA: dict[str, object] = {
                 "else changed. Keep the speaker's own words and language."
             ),
         },
+        "message_body_english": {
+            "type": "string",
+            "description": (
+                "The same message in natural English — what the speaker would "
+                "have written had they written it in English. Convey the meaning "
+                "rather than the words: this is the version everyone who does not "
+                "read the speaker's language will see, so it must read as a "
+                "message and not as a translation. If the speaker was already "
+                "speaking English, repeat it unchanged."
+            ),
+        },
         "language": {"type": "string", "description": "BCP-47 tag of the speech."},
     },
-    "required": ["intent", "recipients", "recipients_latin", "message_body", "language"],
+    "required": [
+        "intent",
+        "recipients",
+        "recipients_latin",
+        "message_body",
+        "message_body_english",
+        "language",
+    ],
 }
