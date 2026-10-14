@@ -72,8 +72,13 @@ class AnnounceSpeakerService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val line = intent?.getStringExtra(EXTRA_LINE)?.trim().orEmpty()
-    if (line.isEmpty()) {
+    // Bound to a local rather than used through `intent` throughout. Kotlin
+    // will not smart-cast a nullable parameter — and the early return below
+    // is on the line being empty, not on the intent being absent, so it
+    // proves nothing about the parameter either.
+    val request = intent
+    val line = request?.getStringExtra(EXTRA_LINE)?.trim().orEmpty()
+    if (request == null || line.isEmpty()) {
       stopSelf()
       return START_NOT_STICKY
     }
@@ -89,8 +94,8 @@ class AnnounceSpeakerService : Service() {
       return START_NOT_STICKY
     }
 
-    val language = intent.getStringExtra(EXTRA_LANGUAGE)?.trim().orEmpty()
-    val clip = intent.getStringExtra(EXTRA_CLIP)?.trim().orEmpty()
+    val language = request.getStringExtra(EXTRA_LANGUAGE)?.trim().orEmpty()
+    val clip = request.getStringExtra(EXTRA_CLIP)?.trim().orEmpty()
 
     // A hard stop, whatever happens. Every failure path in `TextToSpeech` is
     // a callback that may never arrive — no engine, a voice that fails to

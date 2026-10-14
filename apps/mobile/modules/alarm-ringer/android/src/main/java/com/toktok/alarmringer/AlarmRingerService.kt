@@ -235,6 +235,10 @@ class AlarmRingerService : Service() {
             title = ringingTitle,
             body = ringingBody,
             atMs = System.currentTimeMillis() + snoozeMinutes * 60_000L,
+            // The same cap the person chose, carried into the snoozed alarm.
+            // Re-reading a default here would quietly reset a one-minute
+            // ring to five the first time somebody pressed Snooze.
+            maxRingMs = maxRingMs,
           ),
         )
       }
