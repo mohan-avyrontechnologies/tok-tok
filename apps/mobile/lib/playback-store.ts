@@ -17,9 +17,15 @@
  * stale ring duration is only consulted when an alarm is scheduled, which is
  * after a resync, which happens on every foreground.
  */
+import * as speaker from 'announce-speaker';
 import * as SecureStore from 'expo-secure-store';
 
-import { DEFAULT_PLAYBACK, parsePlayback, type PlaybackSettings } from './playback';
+import {
+  DEFAULT_PLAYBACK,
+  parsePlayback,
+  speechRate,
+  type PlaybackSettings,
+} from './playback';
 
 const KEY = 'playback';
 
@@ -47,7 +53,27 @@ export async function loadPlayback(): Promise<PlaybackSettings> {
     cached = DEFAULT_PLAYBACK;
   }
   loaded = true;
+  mirror();
   return cached;
+}
+
+/**
+ * Hand the speaking rate to the native side, which cannot read any of this.
+ *
+ * `AnnounceSpeakerService` runs in a process woken by Firebase: no React
+ * context, no session, and no way into `expo-secure-store`. So whatever the
+ * person chose has to be copied somewhere native can see it, and this is the
+ * one call that does it.
+ *
+ * It is also the local kill switch. Native defaults `enabled` to false, so a
+ * build that has never run does not start talking out loud — this call is
+ * what confirms the app is here and configured.
+ *
+ * Failures are swallowed. Off Android the module is absent, and a phone with
+ * no engine has no use for the setting anyway.
+ */
+function mirror(): void {
+  void speaker.configure(true, speechRate(cached.speechSpeed)).catch(() => {});
 }
 
 /**
@@ -68,6 +94,7 @@ export async function savePlayback(next: Partial<PlaybackSettings>): Promise<Pla
     // survive a restart. Reporting a keychain failure on a speech-rate
     // control would be noise about something they cannot act on.
   }
+  mirror();
   return cached;
 }
 

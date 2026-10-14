@@ -195,6 +195,7 @@ class StubPushProvider:
         channel: str | None = None,
         tag: str | None = None,
         sticky: bool = False,
+        data_only: bool = False,
     ) -> PushResult:
         return PushResult(delivered=list(tokens), invalid_tokens=[])
 

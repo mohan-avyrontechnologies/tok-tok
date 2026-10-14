@@ -243,6 +243,18 @@ export const CHANNELS = {
   // A second id rather than quietening the first, for the usual reason:
   // `reminders-v3` froze sounding on every phone that already has it.
   reminderSilent: "reminders-silent-v1",
+  // Where an announcement lands on a phone that reads it aloud itself.
+  //
+  // One channel where the sounding path needs eighteen: those ids *are* the
+  // clip names, because a channel's sound freezes at creation and so the id
+  // has to change when the category or the language does. Silence has no
+  // language.
+  //
+  // Named by `ANNOUNCE_SILENT_CHANNEL` in the push task, addressed per device
+  // from `Device.speaks_natively`, and read by `AnnounceSpeakerService` —
+  // which checks whether the person has switched it off before saying
+  // anything, because switching it off is how they say no to exactly this.
+  announceSilent: "announce-silent-v1",
   message: "messages",
   // The same notifications for a phone that has asked to keep message text
   // off its lock screen — the app lock's notification option. A separate
@@ -346,6 +358,34 @@ export async function prepareAnnouncementChannels(): Promise<void> {
   }).catch(() => {
     // Grouping is cosmetic. A channel whose group does not exist is still
     // created and still works; it just sits at the top level.
+  });
+
+  // The silent one, for a phone that reads the line aloud itself. Created
+  // unconditionally rather than only when an engine is present, for the same
+  // reason as the silent reminder channel: the server picks the channel from
+  // the capability this device last reported, and the two can disagree for
+  // one push — a build installed between a registration and a send, or a
+  // voice downloaded mid-session. A channel the device has not created falls
+  // back to a silent default, which looks like push being broken.
+  //
+  // In the same group as the eighteen, because a person looking for "stop
+  // announcing things" should find one place with everything in it.
+  await Notifications.setNotificationChannelAsync(CHANNELS.announceSilent, {
+    name: "Announcements (app reads them)",
+    groupId: ANNOUNCE_GROUP,
+    importance: Notifications.AndroidImportance.HIGH,
+    // The line this channel exists for. The service owns the sound, because
+    // it is the only thing that can say the name.
+    sound: null,
+    vibrationPattern: [0, 250],
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+    // Deliberately false, and the speaker checks Do Not Disturb itself —
+    // losing the channel's sound means losing the system's handling of it,
+    // so `mayMakeSound` has to ask the same questions by hand.
+    bypassDnd: false,
+  }).catch(() => {
+    // Same tolerance as the eighteen below: a channel that fails to be
+    // created costs this one announcement its sound, not the notification.
   });
 
   for (const language of ANNOUNCEMENT_LANGUAGES) {

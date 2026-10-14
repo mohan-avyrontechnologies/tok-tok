@@ -391,6 +391,21 @@ class PushProvider(Protocol):
         # other rather than stacking, which is what keeps a reminder to one
         # entry when the device also scheduled it locally.
         tag: str | None = None,
+        # Whether to send `data` alone, with no notification payload at all.
+        #
+        # Not a tidying option — it changes *which code runs on the phone*.
+        # Firebase hands a message carrying a notification payload to the
+        # system tray when the app is backgrounded or killed, and the app's
+        # own messaging service is never called. A data-only message is
+        # always delivered to that service instead, at any app state, and
+        # draws nothing by itself.
+        #
+        # So this is for the one case that needs native code to run on a
+        # phone with no app alive: reading an announcement out loud. Default
+        # false, because an app that has been killed cannot draw a
+        # notification and data-only is therefore the wrong choice for
+        # anything meant to be seen.
+        data_only: bool = False,
     ) -> PushResult: ...
 
 

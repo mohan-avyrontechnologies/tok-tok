@@ -885,6 +885,21 @@ class Device(Base, TimestampMixin):
     rings_natively: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Whether this phone can read a whole announcement aloud with Android's
+    # own TextToSpeech, rather than playing the bundled recording.
+    #
+    # The third of these columns, and the same mechanism as the other two: the
+    # sound belongs to the channel, the channel freezes at creation, and the
+    # server names it. A phone that speaks needs its announcement pushes on a
+    # *silent* channel, or it says the line twice over itself — once as the
+    # clip the system plays and once in its own voice.
+    #
+    # Reported true only when the engine answered that it has a voice for at
+    # least one of the three languages, not merely when the module is present.
+    # False means the clip, which is what every build before this did.
+    speaks_natively: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (

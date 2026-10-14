@@ -1,0 +1,7 @@
+{
+  "name": "announce-speaker",
+  "version": "0.1.0",
+  "description": "Speak an announcement out loud from a push, with Android TextToSpeech, on a phone with no JavaScript running.",
+  "main": "index.ts",
+  "private": true
+}

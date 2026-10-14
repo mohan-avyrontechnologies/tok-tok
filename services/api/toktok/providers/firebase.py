@@ -164,6 +164,7 @@ class FirebasePushProvider:
         channel: str | None = None,
         tag: str | None = None,
         sticky: bool = False,
+        data_only: bool = False,
     ) -> PushResult:
         """Deliver to each token, and report which ones are dead.
 
@@ -197,6 +198,7 @@ class FirebasePushProvider:
                         channel=channel,
                         tag=tag,
                         sticky=sticky,
+                        data_only=data_only,
                     )
                     for token in tokens
                 )
@@ -225,6 +227,7 @@ class FirebasePushProvider:
         channel: str | None,
         tag: str | None,
         sticky: bool,
+        data_only: bool,
     ) -> tuple[str, bool | None]:
         """One device. Returns the token, and whether it is permanently dead.
 
@@ -235,7 +238,7 @@ class FirebasePushProvider:
             response = await client.post(
                 url,
                 headers=headers,
-                json=self._envelope(token, title, body, data, channel, tag, sticky),
+                json=self._envelope(token, title, body, data, channel, tag, sticky, data_only),
             )
         except httpx.HTTPError as exc:
             # Transport, not the token. The device stays registered.
@@ -264,6 +267,7 @@ class FirebasePushProvider:
         channel: str | None,
         tag: str | None,
         sticky: bool,
+        data_only: bool,
     ) -> dict[str, Any]:
         """The v1 message body.
 
@@ -272,7 +276,34 @@ class FirebasePushProvider:
         no code running to draw anything — which is the exact case this module
         exists for. The platform renders it; the app reads ``data`` only if the
         person taps.
+
+        ``data_only`` inverts that, for the one caller that wants the opposite
+        trade. Firebase calls an app's own messaging service for a
+        notification message **only while the app is in the foreground**;
+        backgrounded or killed, the tray draws it and no app code runs. A
+        data-only message is always handed to that service instead, at any app
+        state, and draws nothing by itself.
+
+        That is the only way to get native code running on a phone with no app
+        alive, which is what reading an announcement aloud needs. It is not a
+        general-purpose option: anything meant to be *seen* must stay a
+        notification message, because the app may not be there to draw it.
         """
+        if data_only:
+            # No `notification` key at all — its mere presence is what makes
+            # Firebase route this to the tray instead of to the app.
+            return {
+                "token": token,
+                "data": data or {},
+                "android": {
+                    # Without `high`, Doze defers a data message until the
+                    # phone next wakes its radio, which for something meant to
+                    # be heard now is a miss. It is also what briefly
+                    # allowlists the app to start a foreground service.
+                    "priority": "high",
+                },
+            }
+
         notification: dict[str, Any] = {"sound": "default"}
         # Android 8 and later take sound, vibration and whether a notification
         # may interrupt from the channel rather than from this payload. Naming

@@ -132,15 +132,17 @@ describe('register', () => {
       // decides which Android channel to address this phone on, and a
       // channel owns both its lock-screen visibility and its sound.
       //
-      // `rings_natively` is false here because jest has no native module, so
-      // `ringsExactly` is false — which is the safe direction. It means the
-      // server keeps sending the sounding reminder channel, and a phone that
-      // cannot ring its own alarm still makes a noise.
+      // Both capabilities are false here because jest has no native
+      // modules, and false is the safe direction for each: the server keeps
+      // sending the sounding reminder channel and the clip-sounding
+      // announcement channel, so a phone that can neither ring nor speak for
+      // itself still makes a noise.
       body: {
         push_token: 'fcm-token',
         platform,
         hide_notification_content: false,
         rings_natively: false,
+        speaks_natively: false,
       },
     });
   });

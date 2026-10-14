@@ -1,0 +1,60 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!--
+    A foreground service, because speaking has to survive the app not being
+    there. The whole point of this module is the case where no JavaScript is
+    running and the phone is asleep in somebody's pocket.
+  -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <!--
+    `shortService`, declared from API 34. There is no foreground service type
+    for "say one sentence", and of the ones that exist this is the honest one:
+    the work is a couple of seconds and the service stops itself. The
+    alternative, `mediaPlayback`, would claim this is a media app and bring a
+    media session's expectations with it.
+  -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SHORT_SERVICE" />
+  <!--
+    Enough to keep the CPU awake while a sentence is read. A phone deep in
+    Doze will start the service and go straight back to sleep, which cuts the
+    line off part way through — and half an announcement is worse than none,
+    because the half that survives is usually the end.
+  -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <application>
+    <!--
+      ## The one thing to understand about this file
+
+      `expo-notifications` declares its own `ExpoFirebaseMessagingService` for
+      `com.google.firebase.MESSAGING_EVENT`, at `android:priority="-1"`. That
+      negative priority is an invitation: Firebase resolves this action to the
+      single highest-priority service, so anything declared at the default 0
+      takes precedence over it.
+
+      Taking precedence by *replacing* it would break every notification in
+      the app — expo's delegate is what draws them, registers tokens and
+      feeds the JavaScript listeners. So `ToktokMessagingService` extends
+      `ExpoFirebaseMessagingService` and calls `super` for everything that is
+      not ours. `ExpoFirebaseMessagingService` is declared `open` in Kotlin,
+      with an overridable `onMessageReceived`, which is what makes that legal
+      rather than a fork.
+
+      If a future expo-notifications makes that class final, this module
+      stops compiling — which is the right failure, because the alternative
+      is it silently stopping at runtime.
+    -->
+    <service
+      android:name="com.toktok.announcespeaker.ToktokMessagingService"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="com.google.firebase.MESSAGING_EVENT" />
+      </intent-filter>
+    </service>
+
+    <service
+      android:name="com.toktok.announcespeaker.AnnounceSpeakerService"
+      android:exported="false"
+      android:foregroundServiceType="shortService" />
+  </application>
+</manifest>

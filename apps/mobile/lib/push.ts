@@ -30,6 +30,7 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
 import * as alarms from './alarms';
+import * as speaker from 'announce-speaker';
 import { loadSettings } from './app-lock-prompt';
 import { api } from './api';
 
@@ -142,6 +143,16 @@ export async function register(hideNotificationContent?: boolean): Promise<boole
         // silent push next to a local alarm that may never fire on time,
         // which is a reminder that makes no sound at all.
         rings_natively: alarms.ringsExactly(),
+        // Whether this phone can read the whole announcement aloud, name
+        // included. True only when the engine answered that it has a voice
+        // for at least one of the three languages — not merely when the
+        // module is in the build.
+        //
+        // False is the safe direction again: it means the announcement push
+        // keeps the clip channel, which is nameless and is what every build
+        // before this did. A wrong true is a silent channel with nothing to
+        // fill it.
+        speaks_natively: speaker.isAvailable(),
       },
     });
     if (error) return false;

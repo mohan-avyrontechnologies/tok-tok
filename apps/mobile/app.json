@@ -3,14 +3,14 @@
     "name": "Tok-Tok",
     "slug": "toktok",
     "version": "0.1.0",
-    "runtimeVersion": "13",
+    "runtimeVersion": "14",
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.toktok.app",
-      "versionCode": 26,
+      "versionCode": 27,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",

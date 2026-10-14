@@ -71,6 +71,23 @@ MESSAGE_CHANNEL = "messages"
 # ever need to change, the id has to change with them.
 PRIVATE_MESSAGE_CHANNEL = "messages-private-v1"
 
+# Where an announcement goes for a phone that reads it aloud itself.
+#
+# Must match `CHANNELS.announceSilent` in apps/mobile/lib/alarms.ts and
+# `SILENT_CHANNEL` in AnnounceSpeakerService.kt.
+#
+# One channel, where the sounding path needs eighteen — a channel id per
+# category per language, because the id *is* the clip name and a channel's
+# sound freezes at creation. Silence has no language, so it needs one.
+#
+# Why it exists: a phone with the native speaker says the whole line, name
+# included, from a foreground service. The clip channel would play the
+# nameless recording at the same moment, so it would hear the same
+# announcement twice, over itself. Addressed per device from
+# `Device.speaks_natively`, because only the phone knows whether its engine
+# has a voice for the language.
+ANNOUNCE_SILENT_CHANNEL = "announce-silent-v1"
+
 # What a message says when its content is not text. The body of a push
 # notification appears on a lock screen, so this is also the privacy line:
 # a voice note's transcript is not put on it.
@@ -159,6 +176,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                         Device.user_id,
                         Device.push_token,
                         Device.hide_notification_content,
+                        Device.speaks_natively,
                     ).where(Device.user_id.in_(offline))
                 )
             ).all()
@@ -245,8 +263,8 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
     # the text shows on a lock screen — so this is at most two sends where
     # it used to be one, and exactly one whenever nobody has turned the
     # option on.
-    plain = [token for user_id, token, _ in devices if user_id not in announced]
-    private = {token for _, token, hidden in devices if hidden}
+    plain = [token for user_id, token, _, _ in devices if user_id not in announced]
+    private = {token for _, token, hidden, _ in devices if hidden}
     sent = 0
     invalid: list[str] = []
 
@@ -268,42 +286,92 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         invalid.extend(result.invalid_tokens)
 
     for user_id, (_name, language) in announced.items():
-        tokens = [token for owner, token, _ in devices if owner == user_id]
-        if not tokens:
+        mine = [(token, speaks) for owner, token, _, speaks in devices if owner == user_id]
+        if not mine:
             continue
-        result = await provider.send(
-            tokens=tokens,
-            # The announcement takes the title and the message keeps the
-            # body. Replacing both would trade a notification that says what
-            # arrived for one that says only what kind of thing it was.
-            title=lines[user_id],
-            body=body,
-            data={
-                **data,
-                "announce": "1",
-                "announce_line": lines[user_id],
-                # Which bundled clip to play. A notification arriving while
-                # the app is closed cannot run code to speak, so the sound
-                # has to be something the app already has.
-                "announce_clip": clip_name(category=category or "", language=language),
-                "announce_language": language or "",
-            },
-            # The channel id *is* the clip name, which is not a shortcut.
-            # On Android a notification's sound belongs to its channel, so
-            # the spoken line has to be chosen before the message exists —
-            # and a channel's settings freeze the moment it is created, so
-            # the id has to change when the language does. One string that
-            # already encodes both category and language gives the server
-            # and the phone no way to disagree.
+
+        clip = clip_name(category=category or "", language=language)
+        announce_data = {
+            **data,
+            "announce": "1",
+            "announce_line": lines[user_id],
+            # Which bundled recording to play. A phone that cannot speak uses
+            # it as the channel's sound; one that can keeps it as the fallback
+            # for an engine with no voice for this language.
+            "announce_clip": clip,
+            "announce_language": language or "",
+        }
+
+        # Split by whether the phone can read the line itself. The words are
+        # identical either way; what differs is which side makes the sound,
+        # and both making one would mean hearing the announcement twice over
+        # itself — once nameless from the system and once in full from the
+        # service.
+        for speaks in (False, True):
+            tokens = [token for token, this_one in mine if this_one is speaks]
+            if not tokens:
+                continue
+
+            result = await provider.send(
+                tokens=tokens,
+                # The announcement takes the title and the message keeps the
+                # body. Replacing both would trade a notification that says
+                # what arrived for one that says only what kind of thing it
+                # was.
+                title=lines[user_id],
+                body=body,
+                data=announce_data,
+                # Silence for a phone that speaks; otherwise the clip, whose
+                # name *is* the channel id, which is not a shortcut. On
+                # Android a notification's sound belongs to its channel, so
+                # the spoken line has to be chosen before the message exists
+                # — and a channel's settings freeze the moment it is created,
+                # so the id has to change when the language does. One string
+                # that already encodes both category and language gives the
+                # server and the phone no way to disagree.
+                #
+                # It is also what puts Do Not Disturb in charge on the
+                # sounding path: a channel is what the system silences, what
+                # the volume applies to, and what a person can switch off on
+                # its own. The speaking path gives that up and has to check
+                # all three by hand — see `mayMakeSound` in
+                # AnnounceSpeakerService.kt.
+                channel=ANNOUNCE_SILENT_CHANNEL if speaks else clip,
+                tag=f"conversation:{conversation_id}",
+            )
+            sent += len(result.delivered)
+            invalid.extend(result.invalid_tokens)
+
+            if not speaks:
+                continue
+
+            # The second message, and the only reason there are two.
             #
-            # It is also what puts Do Not Disturb in charge: a channel is
-            # what the system silences, what the volume applies to, and what
-            # a person can turn off on its own.
-            channel=clip_name(category=category or "", language=language),
-            tag=f"conversation:{conversation_id}",
-        )
-        sent += len(result.delivered)
-        invalid.extend(result.invalid_tokens)
+            # Firebase calls an app's messaging service for a `notification`
+            # message **only while the app is in the foreground**. Killed or
+            # backgrounded, the system tray draws it and no app code runs at
+            # all — which is exactly the case speaking aloud exists for. A
+            # data-only message is the reverse: it always reaches the
+            # service, at any app state, and draws nothing by itself.
+            #
+            # So the banner above stays a `notification` message, unchanged
+            # and still drawn by the platform, and this carries the line to
+            # the native speaker. `ToktokMessagingService` recognises the
+            # `speak` marker and deliberately does not hand it to
+            # expo-notifications, which would post a blank notification
+            # beside the real one.
+            #
+            # No title and no body on purpose: this is not meant to be seen.
+            speech = await provider.send(
+                tokens=tokens,
+                title="",
+                body="",
+                data={**announce_data, "speak": "1"},
+                channel=None,
+                tag=None,
+                data_only=True,
+            )
+            invalid.extend(speech.invalid_tokens)
 
     await prune(invalid)
     log.info(

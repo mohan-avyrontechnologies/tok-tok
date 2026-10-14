@@ -3086,6 +3086,11 @@ export interface components {
              * @default false
              */
             rings_natively: boolean;
+            /**
+             * Speaks Natively
+             * @default false
+             */
+            speaks_natively: boolean;
         };
         /** RegisterRequest */
         RegisterRequest: {

@@ -3276,6 +3276,11 @@
             "default": false,
             "title": "Rings Natively",
             "type": "boolean"
+          },
+          "speaks_natively": {
+            "default": false,
+            "title": "Speaks Natively",
+            "type": "boolean"
           }
         },
         "required": [

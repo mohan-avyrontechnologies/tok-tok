@@ -67,6 +67,10 @@ class RegisterDeviceRequest(BaseModel):
     # build that has the ringer, reaches the server by the next app open
     # without an endpoint of its own.
     rings_natively: bool = False
+    # Whether this phone can read the whole announcement aloud, so the
+    # announcement push can go on a silent channel instead of one whose sound
+    # is the nameless recording.
+    speaks_natively: bool = False
 
 
 class DeviceOut(BaseModel):
@@ -107,6 +111,7 @@ async def register_device(
             push_token=body.push_token,
             hide_notification_content=body.hide_notification_content,
             rings_natively=body.rings_natively,
+            speaks_natively=body.speaks_natively,
             last_seen_at=now,
         )
         .on_conflict_do_update(
@@ -116,6 +121,7 @@ async def register_device(
                 "platform": body.platform,
                 "hide_notification_content": body.hide_notification_content,
                 "rings_natively": body.rings_natively,
+                "speaks_natively": body.speaks_natively,
                 "last_seen_at": now,
                 "updated_at": now,
             },

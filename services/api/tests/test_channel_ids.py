@@ -79,6 +79,17 @@ class TestTheTwoSidesAgree:
             == _client_channels()["privateMessage"]
         )
 
+    def test_the_silent_announcement_channel(self) -> None:
+        # One channel where the sounding path needs eighteen, because those
+        # ids *are* the clip names and silence has no language. A mismatch
+        # here means the announcement lands on a fallback channel and plays
+        # the default notification sound while the service also reads the
+        # line — the same announcement twice, over itself.
+        assert (
+            _server_constant("push.py", "ANNOUNCE_SILENT_CHANNEL")
+            == _client_channels()["announceSilent"]
+        )
+
     def test_the_obligation_channel(self) -> None:
         assert (
             _server_constant("obligations.py", "OBLIGATION_CHANNEL")

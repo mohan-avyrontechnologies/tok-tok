@@ -1,0 +1,43 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.toktok.announcespeaker'
+version = '0.1.0'
+
+android {
+  namespace "com.toktok.announcespeaker"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+
+  compileOptions {
+    targetCompatibility JavaVersion.VERSION_1_8
+  }
+}
+
+repositories {
+  mavenCentral()
+}
+
+dependencies {
+  implementation 'androidx.core:core-ktx:1.15.0'
+
+  // Both are `compileOnly` because the app already ships them: this module
+  // needs the types at compile time and the host provides the classes at
+  // runtime. `implementation` would put a second copy of Firebase Messaging
+  // on the classpath.
+  //
+  // `ExpoFirebaseMessagingService` is the class `ToktokMessagingService`
+  // extends — see the manifest for why that subclass is the whole design.
+  // Expo autolinking includes every module under node_modules as a Gradle
+  // project, which is what makes `:expo-notifications` resolvable here.
+  //
+  // If either is wrong the build fails naming the symbol, which is the right
+  // failure: the alternative is a messaging service that compiles and never
+  // receives anything.
+  compileOnly project(':expo-notifications')
+  compileOnly 'com.google.firebase:firebase-messaging:24.1.0'
+}

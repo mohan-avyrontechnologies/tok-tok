@@ -51,7 +51,10 @@ jest.mock('expo-notifications', () => ({
   dismissAllNotificationsAsync: jest.fn(async () => {}),
 }));
 
-import { prepareAnnouncementChannels } from '../alarms';
+import { CHANNELS, prepareAnnouncementChannels } from '../alarms';
+
+/** The nineteenth channel: silent, so the native speaker owns the sound. */
+const SILENT_ANNOUNCE = CHANNELS.announceSilent;
 
 beforeEach(async () => {
   channels.length = 0;
@@ -83,17 +86,38 @@ describe('the channels the phone creates', () => {
     expect(channels.map((c) => c.id)).toContain('announce_meeting_te_in');
   });
 
+  /**
+   * The eighteen sounding ones, which is what this file is mostly about.
+   *
+   * Separated from the nineteenth because the silent channel is the opposite
+   * of them by design: it carries no clip precisely so the native speaker can
+   * read the line aloud instead, name included, without the two sounding over
+   * each other.
+   */
+  const sounding = () => channels.filter((c) => c.id !== SILENT_ANNOUNCE);
+
   it('creates one per category per language and no more', () => {
-    expect(channels).toHaveLength(ANNOUNCING.length * ANNOUNCEMENT_LANGUAGES.length);
+    expect(sounding()).toHaveLength(ANNOUNCING.length * ANNOUNCEMENT_LANGUAGES.length);
     expect(new Set(channels.map((c) => c.id)).size).toBe(channels.length);
   });
 
   it('gives each one its own clip as its sound', () => {
     // The sound is the whole feature. A channel created without one is a
     // notification that arrives silently and looks like nothing happened.
-    for (const channel of channels) {
+    for (const channel of sounding()) {
       expect(channel.options.sound).toBe(`${channel.id}.wav`);
     }
+  });
+
+  it('also creates one silent channel, for a phone that speaks', () => {
+    // Created on every phone rather than only where an engine exists,
+    // because the server picks the channel from the capability this device
+    // last reported and the two can disagree for one push. A channel the
+    // device has not created falls back to a silent default, which looks
+    // like push being broken.
+    const silent = channels.filter((c) => c.id === SILENT_ANNOUNCE);
+    expect(silent).toHaveLength(1);
+    expect(silent[0]!.options.sound).toBeNull();
   });
 
   it('puts them all in one group, so the settings list stays readable', () => {
