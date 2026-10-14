@@ -29,6 +29,7 @@ from toktok.providers.interfaces import (
     TranslationProvider,
     TtsProvider,
 )
+from toktok.providers.resend import ResendMailProvider
 from toktok.providers.s3 import S3StorageProvider
 from toktok.providers.sarvam import SarvamAsrProvider, SarvamTtsProvider
 from toktok.providers.smtp import SmtpMailProvider
@@ -145,6 +146,8 @@ def get_mail_provider() -> MailProvider:
             return StubMailProvider()
         case "smtp":
             return SmtpMailProvider(settings)
+        case "resend":
+            return ResendMailProvider(settings)
         case driver:
             raise UnknownDriverError("mail", driver)
 

@@ -301,53 +301,75 @@ services:
 
       # --- mail: password reset, and nothing else yet ---
       #
-      # This block was missing entirely, and its absence had no symptom. Every
-      # setting below defaults to something that works against the Mailpit
-      # container in `infra/docker-compose.yml`, so a deployment with none of
-      # them set runs `TOKTOK_MAIL_DRIVER=stub` pointed at port 1025 on itself.
-      # `POST /v1/auth/password/forgot` answers 202 whether or not it knows the
-      # address — deliberately, so it cannot be used to enumerate accounts — so
-      # both clients said a link was on its way and nobody could ever reset a
-      # password. The stub also writes the reset link, which *is* the
+      # Every mail setting defaults to something that works against the
+      # Mailpit container in `infra/docker-compose.yml`, so a deployment that
+      # declares none of them runs `TOKTOK_MAIL_DRIVER=stub` pointed at port
+      # 1025 on itself. That is why this block exists at all, and why
+      # `TOKTOK_MAIL_DRIVER` is in `GUARDED_DRIVERS`: a deploy that leaves it
+      # unset does not start.
+      #
+      # The reason the guard is worth having is that this failure has no
+      # symptom. `POST /v1/auth/password/forgot` answers 202 whether or not
+      # it knows the address — deliberately, so it cannot be used to
+      # enumerate accounts — so both clients say a link is on its way
+      # regardless. A stub additionally writes the reset link, which *is* the
       # credential, into the log.
       #
-      # `TOKTOK_MAIL_DRIVER` is in `GUARDED_DRIVERS` now, so a deploy that
-      # leaves it unset does not start. The three below are checked at boot too
-      # rather than on the first reset attempt, which would be a message
-      # nobody sees while somebody sits locked out.
+      # Everything below is therefore checked at boot rather than on the
+      # first reset attempt, which would be an error nobody sees while
+      # somebody sits locked out.
       #
-      # TESTING PHASE: email delivery is deliberately OFF.
+      # EMAIL IS ON, over HTTPS rather than SMTP.
       #
-      # No relay account exists yet, and one is not being set up until the APK
-      # and the rest of the features have been tested end to end. The guard
-      # would otherwise refuse to start — `TOKTOK_MAIL_DRIVER` is in
-      # `GUARDED_DRIVERS` precisely so a stub cannot be left in by accident —
-      # so the exemption is declared out loud instead of the guard being
-      # weakened.
+      # Render's free instances block outbound SMTP — 25, 465 and 587 are all
+      # closed and there is no setting that opens them. That is not specific
+      # to this plan or this host; it is how nearly every free tier treats
+      # mail. So the relay this file used to describe could never have worked
+      # here, whatever account was put behind it.
       #
-      # What this means while it is on:
+      # The failure it produced is worth recording because nothing reported
+      # it: the SMTP connect hung until the timeout and raised, and
+      # `POST /v1/auth/password/forgot` answers 202 whether or not anything
+      # was sent — deliberately, so it cannot be used to enumerate accounts.
+      # Every locked-out person was told a link was coming, every time.
       #
-      #   - `POST /v1/auth/password/forgot` still answers 202, as it always
-      #     does, because answering differently would say whether an account
-      #     exists.
-      #   - the message is written to the API log as `mail.not_sent`, body
-      #     included. The reset link *is* the credential, so during this phase
-      #     a password reset is something only somebody reading the Render
-      #     logs can complete, and nobody else can do at all.
-      #   - startup logs a `mail.delivery_disabled` warning on every boot, so
-      #     this is visible rather than inferred from a missing email.
+      # Port 443 is open everywhere, so mail goes over Resend's REST API.
+      # `providers/resend.py` is the adapter; `providers/smtp.py` is kept
+      # intact for a host that allows a relay, and for the local Mailpit
+      # container, and `TOKTOK_MAIL_DRIVER` is what picks.
       #
-      # To undo: set TOKTOK_MAIL_DRIVER back to `smtp`, uncomment the six
-      # settings below, and delete TOKTOK_EMAIL_DELIVERY_DISABLED. The config
-      # refuses to start with both at once, so the flag cannot survive the
-      # arrival of a real relay.
+      # TOKTOK_EMAIL_DELIVERY_DISABLED is gone, and could not have stayed:
+      # the config refuses that flag beside any real mailer, so configuring
+      # this one forced it out. That was the point of it.
       - key: TOKTOK_MAIL_DRIVER
-        value: stub
-      - key: TOKTOK_EMAIL_DELIVERY_DISABLED
-        value: "true"
-      # --- the relay, for when email comes back on -------------------------
+        value: resend
+      # The API key, from the Resend dashboard. `sync: false`, so Render asks
+      # once and keeps it — a key in a commit is a key in the history.
+      #
+      # Checked at boot rather than on the first reset: the adapter refuses to
+      # construct without it, but it is built lazily on the first request that
+      # needs one, so a driver set here with no key in the dashboard would not
+      # be a failed deploy naming the setting. It would be a healthy service,
+      # a green /ready, and somebody locked out being told to check an inbox
+      # that will stay empty.
+      - key: TOKTOK_RESEND_API_KEY
+        sync: false
+      # The envelope sender, and Resend is stricter about it than a relay is:
+      # it refuses any domain the account has not verified. Without a verified
+      # domain the only sender that works is the one Resend hands out —
+      # `onboarding@resend.dev` — and the account may only send *to* the
+      # address it was registered with. Both restrictions lift together, by
+      # verifying a domain in the Resend dashboard and setting this to an
+      # address on it.
+      #
+      # The `.local` default is a boot failure rather than a silent bounce.
+      - key: TOKTOK_MAIL_FROM
+        sync: false
+      # --- a relay, if this ever moves to a host that allows one -----------
       # Commented rather than deleted: these are the exact settings to
-      # restore, and the note on each is the part worth keeping.
+      # restore, and the note on each is the part worth keeping. Set
+      # TOKTOK_MAIL_DRIVER back to `smtp` at the same time — the two halves
+      # are no use apart.
       #
       # The relay's hostname — `smtp.resend.com`, `email-smtp.<region>.
       # amazonaws.com`, `smtp.postmarkapp.com`, whichever account exists. The
@@ -368,12 +390,6 @@ services:
       # - key: TOKTOK_SMTP_USERNAME
       #   sync: false
       # - key: TOKTOK_SMTP_PASSWORD
-      #   sync: false
-      # The envelope sender, on a domain the relay is allowed to send for. A
-      # relay will refuse a message without one, and most refuse one whose
-      # domain they do not host — which is why the `.local` default is a boot
-      # failure rather than a silent bounce.
-      # - key: TOKTOK_MAIL_FROM
       #   sync: false
       - key: TOKTOK_MAIL_FROM_NAME
         value: Tok-Tok

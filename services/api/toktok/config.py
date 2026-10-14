@@ -105,7 +105,18 @@ def _is_loopback(url: str) -> bool:
 
 
 Environment = Literal["local", "test", "staging", "production"]
-ProviderDriver = Literal["stub", "anthropic", "google", "sarvam", "firebase", "s3", "smtp"]
+ProviderDriver = Literal[
+    "stub", "anthropic", "google", "sarvam", "firebase", "s3", "smtp", "resend"
+]
+
+#: Mail drivers that actually put a message on the internet.
+#:
+#: Used by the boot guard, which has two questions to ask about mail and only
+#: one of them is "is it the stub". The other is "is this a real mailer, and
+#: therefore does it need a sender and a credential" — and that answer has to
+#: cover both transports, because the day a second one was added is the day a
+#: guard spelled `== "smtp"` silently stopped applying.
+REAL_MAIL_DRIVERS: tuple[str, ...] = ("smtp", "resend")
 
 
 class Settings(BaseSettings):
@@ -234,9 +245,15 @@ class Settings(BaseSettings):
     sarvam_tts_sample_rate: int = 24_000
 
     # --- email (SMTP) ---
-    # SMTP rather than a transactional email API: a relay is something
-    # every host already has, and at one message per forgotten password a
-    # vendor account and a second key would buy nothing.
+    # Kept, and no longer what production uses. The original reasoning —
+    # that a relay is something every host already has, and that a vendor
+    # account would buy nothing at one message per forgotten password — was
+    # sound everywhere except the host this actually runs on: Render's free
+    # instances block outbound SMTP entirely. See the Resend block below.
+    #
+    # Still the right driver on a host that permits it, and still what the
+    # local Mailpit container speaks, which is why it is a driver rather
+    # than deleted code. `TOKTOK_MAIL_DRIVER` picks.
     #
     # The compose file already runs Mailpit on 1025 with no TLS and no
     # auth, which is why the defaults are what they are: `npm run
@@ -258,6 +275,27 @@ class Settings(BaseSettings):
     # most will refuse one whose domain they do not host.
     mail_from: str | None = "no-reply@toktok.local"
     mail_from_name: str = "Tok-Tok"
+
+    # --- email (Resend, over HTTPS) ---
+    # The driver production actually uses, and the reason is the network
+    # rather than the protocol: Render's free instances block outbound SMTP
+    # on 25, 465 and 587, with no setting that opens them. Port 443 is open
+    # everywhere.
+    #
+    # The failure that led here is worth keeping, because nothing reported
+    # it: the SMTP connect would hang until it timed out, and
+    # `POST /v1/auth/password/forgot` answers 202 whether or not the message
+    # was sent — deliberately, so it cannot be used to enumerate accounts. So
+    # every locked-out person was told a link was coming and none ever was.
+    #
+    # Absent by default, like every other key here, so the stack still boots
+    # keyless. `ResendMailProvider` refuses to construct without it.
+    resend_api_key: str | None = None
+    resend_base_url: str = "https://api.resend.com"
+    # Short, like the SMTP timeout and for the same reason: somebody is
+    # watching a form submit, and an API that has not answered in ten seconds
+    # is not about to.
+    resend_timeout_seconds: float = 10.0
     # Where a reset link points. The API cannot know its own front end —
     # the two are separate services and the web app moves ports locally —
     # so the base of the URL is configuration rather than a guess.
@@ -576,13 +614,14 @@ class Settings(BaseSettings):
             # up, the deploy fails until the testing-phase flag comes out, so
             # there is no arrangement where SMTP is configured and silently
             # unused.
-            if self.email_delivery_disabled and self.mail_driver == "smtp":
+            if self.email_delivery_disabled and self.mail_driver in REAL_MAIL_DRIVERS:
                 raise ValueError(
-                    "TOKTOK_EMAIL_DELIVERY_DISABLED is set while "
-                    "TOKTOK_MAIL_DRIVER is 'smtp'. That pair says both that "
-                    "email is deliberately off and that a relay should carry "
-                    "it. Remove TOKTOK_EMAIL_DELIVERY_DISABLED now that there "
-                    "is somewhere for mail to go."
+                    f"TOKTOK_EMAIL_DELIVERY_DISABLED is set while "
+                    f"TOKTOK_MAIL_DRIVER is {self.mail_driver!r}. That pair "
+                    f"says both that email is deliberately off and that a "
+                    f"real mailer should carry it. Remove "
+                    f"TOKTOK_EMAIL_DELIVERY_DISABLED now that there is "
+                    f"somewhere for mail to go."
                 )
 
             # Mail, once it is real, needs somewhere to send from and to point
@@ -591,22 +630,46 @@ class Settings(BaseSettings):
             # arrives when somebody is already locked out and waiting, and the
             # forgot-password endpoint answers 202 regardless — so nothing would
             # surface it.
-            if self.mail_driver == "smtp":
-                # Case-folded, like `_is_loopback` does: `LocalHost` resolves to
-                # the same machine, and a guard that a capitalisation walks past
-                # is not a guard.
-                if not self.smtp_host or self.smtp_host.strip().lower() in _LOCAL_HOSTS:
-                    raise ValueError(
-                        f"TOKTOK_SMTP_HOST is {self.smtp_host!r}, which is this "
-                        f"machine. Set it to the relay that will actually carry "
-                        f"password-reset mail."
-                    )
-                if not self.mail_from or self.mail_from.strip().lower().endswith(".local"):
-                    raise ValueError(
-                        f"TOKTOK_MAIL_FROM is {self.mail_from!r}. A relay will "
-                        f"refuse a message without an envelope sender, and most "
-                        f"refuse one whose domain they do not host."
-                    )
+            # Case-folded, like `_is_loopback` does: `LocalHost` resolves to the
+            # same machine, and a guard that a capitalisation walks past is not
+            # a guard.
+            if self.mail_driver == "smtp" and (
+                not self.smtp_host or self.smtp_host.strip().lower() in _LOCAL_HOSTS
+            ):
+                raise ValueError(
+                    f"TOKTOK_SMTP_HOST is {self.smtp_host!r}, which is this "
+                    f"machine. Set it to the relay that will actually carry "
+                    f"password-reset mail."
+                )
+
+            # The key is also refused by the adapter's constructor, and that is
+            # not enough on its own: the adapter is built lazily, on the first
+            # request that needs one. So a deploy with the driver set and no key
+            # is not a failed boot naming the setting — it is a healthy
+            # service, a green `/ready`, and a locked-out person being told a
+            # link is on the way.
+            if self.mail_driver == "resend" and not self.resend_api_key:
+                raise ValueError(
+                    "TOKTOK_MAIL_DRIVER is 'resend' but TOKTOK_RESEND_API_KEY "
+                    "is not set. Password-reset mail goes out over Resend's "
+                    "HTTPS API because Render blocks outbound SMTP, and "
+                    "without the key nothing is sent — while the endpoint "
+                    "still answers 202, so nothing reports it."
+                )
+
+            # Shared by both mailers, because both need somewhere to send
+            # *from* and neither will accept a message without it. Resend
+            # additionally refuses any domain the account has not verified,
+            # which on a fresh account means the only sender that works is the
+            # one it gives you — see render.yaml.
+            if self.mail_driver in REAL_MAIL_DRIVERS and (
+                not self.mail_from or self.mail_from.strip().lower().endswith(".local")
+            ):
+                raise ValueError(
+                    f"TOKTOK_MAIL_FROM is {self.mail_from!r}. A mailer will "
+                    f"refuse a message without an envelope sender, and most "
+                    f"refuse one whose domain they do not host."
+                )
 
             # Exactly one worker arrangement, stated rather than inferred.
             #

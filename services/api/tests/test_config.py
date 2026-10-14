@@ -691,3 +691,88 @@ class TestPastedConnectionStrings:
         from sqlalchemy.engine.url import make_url
 
         assert make_url(Settings(database_url=url).database_url).host == "ep-x.aws.neon.tech"
+
+
+class TestMailOverHttpsRatherThanSmtp:
+    """Resend carries production's mail, and the reason is the network.
+
+    Render's free instances block outbound SMTP on 25, 465 and 587, with no
+    setting that opens them. Port 443 is open everywhere, so the one message
+    this product sends goes over Resend's HTTPS API instead.
+
+    What makes this worth guarding at boot is the same thing that made the
+    original SMTP guard worth having: `POST /v1/auth/password/forgot` answers
+    202 whether or not anything was sent — deliberately, so it cannot be used
+    to enumerate accounts — so a misconfigured mailer has no symptom at all.
+    Somebody locked out is simply told a link is on its way, for ever.
+    """
+
+    #: Production as it is actually deployed now.
+    RESEND: ClassVar[dict[str, Any]] = {
+        "mail_driver": "resend",
+        "resend_api_key": "re_not_a_real_key",
+        "mail_from": "onboarding@resend.dev",
+    }
+
+    def test_the_arrangement_render_will_run_boots(self) -> None:
+        settings = production(**self.RESEND)
+        assert settings.mail_driver == "resend"
+        assert settings.email_delivery_disabled is False
+
+    def test_an_api_mailer_satisfies_the_stub_guard(self) -> None:
+        """A configured mailer is a configured mailer, whatever the transport.
+
+        The guard's question is "will mail actually go out", and before this
+        the only answer it accepted was SMTP.
+        """
+        assert "TOKTOK_MAIL_DRIVER" not in str(production(**self.RESEND).mail_driver)
+        settings = production(**self.RESEND)
+        assert settings.mail_driver != "stub"
+
+    def test_a_missing_key_fails_the_boot_rather_than_the_first_reset(self) -> None:
+        """The adapter also refuses this, and that is not enough.
+
+        Providers are built lazily, on the first request that needs one — so
+        the driver set with no key is not a failed deploy naming the setting.
+        It is a healthy service, a green `/ready`, and somebody locked out.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_RESEND_API_KEY"):
+            production(**{**self.RESEND, "resend_api_key": None})
+
+    def test_it_does_not_demand_a_relay_it_will_never_use(self) -> None:
+        """The SMTP host check must not apply to a driver that is not SMTP.
+
+        `smtp_host` defaults to `localhost` for the local Mailpit container,
+        and a guard that read it regardless of driver would reject the
+        deployed configuration for the state of a setting nothing reads.
+        """
+        settings = production(**self.RESEND, smtp_host="localhost")
+        assert settings.mail_driver == "resend"
+        settings = production(**self.RESEND, smtp_host=None)
+        assert settings.mail_driver == "resend"
+
+    @pytest.mark.parametrize("sender", [None, "x@toktok.local"])
+    def test_it_still_demands_somewhere_to_send_from(self, sender: Any) -> None:
+        """Shared with SMTP, because both mailers refuse a message without one.
+
+        Resend is stricter than a relay here: it rejects any sender whose
+        domain the account has not verified, which on a fresh account means
+        the only address that works is the one Resend hands out.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_MAIL_FROM"):
+            production(**{**self.RESEND, "mail_from": sender})
+
+    def test_the_testing_phase_flag_cannot_outlive_this_either(self) -> None:
+        """The flag had to come out when mail became real, and it did.
+
+        Guarded for both transports rather than for SMTP alone: the check
+        used to read `== "smtp"`, and the day a second mailer was added was
+        the day it silently stopped applying — which would have let a
+        deployment claim email was off while being fully configured to send.
+        """
+        with pytest.raises(ValidationError, match="TOKTOK_EMAIL_DELIVERY_DISABLED"):
+            production(**self.RESEND, email_delivery_disabled=True)
+
+    def test_where_the_reset_link_points_still_matters(self) -> None:
+        with pytest.raises(ValidationError, match="TOKTOK_WEB_BASE_URL"):
+            production(**self.RESEND, web_base_url="http://localhost:3000")
