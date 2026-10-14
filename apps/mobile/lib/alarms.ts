@@ -195,7 +195,7 @@ function messageWord(language: string): string {
  * the app can run.
  *
  * What it costs: the clip was recorded before the message existed, so it
- * cannot contain the person's name. A closed phone says "you got a meeting
+ * cannot contain either name. A closed phone says "you got a meeting
  * message"; an open one speaks the full line with their name. The
  * alternative is synthesising and downloading audio per message per
  * recipient for a notification that is usually never heard.
@@ -296,16 +296,56 @@ export function prepare(): Promise<boolean> {
         // alarm stream and was correctly reported as "it rings but it does
         // not sound like an alarm".
         //
-        // Thirty seconds of it, and that length is the feature rather than a
+        // Sixty seconds of it, and that length is the feature rather than a
         // detail: Android plays a channel's sound once, and `FLAG_INSISTENT`
         // — the flag that loops a sound until somebody dismisses it — is not
         // reachable through `expo-notifications`. So the file's own duration
         // *is* how long a reminder rings. See
         // `scripts/generate_alarm_sound.py`.
+        //
+        // The filename is deliberately unchanged, and so is this channel's
+        // id, even though the file behind it is now a different recording.
+        // `SoundResolver.resolve` in `expo-notifications` builds the channel
+        // URI out of the resource *name* —
+        // `android.resource://<pkg>/raw/reminder_alarm` — not the numeric
+        // resource id, so a phone whose channel was frozen with the thirty
+        // second file resolves that same name against the new build and gets
+        // the sixty second one. A new id would have worked too and would
+        // have thrown away every per-channel choice those people have made,
+        // for nothing.
+        //
+        // ## What this cannot do, and what it would take
+        //
+        // It cannot stop. Not on Done, not on Snooze, not when the screen is
+        // locked — a channel sound is played by the system's own player and
+        // the app is never handed a reference to it. `dismissNotificationAsync`
+        // does not stop it, cancelling the notification does not stop it, and
+        // setting `sound: null` on this channel later does nothing because
+        // Android froze it at creation. Once it starts, sixty seconds happen.
+        //
+        // This is why the sound is the channel's rather than the app's.
+        // Owning playback — `expo-audio` on the alarm stream, stopped by the
+        // action handler — would make Done and Snooze work and would make the
+        // common case silent: a reminder that fires while the app is killed
+        // has no JavaScript running to start a player, which is the whole
+        // reason this mechanism was chosen (see the module docstring in
+        // `announce.ts` for the same trade on the announcement side). Trading
+        // "rings every time, stops only when it is finished" for "stops
+        // nicely, rings only when the app happens to be alive" is a worse
+        // alarm, so it has not been done.
+        //
+        // Doing it properly is a native module, and the shape is known: a
+        // foreground service holding a `MediaPlayer` on `STREAM_ALARM`,
+        // started by a `BroadcastReceiver` on an exact alarm so it does not
+        // need the JS runtime, a full-screen intent so it shows over the lock
+        // screen, Done/Snooze as service actions, and a receiver for
+        // `ACTION_SCREEN_OFF` to get the power-button behaviour every real
+        // alarm clock has. That is what `FLAG_INSISTENT` and looping come
+        // with for free, and none of it is reachable from here.
         sound: "reminder_alarm.wav",
         // Long, insistent, and repeated enough to cover the sound. A
         // four-pulse pattern against a half-second ding was a buzz; against
-        // thirty seconds of alarm it should feel like one thing.
+        // a minute of alarm it should feel like one thing.
         vibrationPattern: [0, 600, 400, 600, 400, 600, 400, 600],
         enableVibrate: true,
         lockscreenVisibility:

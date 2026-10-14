@@ -27,18 +27,29 @@ to be painful at the alarm stream's volume, and comfortably inside what a
 phone speaker reproduces. Lower than about 500 Hz, small speakers simply do
 not move enough air.
 
-**Thirty seconds.** Android plays a channel's sound once, in full —
+**Sixty seconds.** Android plays a channel's sound once, in full —
 `FLAG_INSISTENT`, which loops it until dismissed, is not reachable through
-`expo-notifications`. So the file's own length *is* the ring duration, and
-thirty seconds is the compromise: long enough to wake somebody or get them
-across a room, short enough that a reminder nobody is there for stops
-rather than annoying a room full of people. It is also loopable — the last
-cycle ends in silence, so a future native implementation that does loop it
-will not click.
+`expo-notifications`. So the file's own length *is* the ring duration.
+
+Thirty was the previous value and the reasoning for it was "long enough to
+wake somebody, short enough that a reminder nobody is there for stops". The
+first half turned out to matter more than the second: thirty seconds is one
+snooze-button's worth of sleep, and a reminder that stops before anybody
+reaches the phone is indistinguishable from one that never rang. Sixty is
+the asked-for floor.
+
+What makes the second half tolerable is that the length is no longer the
+only way it stops — on Done or Snooze it should stop immediately. That is
+*not* reachable from here: a channel sound is played by the system and the
+app has no handle on it. See `apps/mobile/lib/alarms.ts` for what it would
+take.
+
+It is also loopable — the last cycle ends in silence, so a native
+implementation that does loop it will not click.
 
 **Fades on every beep.** A tone that starts at full amplitude on a non-zero
-sample is a click, and thirty seconds of clicking is unpleasant in a way
-nobody can name but everybody notices.
+sample is a click, and a minute of clicking is unpleasant in a way nobody
+can name but everybody notices.
 """
 
 from __future__ import annotations
@@ -55,11 +66,12 @@ NAME = "reminder_alarm.wav"
 #: tone has nothing above its own harmonics to lose.
 SAMPLE_RATE = 22_050
 
-#: Total length. See the module docstring: this is the ring duration.
-SECONDS = 30.0
+#: Total length. See the module docstring: this is the ring duration, and
+#: sixty seconds is a floor somebody asked for rather than a tuned value.
+SECONDS = 60.0
 
 TONE_HZ = 880.0
-#: One cycle: beep, gap, beep, longer gap. 1.3s, so ~23 cycles in 30s.
+#: One cycle: beep, gap, beep, longer gap. 1.3s, so ~46 cycles in 60s.
 BEEP = 0.22
 SHORT_GAP = 0.16
 LONG_GAP = 0.70
