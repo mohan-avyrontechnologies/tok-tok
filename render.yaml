@@ -42,16 +42,61 @@ services:
   - type: web
     name: toktok-api
     runtime: docker
-    # Starter, not free, and that is a correctness setting rather than a
-    # comfort one. A free instance sleeps after fifteen minutes idle and its
-    # first request afterwards was measured at 72 seconds to first byte —
-    # against ~100ms warm. No amount of query tuning hides that, and the
-    # phone's first chat open of the day pays it every time.
+    # Free, and kept awake from outside rather than paid to stay awake.
     #
-    # Left as `free` here, a blueprint re-sync would quietly downgrade the
-    # service and the symptom would be the performance report all over
-    # again, with nothing in the diff to explain it.
-    plan: starter
+    # The cost of sleeping is measured, not assumed: a free instance powers
+    # down after fifteen minutes without inbound traffic, and the first
+    # request afterwards was 72 seconds to first byte against ~100ms warm.
+    # No amount of query tuning hides that, and the phone's first chat open
+    # of the day pays it every time.
+    #
+    # So an external cron — cron-job.org, outside this repo and outside
+    # Render — GETs `/health` every ten minutes, which is inside the fifteen
+    # minute window with enough margin for one ping to be missed. `/health`
+    # is the right target: it is the one route that touches no database, no
+    # Redis and no bucket (see modules/health/router.py), so the keep-alive
+    # cannot itself fail on a dependency or cost a query.
+    #
+    # Two things follow from this that are not obvious from the plan name:
+    #
+    # 1. Render grants 750 free instance hours per *workspace* per calendar
+    #    month, and a month is ~730 hours. An instance only burns hours while
+    #    awake, so pinging this service around the clock spends essentially
+    #    the entire workspace allowance on it alone — and when the allowance
+    #    runs out Render suspends *every* free web service until the 1st,
+    #    `toktok-web` below included. The symptom is both services dead near
+    #    month end with nothing wrong in either.
+    #
+    #    The ping schedule is therefore a daily window, not 24/7, and the
+    #    window is the budget. Roughly: hours/day x 31 must leave room for
+    #    whatever `toktok-web` serves.
+    #
+    # 2. The queue runs in this process (TOKTOK_RUN_WORKER_IN_API below), so
+    #    a sleeping instance is not just slow — nothing sweeps. What that
+    #    does and does not cost is worth being exact about, because the
+    #    obvious fear is the wrong one:
+    #
+    #    It does *not* silence reminders. The phone is the source of truth
+    #    for ringing — every future reminder is also held by Android's own
+    #    alarm manager (apps/mobile/lib/alarms.ts), so it goes off on time
+    #    with the server asleep, the app killed, or the phone offline.
+    #
+    #    What the gap costs is the paths that need the server awake: a
+    #    reminder created on another device during the window reaches a phone
+    #    that never synced it only by push, and the push comes from the
+    #    sweep; `reminder:due` over the socket does not fire; and
+    #    `sweep_obligations` is simply not running. On wake, the sweep
+    #    catches up — one-offs fire late, recurring ones are rescheduled
+    #    forward from now rather than replaying a backlog — so these are
+    #    delayed by up to the length of the window, not lost.
+    #
+    #    Still a reason to cover the hours people are awake in IST, but a
+    #    missed overnight ping is not a missed alarm.
+    #
+    # If this service ever becomes slow again for no reason in the diff, the
+    # pinger is the first thing to check — it is the one piece of this
+    # arrangement that lives somewhere this repo cannot see.
+    plan: free
     region: singapore        # nearest to India, where the users are
     dockerfilePath: ./Dockerfile
     dockerContext: .
