@@ -18,8 +18,79 @@ android {
   }
 }
 
+/**
+ * Where expo-notifications' compiled AAR lives, found by looking for it.
+ *
+ * `ToktokMessagingService` extends `ExpoFirebaseMessagingService`, so that
+ * class has to be on this module's compile classpath. Getting it was not
+ * obvious and the first attempt was wrong, so the reasoning is written down:
+ *
+ * `compileOnly project(':expo-notifications')` fails with "Project with path
+ * ':expo-notifications' could not be found". Expo autolinking includes a
+ * module as a Gradle *project* only when it has no `publication` block in its
+ * expo-module.config. expo-notifications has one, so it is consumed as a
+ * Maven artifact instead — pre-built, and shipped inside the npm package at
+ * `local-maven-repo`. Publication-less modules, which is what the three local
+ * modules in this repo are, do become projects. That asymmetry is the whole
+ * trap.
+ *
+ * The directory is searched for rather than written down because its depth
+ * depends on how npm hoisted it: in this monorepo `node_modules` sits at the
+ * repo root, but a nested `apps/mobile/node_modules` also exists, and EAS
+ * builds from a different absolute path again. Walking up from here finds
+ * whichever is real.
+ *
+ * The version is read off the repository instead of pinned, so an
+ * expo-notifications upgrade does not silently break this.
+ */
+def notificationsRepo = null
+def search = projectDir
+for (int depth = 0; depth < 8 && search != null; depth++) {
+  def candidate = new File(search, "node_modules/expo-notifications/local-maven-repo")
+  if (candidate.isDirectory()) {
+    notificationsRepo = candidate
+    break
+  }
+  search = search.parentFile
+}
+
+if (notificationsRepo == null) {
+  // Failing here, by name, rather than letting the Kotlin compiler report an
+  // unresolved `ExpoFirebaseMessagingService` several minutes later.
+  throw new GradleException(
+    "announce-speaker needs expo-notifications' local-maven-repo and could not find it. " +
+    "It extends ExpoFirebaseMessagingService to receive pushes natively — see " +
+    "ToktokMessagingService.kt. Looked for node_modules/expo-notifications/local-maven-repo " +
+    "in every directory above ${projectDir}."
+  )
+}
+
+def notificationsGroupDir = new File(notificationsRepo, "host/exp/exponent/expo.modules.notifications")
+def notificationsVersion = notificationsGroupDir
+  .listFiles()
+  ?.findAll { it.directory }
+  ?.collect { it.name }
+  ?.sort()
+  ?.last()
+
+if (notificationsVersion == null) {
+  throw new GradleException(
+    "announce-speaker found expo-notifications' local-maven-repo at ${notificationsRepo} " +
+    "but no published version inside it."
+  )
+}
+
 repositories {
   mavenCentral()
+  // Only this one artifact comes from here, so the repository is narrowed to
+  // it. Without the filter every dependency in this module would try this
+  // directory first and miss.
+  maven {
+    url = notificationsRepo.toURI()
+    content {
+      includeModule("host.exp.exponent", "expo.modules.notifications")
+    }
+  }
 }
 
 dependencies {
@@ -27,17 +98,11 @@ dependencies {
 
   // Both are `compileOnly` because the app already ships them: this module
   // needs the types at compile time and the host provides the classes at
-  // runtime. `implementation` would put a second copy of Firebase Messaging
-  // on the classpath.
-  //
-  // `ExpoFirebaseMessagingService` is the class `ToktokMessagingService`
-  // extends — see the manifest for why that subclass is the whole design.
-  // Expo autolinking includes every module under node_modules as a Gradle
-  // project, which is what makes `:expo-notifications` resolvable here.
-  //
-  // If either is wrong the build fails naming the symbol, which is the right
-  // failure: the alternative is a messaging service that compiles and never
-  // receives anything.
-  compileOnly project(':expo-notifications')
-  compileOnly 'com.google.firebase:firebase-messaging:24.1.0'
+  // runtime. `implementation` would put a second copy of each on the
+  // classpath.
+  compileOnly "host.exp.exponent:expo.modules.notifications:${notificationsVersion}"
+  // Matched to what expo-notifications itself depends on, so the
+  // `RemoteMessage` this module compiles against is the one that will be
+  // handed to it at runtime.
+  compileOnly 'com.google.firebase:firebase-messaging:25.0.1'
 }
