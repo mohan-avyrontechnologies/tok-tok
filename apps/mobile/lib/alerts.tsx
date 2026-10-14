@@ -124,11 +124,48 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
    */
   useEffect(() => {
     if (!user) return undefined;
-    void alarms.resync();
+
+    /**
+     * Rebuild the alarms, and collect what people pressed while the app was
+     * not running.
+     *
+     * The drain is not optional and is the easier of the two to leave out,
+     * because nothing fails without it. Done and Snooze on a native alarm
+     * are handled by a foreground service with no JavaScript alive — the
+     * sound stops either way, and the server only hears about it here. Left
+     * out, every reminder dealt with on a closed phone stays open and rings
+     * again the next day.
+     *
+     * Drained before the resync rather than after: the resync asks the
+     * server for the list, and it should ask after being told what changed.
+     */
+    const catchUp = async () => {
+      await alarms.drainRingerActions();
+      await alarms.resync();
+    };
+
+    void catchUp();
     const subscription = AppState.addEventListener('change', (next) => {
-      if (next === 'active') void alarms.resync();
+      if (next === 'active') void catchUp();
     });
-    return () => subscription.remove();
+
+    // A ring that happens with the app already open, so the banner appears
+    // at the same moment the phone starts making noise rather than on the
+    // next foreground.
+    const ringing = alarms.watchRinger((reminderId) => {
+      setMessage({
+        id: reminderId,
+        title: 'Reminder',
+        body: 'Due now',
+        href: '/reminders',
+        tone: 'reminder',
+      });
+    });
+
+    return () => {
+      subscription.remove();
+      ringing();
+    };
   }, [user]);
 
   const value = useMemo(() => ({ announce }), [announce]);

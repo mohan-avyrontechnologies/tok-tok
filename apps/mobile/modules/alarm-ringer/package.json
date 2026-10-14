@@ -1,0 +1,7 @@
+{
+  "name": "alarm-ringer",
+  "version": "0.1.0",
+  "description": "Ring a reminder like an alarm clock: looping audio on the alarm stream, from a foreground service, with no JavaScript running.",
+  "main": "index.ts",
+  "private": true
+}

@@ -1,0 +1,98 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!--
+    Ringing at a named moment, from a process that is not running.
+
+    `SCHEDULE_EXACT_ALARM` and `USE_EXACT_ALARM` are also declared by the app
+    itself (see app.json) because `expo-notifications` needs them for the
+    path this module replaces. Declared here too so the module is honest
+    about what it requires on its own: a library that silently depends on its
+    host's manifest is a library that breaks when the host is tidied up.
+
+    `USE_EXACT_ALARM` is the one that matters. It is granted at install with
+    no trip to settings, where `SCHEDULE_EXACT_ALARM` on Android 14 and 15 is
+    denied by default and has to be granted by hand — and when it is denied
+    `AlarmManager` quietly downgrades to an inexact alarm, which in Doze
+    means "some time later, probably when the screen next comes on". For a
+    reminder that is the whole promise broken, silently.
+  -->
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+  <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+  <!--
+    Rescheduling after a restart. Alarms do not survive a reboot — the
+    AlarmManager table is cleared — so every alarm this module holds is
+    written down and re-armed by `AlarmReceiver` on BOOT_COMPLETED.
+  -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+  <!--
+    The service that owns the sound, and the wake lock that keeps the CPU
+    awake long enough for it to be heard. Without the wake lock a device deep
+    in Doze can start the service, begin playback and be put back to sleep
+    mid-beep.
+  -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <!--
+    Showing the alarm over the lock screen rather than as a line in the
+    shade. On Android 14+ this is granted at install only to apps the system
+    considers calling-or-alarm apps; anything else has to ask for it in
+    settings. If it is not held the notification still arrives at MAX
+    importance as a heads-up banner and the sound still plays — the full
+    screen is the part that degrades, which is the right thing to lose.
+  -->
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+  <application>
+    <!--
+      `mediaPlayback`, because Android has no foreground service type for an
+      alarm and this one is, literally, playing audio. `shortService` was the
+      other candidate and is wrong: it is capped at roughly three minutes and
+      cannot be restarted, while this service's whole job is to keep making
+      noise until a person deals with it.
+    -->
+    <service
+      android:name="com.toktok.alarmringer.AlarmRingerService"
+      android:exported="false"
+      android:directBootAware="true"
+      android:foregroundServiceType="mediaPlayback" />
+
+    <!--
+      Not exported. The alarm intents come from this app's own
+      `AlarmManager` registration and the notification's own action buttons,
+      so nothing outside needs to reach it — and an exported receiver that
+      starts an alarm is a way for any app on the phone to make this one
+      ring.
+
+      BOOT_COMPLETED is the exception that has to be listened for, and it is
+      a protected broadcast only the system can send.
+    -->
+    <!--
+      `directBootAware`, on both this and the service, so an alarm can ring
+      on a phone that has rebooted and not yet been unlocked. That is not an
+      edge case: it is a phone that restarted itself overnight for an update,
+      which is the one morning somebody most needs the alarm. It is also why
+      `AlarmStore` uses device-protected storage — a direct-boot receiver
+      reading ordinary preferences would find nothing to re-arm.
+    -->
+    <receiver
+      android:name="com.toktok.alarmringer.AlarmReceiver"
+      android:exported="false"
+      android:directBootAware="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+        <!--
+          Sent by some OEM builds instead of, or as well as,
+          BOOT_COMPLETED. Harmless to listen for: rescheduling is
+          idempotent.
+        -->
+        <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+        <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

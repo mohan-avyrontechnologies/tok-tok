@@ -50,6 +50,7 @@
  * during review.
  */
 
+import * as ringer from "alarm-ringer";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
@@ -59,6 +60,17 @@ import {
   categoryLabel,
   clipName,
 } from "@toktok/contracts";
+
+import {
+  IDLE,
+  planRinger,
+  reduceDrained,
+  reduceRinger,
+  type RingerEffect,
+  type RingerPlan,
+  type RingerState,
+  type SeenOutcomes,
+} from "./alarm-ringer-state";
 
 import { formatTime } from "./chat";
 import { api } from "./api";
@@ -110,8 +122,66 @@ export const CATEGORIES = {
 /** What the action identifiers mean. Read back off the response. */
 export const ACTIONS = { done: "done", snooze: "snooze" } as const;
 
-/** How long "Snooze" moves a reminder by, in minutes. */
+/**
+ * How long "Snooze" moves a reminder by, in minutes.
+ *
+ * Mirrored in Kotlin as `DEFAULT_SNOOZE_MINUTES` in `AlarmRingerService.kt`,
+ * which has to know it independently: Snooze is pressed on a notification
+ * with the app usually killed, and the service re-arms the next alarm itself
+ * so that snoozing works offline with no JavaScript. The two numbers must
+ * agree or the phone and the server disagree about when it rings next.
+ * `__tests__/alarm-actions.test.ts` pins this one to 10.
+ */
 export const SNOOZE_MINUTES = 10;
+
+/**
+ * Whether this build rings alarms itself, decided once.
+ *
+ * Cached because it cannot change while the process lives — a native module
+ * does not appear mid-session — and because `sync` would otherwise ask the
+ * bridge three questions per reminder.
+ *
+ * See `alarm-ringer-state.ts` for what the two modes mean and why exact
+ * alarms deliberately do not decide between them.
+ */
+let plan: RingerPlan | null = null;
+
+function ringerPlan(): RingerPlan {
+  plan ??= planRinger({
+    platform: Platform.OS,
+    moduleAvailable: ringer.isAvailable(),
+    exactAlarms: ringer.canScheduleExactAlarms(),
+  });
+  return plan;
+}
+
+/**
+ * True when the foreground service owns the sound.
+ *
+ * Exported for the screens that explain the difference: under `native` a
+ * reminder rings until it is dealt with and stops on Done, Snooze or the
+ * power button, and under the fallback it rings for the length of the file
+ * and cannot be stopped at all.
+ */
+export function ringsNatively(): boolean {
+  return ringerPlan().mode === "native";
+}
+
+/** What `planRinger` had to say, for a log line at startup. */
+export function ringerWarnings(): string[] {
+  return ringerPlan().warnings;
+}
+
+/**
+ * What this device believes is ringing, and which presses it has acted on.
+ *
+ * Module-level rather than React state because the presses arrive from
+ * outside React entirely — a notification action handled by a service, read
+ * back on the next launch. `seen` is what stops one press becoming two API
+ * calls when it arrives both live and through the drained queue.
+ */
+let ringerState: RingerState = IDLE;
+let seenOutcomes: SeenOutcomes = new Set();
 
 /**
  * Android puts every notification in a channel, and the channel — not the
@@ -521,6 +591,22 @@ export function prepare(): Promise<boolean> {
  */
 export async function reportChannels(): Promise<void> {
   if (Platform.OS !== "android") return;
+
+  // Which of the two ringing arrangements this build ended up with, said out
+  // loud at startup. The difference is invisible until a reminder is due and
+  // then decides whether Done stops the noise, so a log line that names it
+  // is the difference between diagnosing this in a minute and in an evening.
+  const current = ringerPlan();
+  // eslint-disable-next-line no-console
+  console.log(
+    `[alarms] ringing ${current.mode}` +
+      (current.mode === "native" ? "" : " (sound cannot be stopped early)"),
+  );
+  for (const warning of current.warnings) {
+    // eslint-disable-next-line no-console
+    console.warn(`[alarms] ${warning}`);
+  }
+
   try {
     const existing = await Notifications.getNotificationChannelsAsync();
     const byId = new Map(existing.map((channel) => [channel.id, channel]));
@@ -636,6 +722,18 @@ export async function scheduleLocally(title: string, dueAt: string): Promise<str
   if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) return null;
 
   const identifier = `${LOCAL_PREFIX}${when.getTime()}`;
+
+  if (ringsNatively()) {
+    // The id carries the prefix through to the native store, so
+    // `localAlarms` can still pick these out from reminder-backed ones.
+    try {
+      await ringer.schedule(identifier, title || "Reminder", formatTime(when.toISOString()), when.getTime());
+      return identifier;
+    } catch {
+      return null;
+    }
+  }
+
   try {
     await Notifications.scheduleNotificationAsync({
       identifier,
@@ -675,8 +773,22 @@ export async function scheduleLocally(title: string, dueAt: string): Promise<str
 /** Stand down a local alarm, once the server has taken responsibility. */
 export async function forgetLocal(identifier: string | null): Promise<void> {
   if (!identifier) return;
+  await cancelHandle(identifier);
+}
+
+/**
+ * Cancel one alarm, whichever mechanism is holding it.
+ *
+ * The handles are deliberately the same strings in both modes — a reminder
+ * id, or `local:<time>` — so nothing above this line has to know which.
+ */
+async function cancelHandle(handle: string): Promise<void> {
   try {
-    await Notifications.cancelScheduledNotificationAsync(identifier);
+    if (ringsNatively()) {
+      await ringer.cancel(handle);
+      return;
+    }
+    await Notifications.cancelScheduledNotificationAsync(handle);
   } catch {
     // Already fired, or already gone.
   }
@@ -684,8 +796,17 @@ export async function forgetLocal(identifier: string | null): Promise<void> {
 
 /** Every optimistic alarm currently set, by the moment it is set for. */
 async function localAlarms(): Promise<Map<number, string>> {
-  const all = await Notifications.getAllScheduledNotificationsAsync();
   const mine = new Map<number, string>();
+
+  if (ringsNatively()) {
+    for (const alarm of await ringer.scheduled()) {
+      if (!alarm.reminderId.startsWith(LOCAL_PREFIX)) continue;
+      mine.set(alarm.atMs, alarm.reminderId);
+    }
+    return mine;
+  }
+
+  const all = await Notifications.getAllScheduledNotificationsAsync();
   for (const item of all) {
     const due = item.content.data?.[LOCAL_DUE];
     if (typeof due === "number") mine.set(due, item.identifier);
@@ -693,11 +814,22 @@ async function localAlarms(): Promise<Map<number, string>> {
   return mine;
 }
 
-
 /** Everything currently scheduled by us, keyed by reminder. */
 async function scheduled(): Promise<Map<string, string>> {
-  const all = await Notifications.getAllScheduledNotificationsAsync();
   const mine = new Map<string, string>();
+
+  if (ringsNatively()) {
+    for (const alarm of await ringer.scheduled()) {
+      // The optimistic ones are excluded for the same reason as below: they
+      // carry no reminder id, and `sync` must not cancel them for not being
+      // in a list the server has never had a chance to include them in.
+      if (alarm.reminderId.startsWith(LOCAL_PREFIX)) continue;
+      mine.set(alarm.reminderId, alarm.reminderId);
+    }
+    return mine;
+  }
+
+  const all = await Notifications.getAllScheduledNotificationsAsync();
   for (const item of all) {
     const id = item.content.data?.[REMINDER_ID];
     if (typeof id === "string") mine.set(id, item.identifier);
@@ -765,9 +897,7 @@ export async function sync(reminders: Reminder[]): Promise<number> {
         const at = new Date(reminder.due_at).getTime();
         return [...locals.entries()]
           .filter(([when]) => Math.abs(when - at) <= SAME_MOMENT_MS)
-          .map(([, handle]) =>
-            Notifications.cancelScheduledNotificationAsync(handle).catch(() => {}),
-          );
+          .map(([, handle]) => cancelHandle(handle));
       }),
     );
   }
@@ -777,10 +907,31 @@ export async function sync(reminders: Reminder[]): Promise<number> {
   await Promise.all(
     [...existing.entries()]
       .filter(([reminderId]) => !wantedIds.has(reminderId))
-      .map(([, handle]) =>
-        Notifications.cancelScheduledNotificationAsync(handle),
-      ),
+      .map(([, handle]) => cancelHandle(handle)),
   );
+
+  if (ringsNatively()) {
+    await Promise.all(
+      wanted.map(async (reminder) => {
+        // Rescheduled unconditionally, as below: `AlarmManager` replaces an
+        // alarm with the same intent, and the time may have moved.
+        try {
+          await ringer.schedule(
+            reminder.id,
+            reminder.title || "Reminder",
+            reminder.due_label || "Tap to open Tok-Tok.",
+            new Date(reminder.due_at).getTime(),
+          );
+        } catch {
+          // `dueForAlarm` has already dropped anything in the past, so this
+          // is a platform refusal rather than a bad time. One reminder
+          // without an alarm is better than a sync that stops here and
+          // leaves the rest unset.
+        }
+      }),
+    );
+    return wanted.length;
+  }
 
   await Promise.all(
     wanted.map(async (reminder) => {
@@ -862,6 +1013,127 @@ export async function resync(): Promise<void> {
 }
 
 /**
+ * Tell the server about alarms somebody dealt with while nothing was running.
+ *
+ * **This is the call that makes Done and Snooze mean anything** under the
+ * native ringer, and it is easy to miss because nothing fails without it.
+ * Both buttons live on a notification posted by a foreground service, and a
+ * reminder at 7am rings on a phone whose app has been killed since midnight:
+ * the press stops the sound, the service writes it down, the process ends.
+ * No JavaScript ran. Without this drain the sound stops, the server is never
+ * told, and the reminder is still open tomorrow — the alarm appearing to
+ * work while quietly doing nothing.
+ *
+ * Called on launch and on every foreground, beside `resync`, which is the
+ * same place and for the same reason.
+ *
+ * Failures are left in place rather than retried here: the queue is drained
+ * by reading, so an effect whose request fails is lost — and that is the
+ * cheaper mistake. The reminder stays open, which the list shows and
+ * somebody can act on again. The alternative, keeping the press and
+ * retrying, risks completing a reminder twice if the first request actually
+ * landed.
+ */
+export async function drainRingerActions(): Promise<number> {
+  if (!ringsNatively()) return 0;
+
+  let pending;
+  try {
+    pending = await ringer.drainActions();
+  } catch {
+    return 0;
+  }
+  if (pending.length === 0) return 0;
+
+  const step = reduceDrained(ringerState, pending, seenOutcomes);
+  ringerState = step.state;
+  seenOutcomes = step.seen;
+
+  await perform(step.effects);
+  return pending.length;
+}
+
+/**
+ * Hear about an alarm ringing while the app is open.
+ *
+ * Only covers the case where this process happens to be alive when one goes
+ * off, which is the minority — `drainRingerActions` is the path that always
+ * works. Worth having so a reminder ringing with the app on screen is acted
+ * on at once rather than on the next foreground.
+ *
+ * Returns an unsubscribe, and is wired up once by the signed-in shell.
+ */
+export function watchRinger(onRing?: (reminderId: string) => void): () => void {
+  if (!ringsNatively()) return () => {};
+
+  const subscription = ringer.addAlarmStateListener((event) => {
+    const step =
+      event.state === "ringing"
+        ? reduceRinger(
+            ringerState,
+            { type: "ring", reminderId: event.reminderId, at: Date.now() },
+            seenOutcomes,
+          )
+        : reduceRinger(
+            ringerState,
+            {
+              type: "outcome",
+              reminderId: event.reminderId,
+              outcome: event.state,
+              at: Date.now(),
+            },
+            seenOutcomes,
+          );
+
+    ringerState = step.state;
+    seenOutcomes = step.seen;
+    void perform(step.effects, onRing);
+  });
+
+  return () => subscription.remove();
+}
+
+/**
+ * Carry out what the state machine decided.
+ *
+ * The machine returns effects rather than performing them, which is what
+ * makes it testable without a phone; this is the half that needs one.
+ */
+async function perform(
+  effects: readonly RingerEffect[],
+  onRing?: (reminderId: string) => void,
+): Promise<void> {
+  for (const effect of effects) {
+    try {
+      switch (effect.type) {
+        case "complete":
+          await api.POST("/v1/reminders/{reminder_id}/complete", {
+            params: { path: { reminder_id: effect.reminderId } },
+          });
+          break;
+        case "snooze":
+          // The phone has already re-armed itself natively — this is only
+          // so the other devices agree about the new time.
+          await api.POST("/v1/reminders/{reminder_id}/snooze", {
+            params: { path: { reminder_id: effect.reminderId } },
+            body: { minutes: SNOOZE_MINUTES },
+          });
+          break;
+        case "present":
+          onRing?.(effect.reminderId);
+          break;
+        case "resync":
+          await resync();
+          break;
+      }
+    } catch {
+      // Offline, signed out, or the reminder is already gone. The row is
+      // still in the list, which is the state somebody can act on again.
+    }
+  }
+}
+
+/**
  * Act on Done and Snooze pressed in the notification shade.
  *
  * Returns an unsubscribe, and is wired up once by the signed-in shell rather
@@ -886,6 +1158,16 @@ export async function resync(): Promise<void> {
  * UI to report into. A reminder that failed to complete is still in the list,
  * which is the recoverable outcome; an unhandled rejection in a background
  * task is not.
+ *
+ * ## Still needed under the native ringer, for two paths it does not cover
+ *
+ * This handles buttons on notifications that `expo-notifications` posted,
+ * which under the native ringer is no longer the local alarm — the service
+ * posts its own and its buttons are service actions, collected by
+ * `drainRingerActions`. What still arrives here is the server's push, which
+ * is a separate mechanism from the local alarm and reaches a phone that
+ * never scheduled anything for that reminder, and every notification in the
+ * fallback mode. Both still need these two buttons to work.
  */
 export function respondToActions(): () => void {
   const subscription = Notifications.addNotificationResponseReceivedListener(

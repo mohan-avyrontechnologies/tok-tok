@@ -18,6 +18,7 @@
     "@toktok/api-client": "^0.1.0",
     "@toktok/contracts": "^0.1.0",
     "@toktok/tokens": "^0.1.0",
+    "alarm-ringer": "file:./modules/alarm-ringer",
     "call-capture": "file:./modules/call-capture",
     "expo": "~57.0.24",
     "expo-audio": "~57.0.5",
