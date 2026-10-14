@@ -16,11 +16,19 @@ Two consequences of that choice, stated plainly rather than discovered:
 
 - **The worker shares the API's CPU.** At this scale that is a non-issue; a
   reminder sweep is one indexed query a minute.
-- **A hibernating API is a stopped worker.** Free instances sleep after idle,
-  and a sleeping container runs no cron. Message push still works, because
-  sending a message is a request and a request wakes the container — but a
-  reminder due at 11:00 fires only if something woke the service. The phone's
-  own alarms are unaffected: they never involved the server.
+- **A hibernating API is a stopped worker.** This was the reminder bug for
+  as long as the API was on a free instance: those sleep after fifteen
+  minutes idle, a sleeping container runs no cron, and so a reminder due at
+  11:00 fired only if something happened to wake the service first. Message
+  push looked fine throughout, because sending a message *is* a request and
+  a request wakes the container — which is why the symptom was "reminders
+  are unreliable" rather than "the server is down".
+
+  The API is on Starter now and does not sleep, so the sweep runs every
+  minute as intended. The constraint is recorded rather than deleted: moving
+  back to a sleeping plan would reintroduce it silently, and the phone's own
+  alarms — which never involved the server — would go on working well enough
+  to hide it.
 
 The import of `toktok_worker` is deliberately *inside* the function. The rule
 that the API never imports a worker task still holds for every deployment

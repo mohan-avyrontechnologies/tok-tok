@@ -58,7 +58,15 @@ PUSH_TITLE = "Reminder"
 # The Android channel the app creates for reminders, at MAX importance so it
 # is a heads-up banner with a sound rather than a silent line in the shade.
 # Must match `CHANNELS.reminder` in apps/mobile/lib/alarms.ts.
-REMINDER_CHANNEL = "reminders-v2"
+# Must match `CHANNELS.reminder` in apps/mobile/lib/alarms.ts. A channel id
+# the device has not created falls back to a silent default, which looks like
+# push being broken rather than misaddressed — `test_channel_ids.py` compares
+# the two.
+#
+# v3 because Android freezes a channel's settings at creation and ignores
+# every later change. v2 rang with the system notification chime on the alarm
+# stream; giving it a real alarm sound was impossible without a new id.
+REMINDER_CHANNEL = "reminders-v3"
 
 # The notification category carrying Done and Snooze, so a pushed reminder
 # offers the same two buttons as one the phone scheduled itself. Must match
@@ -268,6 +276,8 @@ async def _push(
             "categoryId": REMINDER_CATEGORY,
         },
         channel=REMINDER_CHANNEL,
+        # A reminder is not a message. It stays until Done or Snooze.
+        sticky=True,
         tag=reminder_id,
     )
 

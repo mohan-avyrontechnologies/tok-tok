@@ -187,6 +187,7 @@ class StubPushProvider:
         data: dict[str, str] | None = None,
         channel: str | None = None,
         tag: str | None = None,
+        sticky: bool = False,
     ) -> PushResult:
         return PushResult(delivered=list(tokens), invalid_tokens=[])
 

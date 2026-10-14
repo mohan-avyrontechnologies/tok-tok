@@ -375,6 +375,11 @@ class PushProvider(Protocol):
         # notification makes a sound or appears over what is on screen, so a
         # caller that cannot name one cannot ask to be heard.
         channel: str | None = None,
+        # Whether it stays in the shade until it is acted on, rather than
+        # being swipeable away. For a reminder, which is a thing somebody
+        # asked to be interrupted by: a swipe is easy to do half-asleep and
+        # indistinguishable afterwards from never having been reminded.
+        sticky: bool = False,
         # An identity for the notification. Two sharing a tag replace each
         # other rather than stacking, which is what keeps a reminder to one
         # entry when the device also scheduled it locally.

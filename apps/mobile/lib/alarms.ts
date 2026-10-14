@@ -135,7 +135,7 @@ export const CHANNELS = {
   // So: bump the suffix whenever the settings below change, and delete the
   // previous id in `prepare` so the person is not left with two entries in
   // their notification settings, one of them dead.
-  reminder: "reminders-v2",
+  reminder: "reminders-v3",
   message: "messages",
   // The same notifications for a phone that has asked to keep message text
   // off its lock screen — the app lock's notification option. A separate
@@ -271,7 +271,7 @@ export async function prepareAnnouncementChannels(): Promise<void> {
 }
 
 /** Channel ids this app used to create, deleted on sight. */
-const RETIRED_CHANNELS = ["reminders"];
+const RETIRED_CHANNELS = ["reminders", "reminders-v2"];
 
 let ready: Promise<boolean> | null = null;
 
@@ -291,8 +291,22 @@ export function prepare(): Promise<boolean> {
         // MAX rather than HIGH: this is the difference between a heads-up
         // banner with a sound and a silent line in the shade.
         importance: Notifications.AndroidImportance.MAX,
-        sound: "default",
-        vibrationPattern: [0, 400, 200, 400],
+        // An alarm, not a ding. `"default"` resolved to the system
+        // *notification* sound — a half-second chime — which played on the
+        // alarm stream and was correctly reported as "it rings but it does
+        // not sound like an alarm".
+        //
+        // Thirty seconds of it, and that length is the feature rather than a
+        // detail: Android plays a channel's sound once, and `FLAG_INSISTENT`
+        // — the flag that loops a sound until somebody dismisses it — is not
+        // reachable through `expo-notifications`. So the file's own duration
+        // *is* how long a reminder rings. See
+        // `scripts/generate_alarm_sound.py`.
+        sound: "reminder_alarm.wav",
+        // Long, insistent, and repeated enough to cover the sound. A
+        // four-pulse pattern against a half-second ding was a buzz; against
+        // thirty seconds of alarm it should feel like one thing.
+        vibrationPattern: [0, 600, 400, 600, 400, 600, 400, 600],
         enableVibrate: true,
         lockscreenVisibility:
           Notifications.AndroidNotificationVisibility.PUBLIC,
@@ -592,7 +606,15 @@ export async function scheduleLocally(title: string, dueAt: string): Promise<str
         // instead, and is replaced by the server's wording if the sync
         // later succeeds.
         body: formatTime(when.toISOString()),
-        sound: "default",
+        // On Android 8+ the channel decides the sound and this is ignored;
+        // named anyway so the two cannot describe different alarms, and so
+        // an older device still rings properly.
+        sound: "reminder_alarm.wav",
+        // Stays in the shade until Done or Snooze. A swipe is easy to do
+        // half-asleep and afterwards indistinguishable from never having
+        // been reminded at all.
+        sticky: true,
+        autoDismiss: false,
         data: { [LOCAL_DUE]: when.getTime() },
         categoryIdentifier: CATEGORIES.reminder,
       },
@@ -739,7 +761,15 @@ export async function sync(reminders: Reminder[]): Promise<number> {
           // 5:30 PM" — which is worth repeating on the lock screen, where
           // the notification may be read hours after it arrived.
           body: reminder.due_label || "Tap to open Tok-Tok.",
-          sound: "default",
+        // On Android 8+ the channel decides the sound and this is ignored;
+          // named anyway so the two cannot describe different alarms, and so
+          // an older device still rings properly.
+          sound: "reminder_alarm.wav",
+          // Stays in the shade until Done or Snooze. A swipe is easy to do
+          // half-asleep and afterwards indistinguishable from never having
+          // been reminded at all.
+          sticky: true,
+          autoDismiss: false,
           data: { [REMINDER_ID]: reminder.id },
           // Puts Done and Snooze on the notification. Named rather than
           // inlined so the server's push payload can claim the same category

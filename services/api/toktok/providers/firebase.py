@@ -163,6 +163,7 @@ class FirebasePushProvider:
         data: dict[str, str] | None = None,
         channel: str | None = None,
         tag: str | None = None,
+        sticky: bool = False,
     ) -> PushResult:
         """Deliver to each token, and report which ones are dead.
 
@@ -195,6 +196,7 @@ class FirebasePushProvider:
                         data=data,
                         channel=channel,
                         tag=tag,
+                        sticky=sticky,
                     )
                     for token in tokens
                 )
@@ -222,6 +224,7 @@ class FirebasePushProvider:
         data: dict[str, str] | None,
         channel: str | None,
         tag: str | None,
+        sticky: bool,
     ) -> tuple[str, bool | None]:
         """One device. Returns the token, and whether it is permanently dead.
 
@@ -232,7 +235,7 @@ class FirebasePushProvider:
             response = await client.post(
                 url,
                 headers=headers,
-                json=self._envelope(token, title, body, data, channel, tag),
+                json=self._envelope(token, title, body, data, channel, tag, sticky),
             )
         except httpx.HTTPError as exc:
             # Transport, not the token. The device stays registered.
@@ -260,6 +263,7 @@ class FirebasePushProvider:
         data: dict[str, str] | None,
         channel: str | None,
         tag: str | None,
+        sticky: bool,
     ) -> dict[str, Any]:
         """The v1 message body.
 
@@ -281,6 +285,12 @@ class FirebasePushProvider:
         # has also scheduled it locally, and a busy conversation to one line.
         if tag:
             notification["tag"] = tag
+        if sticky:
+            # Stays in the shade until it is acted on. For a reminder a swipe
+            # is easy to do half-asleep and indistinguishable afterwards from
+            # never having been reminded, so Done and Snooze become the only
+            # ways out.
+            notification["sticky"] = True
 
         message: dict[str, Any] = {
             "token": token,

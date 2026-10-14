@@ -16,7 +16,16 @@
  */
 
 import { useRouter, usePathname } from 'expo-router';
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { AppState } from 'react-native';
 
 import { Banner, type BannerMessage } from '@/components/banner';
 
@@ -92,6 +101,35 @@ export function AlertsProvider({ children }: { children: ReactNode }) {
       void alarms.resync();
     }, []),
   );
+
+  /**
+   * Rebuild this phone's alarms on launch and on every return to the app.
+   *
+   * Without this the only things that re-armed them were opening the
+   * reminders tab and a `reminder:changed` arriving over a live socket —
+   * so a reminder created on another device, or on the web, had no alarm
+   * here at all until somebody happened to visit that screen. The reminder
+   * was in the list, the row was correct, and the phone simply never rang.
+   *
+   * Also the repair for everything that drops a schedule without saying so:
+   * a reinstall, a restore from backup, Android force-stopping the app
+   * (which cancels its alarms until the app is next launched), and a system
+   * update. Reboot is already handled — expo-notifications registers a
+   * BOOT_COMPLETED receiver that reschedules — but force-stop is not, and
+   * force-stop is the one people do by hand.
+   *
+   * Cheap and idempotent: one request, and `sync` only touches alarms that
+   * differ. Failures are swallowed inside `resync`, which is right for
+   * something nobody asked for that runs on every foreground.
+   */
+  useEffect(() => {
+    if (!user) return undefined;
+    void alarms.resync();
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void alarms.resync();
+    });
+    return () => subscription.remove();
+  }, [user]);
 
   const value = useMemo(() => ({ announce }), [announce]);
 
