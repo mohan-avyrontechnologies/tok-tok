@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from toktok.api.deps import DbSession, RedisDep, SettingsDep
 from toktok.logging import get_logger
-from toktok.providers.registry import get_storage_provider
+from toktok.providers.registry import get_mail_provider, get_storage_provider
 from toktok.providers.s3 import S3StorageProvider
 
 log = get_logger(__name__)
@@ -94,6 +94,35 @@ async def ready(db: DbSession, redis: RedisDep, response: Response) -> ReadyResp
             return ReadyCheck(name="storage", ok=False, detail=fault)
         return ReadyCheck(name="storage", ok=True)
 
+    async def check_mail() -> ReadyCheck:
+        """Which mailer is live, and whether it can be built at all.
+
+        Here for the same reason the worker check is: this is a provider whose
+        misconfiguration has no symptom from outside.
+        `POST /v1/auth/password/forgot` answers 202 whether or not anything
+        was sent — deliberately, so it cannot be used to enumerate accounts —
+        so a stubbed mailer, a missing API key and a working relay are
+        indistinguishable to anybody asking. The whole of the last
+        misconfiguration was invisible this way: SMTP against a host that
+        blocks outbound SMTP, every locked-out person told a link was coming,
+        and nothing anywhere saying otherwise.
+
+        Constructing the provider is the check. It is side-effect free — no
+        message is sent, nothing is dialled — and it is what validates that
+        the credential the adapter needs is actually present, because every
+        mail adapter here refuses to construct without one.
+
+        `driver=` rather than a bare true, following the storage check above:
+        the useful question is never "is mail configured" but "which mailer am
+        I looking at", and that cannot be answered from any other endpoint.
+        """
+        try:
+            provider = get_mail_provider()
+        except Exception as exc:
+            # The adapter's own refusal, which names the missing setting.
+            return ReadyCheck(name="mail", ok=False, detail=str(exc))
+        return ReadyCheck(name="mail", ok=True, detail=f"driver={provider.name}")
+
     async def check_worker() -> ReadyCheck:
         """Whether anything is actually running the scheduled sweeps.
 
@@ -127,7 +156,9 @@ async def ready(db: DbSession, redis: RedisDep, response: Response) -> ReadyResp
             ),
         )
 
-    checks = await asyncio.gather(check_postgres(), check_redis(), check_storage(), check_worker())
+    checks = await asyncio.gather(
+        check_postgres(), check_redis(), check_storage(), check_mail(), check_worker()
+    )
     all_ok = all(check.ok for check in checks)
     if not all_ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

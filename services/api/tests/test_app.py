@@ -117,6 +117,7 @@ class TestProbes:
             "postgres",
             "redis",
             "storage",
+            "mail",
             "worker",
         }
         # 503 rather than 200 when something is down, so a load balancer and a
