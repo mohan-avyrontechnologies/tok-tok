@@ -21,13 +21,13 @@
  */
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
+import { Linking, Platform } from 'react-native';
 
 import {
   DEFAULT_SETTINGS,
-  LOCK_DELAYS,
+  parseSettings,
   type AppLockSettings,
   type DeviceAuth,
-  type LockDelay,
 } from './app-lock';
 
 const KEY = 'app-lock';
@@ -87,28 +87,17 @@ export async function promptUnlock(reason: string): Promise<boolean> {
   }
 }
 
-function isDelay(value: unknown): value is LockDelay {
-  return typeof value === 'string' && (LOCK_DELAYS as readonly string[]).includes(value);
-}
-
-/** Read the settings for this device. Never throws; absent means off. */
+/**
+ * Read the settings for this device. Never throws.
+ *
+ * The parsing, the migration from the old shape and the defaults all live in
+ * `app-lock.ts`, so they can be tested without a keystore. This is the half
+ * that touches the device.
+ */
 export async function loadSettings(): Promise<AppLockSettings> {
   try {
-    const raw = await SecureStore.getItemAsync(KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) return DEFAULT_SETTINGS;
-    const value = parsed as Record<string, unknown>;
-    return {
-      enabled: value.enabled === true,
-      delay: isDelay(value.delay) ? value.delay : DEFAULT_SETTINGS.delay,
-      hideNotificationContent: value.hideNotificationContent === true,
-    };
+    return parseSettings(await SecureStore.getItemAsync(KEY));
   } catch {
-    // Unreadable or tampered with. Defaulting to *off* rather than on is
-    // deliberate: a corrupt setting that locked somebody out of their own
-    // messages, with no way to prove who they are because the app will not
-    // open, is unrecoverable without a reinstall.
     return DEFAULT_SETTINGS;
   }
 }
@@ -119,5 +108,34 @@ export async function saveSettings(settings: AppLockSettings): Promise<void> {
   } catch {
     // Nowhere useful to report it from. The caller has already updated the
     // screen, and the next launch reads whatever did land.
+  }
+}
+
+/**
+ * Open the phone's own security settings.
+ *
+ * Where somebody goes to add the screen lock this feature needs. Not the
+ * app's settings page — that has no screen-lock option on it, and sending
+ * somebody there to look for one is worse than not offering the button.
+ *
+ * `sendIntent` is Android-only and the action is the one every OEM honours.
+ * Falling back to the app's own settings rather than failing silently: it is
+ * one more tap from there on most phones, and a button that does nothing is
+ * the worst outcome.
+ */
+export async function openSecuritySettings(): Promise<void> {
+  try {
+    if (Platform.OS === 'android') {
+      await Linking.sendIntent('android.settings.SECURITY_SETTINGS');
+      return;
+    }
+    await Linking.openSettings();
+  } catch {
+    try {
+      await Linking.openSettings();
+    } catch {
+      // Nothing left to try. The explanation on screen still names what to
+      // go and do.
+    }
   }
 }

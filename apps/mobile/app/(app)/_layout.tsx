@@ -131,10 +131,17 @@ const TAB_CONTENT_HEIGHT = 56;
  * locking it would be a loop: no account, no lock, no way past the lock.
  */
 export default function AppLayout() {
-  const { settings, ready } = useAppLock();
+  const { settings, ready, auth, recheck, skippedThisLaunch, skipThisLaunch } = useAppLock();
 
   return (
-    <AppLockGate settings={settings} ready={ready}>
+    <AppLockGate
+      settings={settings}
+      ready={ready}
+      auth={auth}
+      recheck={recheck}
+      skippedThisLaunch={skippedThisLaunch}
+      skipThisLaunch={skipThisLaunch}
+    >
       <AppTabs />
     </AppLockGate>
   );

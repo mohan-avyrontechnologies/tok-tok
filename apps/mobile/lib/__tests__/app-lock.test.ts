@@ -1,12 +1,15 @@
 /**
- * When the app locks itself, and the three ways that goes quietly wrong.
+ * When the app locks itself, and the ways that goes quietly wrong.
  *
- * None of this is reproducible by hand without waiting fifteen minutes, and
+ * None of this is reproducible by hand without waiting five minutes, and
  * both failure directions are silent. Too eager and somebody is challenged
  * every time they glance at a notification; too slack and a phone left on a
  * desk shows a work conversation to whoever picks it up. Neither announces
- * itself, and the second one is only discovered by the person it happens
- * to.
+ * itself, and the second one is only discovered by the person it happens to.
+ *
+ * The lock is mandatory now, so the "feature is off" cases are gone and the
+ * interesting ones moved: what happens on a phone that *cannot* lock, and
+ * what the gate shows while it does not yet know.
  */
 
 import {
@@ -14,37 +17,23 @@ import {
   LOCK_DELAYS,
   NO_DEVICE_LOCK_MESSAGE,
   canLock,
+  gateState,
   graceMs,
   lockDelayLabel,
+  migrateDelay,
+  parseSettings,
   shouldLock,
   shouldHideFromRecents,
   type AppLockSettings,
+  type GateInput,
   type LockDelay,
 } from '../app-lock';
 
 const NOW = 1_760_000_000_000;
 
 function settings(over: Partial<AppLockSettings> = {}): AppLockSettings {
-  return { ...DEFAULT_SETTINGS, enabled: true, ...over };
+  return { ...DEFAULT_SETTINGS, ...over };
 }
-
-describe('when the feature is off', () => {
-  it('never locks, however long the app was away', () => {
-    const off = settings({ enabled: false });
-    expect(shouldLock(off, NOW - 60 * 60_000, NOW)).toBe(false);
-  });
-
-  it('does not lock even with no record of leaving', () => {
-    // The "no record" case locks when the feature is on. It must not leak
-    // into the off state, or turning the lock off would strand somebody on
-    // a lock screen after the next cold start.
-    expect(shouldLock(settings({ enabled: false }), null, NOW)).toBe(false);
-  });
-
-  it('leaves the recents preview alone', () => {
-    expect(shouldHideFromRecents(settings({ enabled: false }))).toBe(false);
-  });
-});
 
 describe('with no grace period', () => {
   const immediate = settings({ delay: 'immediately' });
@@ -62,7 +51,6 @@ describe('with a grace period', () => {
   it.each([
     ['1m', 60_000],
     ['5m', 5 * 60_000],
-    ['15m', 15 * 60_000],
   ] as const)('%s waits the full period', (delay, ms) => {
     const config = settings({ delay });
     // One millisecond short: still open. This is the half that makes the
@@ -107,16 +95,22 @@ describe('when the clock moves backwards', () => {
     // hand. Read as a negative interval it would never reach the grace
     // period, and the app would stay unlocked indefinitely — a lock that
     // can be disabled by changing the clock is not a lock.
-    expect(shouldLock(settings({ delay: '15m' }), NOW + 60_000, NOW)).toBe(true);
+    expect(shouldLock(settings({ delay: '5m' }), NOW + 60_000, NOW)).toBe(true);
   });
 });
 
 describe('the recents preview', () => {
-  it('is hidden whenever the lock is on, not only while it is engaged', () => {
-    // The switcher snapshot is taken as the app leaves. A fifteen-minute
-    // grace period protects nothing if the chat list is legible in the
-    // switcher for those fifteen minutes.
-    expect(shouldHideFromRecents(settings({ delay: '15m' }))).toBe(true);
+  it('is blanked whenever the phone can lock, not only while locked', () => {
+    // The switcher snapshot is taken as the app leaves. A five-minute grace
+    // period protects nothing if the chat list is legible in the switcher
+    // for those five minutes.
+    expect(shouldHideFromRecents(true)).toBe(true);
+  });
+
+  it('is left alone on a phone with no screen lock', () => {
+    // Nothing to protect there, so blanking the preview would cost the
+    // person their switcher thumbnail and buy them nothing.
+    expect(shouldHideFromRecents(false)).toBe(false);
   });
 });
 
@@ -137,28 +131,38 @@ describe('what the device can do', () => {
   });
 
   it('explains what to do rather than just failing', () => {
-    // The toggle stays off and says why. Turning itself off a moment after
-    // being switched on reads as a bug.
-    expect(NO_DEVICE_LOCK_MESSAGE).toMatch(/no screen lock/i);
+    expect(NO_DEVICE_LOCK_MESSAGE).toMatch(/screen lock/i);
     expect(NO_DEVICE_LOCK_MESSAGE).toMatch(/PIN|pattern|password|fingerprint/i);
   });
 });
 
 describe('the settings themselves', () => {
-  it('start switched off', () => {
-    // A security feature that turns itself on is a support ticket. And a
-    // fresh install has nothing in it worth locking yet.
-    expect(DEFAULT_SETTINGS.enabled).toBe(false);
-    expect(DEFAULT_SETTINGS.hideNotificationContent).toBe(false);
+  it('start locked, and with message text off the lock screen', () => {
+    // Both defaults are the cautious ones now. `hideNotificationContent`
+    // used to default off so notifications looked normal out of the box; on
+    // a product whose notifications quote work messages by name, that was
+    // the wrong default.
+    expect(DEFAULT_SETTINGS.delay).toBe('immediately');
+    expect(DEFAULT_SETTINGS.hideNotificationContent).toBe(true);
   });
 
-  it('offer every delay with its own label', () => {
+  it('has no on switch to be silently off', () => {
+    // The regression this guards is not a behaviour, it is a shape: an
+    // `enabled` field is what the broken write kept setting back to false.
+    expect('enabled' in DEFAULT_SETTINGS).toBe(false);
+  });
+
+  it('offers immediately, one minute and five', () => {
+    expect(LOCK_DELAYS).toEqual(['immediately', '1m', '5m']);
+  });
+
+  it('offers every delay with its own label', () => {
     const labels = LOCK_DELAYS.map(lockDelayLabel);
     expect(new Set(labels).size).toBe(LOCK_DELAYS.length);
     for (const label of labels) expect(label.length).toBeGreaterThan(0);
   });
 
-  it('order the delays from strictest to loosest', () => {
+  it('orders the delays from strictest to loosest', () => {
     // The order the settings screen renders them in. Strictest first, so
     // the safest option is the one somebody lands on.
     const periods = LOCK_DELAYS.map(graceMs);
@@ -169,5 +173,121 @@ describe('the settings themselves', () => {
   it.each(LOCK_DELAYS)('%s is a real duration', (delay: LockDelay) => {
     expect(graceMs(delay)).toBeGreaterThanOrEqual(0);
     expect(Number.isFinite(graceMs(delay))).toBe(true);
+  });
+});
+
+describe('what the gate shows', () => {
+  function input(over: Partial<GateInput> = {}): GateInput {
+    return {
+      ready: true,
+      auth: 'biometric',
+      settings: settings(),
+      leftAt: NOW - 1_000,
+      now: NOW,
+      unlocked: false,
+      skippedThisLaunch: false,
+      ...over,
+    };
+  }
+
+  it('covers the screen until the keystore has answered', () => {
+    // One frame of chat list and then a cover is the exact leak this exists
+    // to prevent, and it is the frame a screenshot catches.
+    expect(gateState(input({ ready: false }))).toBe('checking');
+  });
+
+  it('covers the screen until the platform has answered', () => {
+    // The capability arrives separately from the settings, and "not yet
+    // known" must not read as "cannot lock" — that would flash the
+    // no-screen-lock screen at every launch on a phone that has one.
+    expect(gateState(input({ auth: null }))).toBe('checking');
+  });
+
+  it('locks a cold start', () => {
+    expect(gateState(input({ leftAt: null }))).toBe('locked');
+  });
+
+  it('opens once the unlock has been passed', () => {
+    expect(gateState(input({ unlocked: true }))).toBe('open');
+  });
+
+  it('opens inside the grace period', () => {
+    expect(
+      gateState(input({ settings: settings({ delay: '5m' }), leftAt: NOW - 60_000 })),
+    ).toBe('open');
+  });
+
+  describe('on a phone with no screen lock', () => {
+    it('explains rather than locking somebody out', () => {
+      // Locking here would be an app nobody can open: there is no
+      // credential to satisfy it with.
+      expect(gateState(input({ auth: 'none' }))).toBe('unavailable');
+    });
+
+    it('opens once this launch has been let past', () => {
+      expect(gateState(input({ auth: 'none', skippedThisLaunch: true }))).toBe('open');
+    });
+
+    it('locks as soon as a screen lock exists, even mid-session', () => {
+      // Somebody sent to the security settings comes back with a PIN. The
+      // capability check comes before the skip for exactly this: having
+      // declined earlier in the launch must not keep the app open once it
+      // can be protected.
+      expect(
+        gateState(input({ auth: 'passcode', skippedThisLaunch: true, leftAt: null })),
+      ).toBe('locked');
+    });
+
+    it('still covers the screen while the answer is unknown', () => {
+      // `skippedThisLaunch` must not open the gate before the platform has
+      // reported, or a phone that *can* lock would be briefly open on every
+      // launch after one skip.
+      expect(gateState(input({ auth: null, skippedThisLaunch: true }))).toBe('checking');
+    });
+  });
+});
+
+describe('reading what a previous build stored', () => {
+  it('ignores the old on switch entirely', () => {
+    // A record written while the lock was optional, with it switched off.
+    // Honouring that `enabled: false` would mean an upgrade silently
+    // un-locks the phones that most need locking.
+    const stored = JSON.stringify({ enabled: false, delay: '1m' });
+    expect(parseSettings(stored)).toEqual({
+      delay: '1m',
+      hideNotificationContent: true,
+    });
+  });
+
+  it('keeps a fifteen-minute grace as five rather than resetting it', () => {
+    // `15m` no longer exists. Falling back to the default would hand
+    // somebody who chose the longest grace the shortest one, which is the
+    // app getting stricter without being asked.
+    expect(migrateDelay('15m')).toBe('5m');
+    expect(parseSettings(JSON.stringify({ delay: '15m' })).delay).toBe('5m');
+  });
+
+  it('treats a record with no notification field as hiding content', () => {
+    // `!== false`, not `=== true`. Every record written before this field
+    // existed has to read as on, because on is the new default and the
+    // direction to be wrong in.
+    expect(parseSettings(JSON.stringify({ delay: '5m' })).hideNotificationContent).toBe(true);
+  });
+
+  it('honours an explicit refusal to hide content', () => {
+    expect(
+      parseSettings(JSON.stringify({ hideNotificationContent: false })).hideNotificationContent,
+    ).toBe(false);
+  });
+
+  it('defaults an absent, empty or unreadable record', () => {
+    for (const raw of [null, undefined, '', 'not json', '{"delay"', 'null', '42', '[]']) {
+      expect(parseSettings(raw)).toEqual(DEFAULT_SETTINGS);
+    }
+  });
+
+  it('defaults a delay it does not recognise', () => {
+    expect(parseSettings(JSON.stringify({ delay: '2h' })).delay).toBe('immediately');
+    expect(parseSettings(JSON.stringify({ delay: 60_000 })).delay).toBe('immediately');
   });
 });

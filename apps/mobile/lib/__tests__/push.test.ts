@@ -132,15 +132,20 @@ describe('register', () => {
       // decides which Android channel to address this phone on, and a
       // channel owns both its lock-screen visibility and its sound.
       //
-      // Both capabilities are false here because jest has no native
-      // modules, and false is the safe direction for each: the server keeps
-      // sending the sounding reminder channel and the clip-sounding
-      // announcement channel, so a phone that can neither ring nor speak for
-      // itself still makes a noise.
+      // `hide_notification_content` is true with nothing stored, because
+      // that is the app lock's default now. On a product whose notifications
+      // quote work messages by name, the normal-looking default was the
+      // wrong one.
+      //
+      // Both capabilities are false because jest has no native modules, and
+      // false is the safe direction for each: the server keeps sending the
+      // sounding reminder channel and the clip-sounding announcement
+      // channel, so a phone that can neither ring nor speak for itself still
+      // makes a noise.
       body: {
         push_token: 'fcm-token',
         platform,
-        hide_notification_content: false,
+        hide_notification_content: true,
         rings_natively: false,
         speaks_natively: false,
       },

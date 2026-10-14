@@ -6,10 +6,23 @@
  * asymmetric: too eager and somebody is challenged every time they glance
  * at a notification, too slack and a phone left on a desk shows a work
  * conversation to whoever picks it up. Neither failure announces itself,
- * and neither is reproducible by hand without waiting fifteen minutes.
+ * and neither is reproducible by hand without waiting five minutes.
  *
  * Asking the platform lives next door in `app-lock-prompt.ts`, which cannot
  * be loaded in the test environment.
+ *
+ * ## The lock is not optional any more
+ *
+ * There is no `enabled`. Every return from the background asks, and the only
+ * choice left is how patient it is. That removes a whole class of failure
+ * along with the toggle: a setting that could be off could also be *silently*
+ * off, which is what happened — see `app-lock-context.tsx` for the write that
+ * kept saving the defaults over it.
+ *
+ * It also fixes what "survives a reinstall" can mean. Nothing in
+ * `expo-secure-store` outlives an uninstall, so a stored "on" could never
+ * have survived one. A mandatory default does: a fresh install is locked
+ * because locked is the only state there is.
  *
  * ## Why the state is a timestamp and not a timer
  *
@@ -22,15 +35,14 @@
  */
 
 /** How long the app may sit in the background before it locks. */
-export type LockDelay = 'immediately' | '1m' | '5m' | '15m';
+export type LockDelay = 'immediately' | '1m' | '5m';
 
-export const LOCK_DELAYS: readonly LockDelay[] = ['immediately', '1m', '5m', '15m'];
+export const LOCK_DELAYS: readonly LockDelay[] = ['immediately', '1m', '5m'];
 
 const GRACE_MS: Record<LockDelay, number> = {
   immediately: 0,
   '1m': 60_000,
   '5m': 5 * 60_000,
-  '15m': 15 * 60_000,
 };
 
 /** What each option says on the settings screen. */
@@ -42,22 +54,26 @@ export function lockDelayLabel(delay: LockDelay): string {
       return 'After 1 minute';
     case '5m':
       return 'After 5 minutes';
-    case '15m':
-      return 'After 15 minutes';
   }
 }
 
 export interface AppLockSettings {
-  enabled: boolean;
   delay: LockDelay;
   /** Whether message text should be kept off the phone's lock screen. */
   hideNotificationContent: boolean;
 }
 
+/**
+ * Locked immediately, and message text off the lock screen.
+ *
+ * Both defaults are the cautious ones, which is a change in direction:
+ * `hideNotificationContent` used to default off so that notifications looked
+ * normal out of the box. On a product whose notifications quote work
+ * messages by name, the normal-looking default was the wrong one.
+ */
 export const DEFAULT_SETTINGS: AppLockSettings = {
-  enabled: false,
   delay: 'immediately',
-  hideNotificationContent: false,
+  hideNotificationContent: true,
 };
 
 /**
@@ -68,7 +84,7 @@ export const DEFAULT_SETTINGS: AppLockSettings = {
  *   away. Null locks, deliberately: the alternative is that killing the app
  *   is a way past the lock, which is the easiest thing in the world to do
  *   by accident and the first thing anybody would try on purpose.
- * @param now Passed in rather than read, so a fifteen-minute rule can be
+ * @param now Passed in rather than read, so a five-minute rule can be
  *   tested in a millisecond.
  */
 export function shouldLock(
@@ -76,7 +92,6 @@ export function shouldLock(
   leftAt: number | null,
   now: number,
 ): boolean {
-  if (!settings.enabled) return false;
   if (leftAt === null) return true;
 
   const away = now - leftAt;
@@ -101,40 +116,154 @@ export function graceMs(delay: LockDelay): number {
  * screen lock at all" are different questions, and the gap between them is
  * where the confusing failure lives: a phone with a PIN but no fingerprint
  * can still authenticate, and refusing to offer the feature there would be
- * wrong. A phone with no screen lock at all cannot, and offering it there
- * produces a toggle that turns itself off with no explanation.
+ * wrong. A phone with no screen lock at all cannot.
  */
 export type DeviceAuth =
   /** Biometrics enrolled — fingerprint, face, whatever this phone has. */
   | 'biometric'
   /** No biometrics, but a PIN, pattern or password is set. */
   | 'passcode'
-  /** Nothing at all. The feature cannot work and should say so. */
+  /** Nothing at all. The feature cannot work and has to say so. */
   | 'none';
 
 export function canLock(auth: DeviceAuth): boolean {
   return auth !== 'none';
 }
 
-/**
- * What to tell somebody whose phone has no screen lock.
- *
- * Names the thing to go and do, and does not pretend the app can fix it.
- * The toggle stays off rather than turning itself off a moment after being
- * switched on, which reads as a bug.
- */
+/** What to tell somebody whose phone has no screen lock. */
 export const NO_DEVICE_LOCK_MESSAGE =
-  'Your phone has no screen lock set, so Tok-Tok cannot use it. Add a PIN, pattern, password or fingerprint in your phone’s settings, then come back.';
+  'Tok-Tok locks itself with your phone’s screen lock, and this phone does not have one. Add a PIN, pattern, password or fingerprint in your phone’s settings to turn the lock on.';
 
 /**
- * Whether the recent-apps preview should be suppressed right now.
+ * Whether the recent-apps preview should be blanked right now.
  *
- * Separate from `shouldLock` because it is answered at a different moment:
- * the preview is captured as the app *leaves*, so there is no point asking
- * after it has gone. If the lock is on at all, the snapshot has to be
- * blank — a five-minute grace period protects nothing if the chat list is
- * legible in the switcher the whole time.
+ * Answered at a different moment from `shouldLock`: the preview is captured
+ * as the app *leaves*, so there is no point asking after it has gone. Now
+ * that the lock is mandatory the answer is yes whenever the phone is capable
+ * of locking at all — a grace period protects nothing if the chat list is
+ * legible in the switcher throughout it.
+ *
+ * It is false on a phone with no screen lock, because there is no lock to
+ * protect: blanking the switcher there would cost the person the preview and
+ * buy them nothing.
  */
-export function shouldHideFromRecents(settings: AppLockSettings): boolean {
-  return settings.enabled;
+export function shouldHideFromRecents(canLockNow: boolean): boolean {
+  return canLockNow;
+}
+
+function isDelay(value: unknown): value is LockDelay {
+  return typeof value === 'string' && (LOCK_DELAYS as readonly string[]).includes(value);
+}
+
+/**
+ * The stored delay, including the one that no longer exists.
+ *
+ * `15m` was dropped when the options became immediately, one and five.
+ * Mapped to `5m` rather than to the default: somebody who chose the longest
+ * grace there was wanted the longest grace, and handing them "immediately"
+ * would be the app getting stricter without being asked.
+ */
+export function migrateDelay(stored: unknown): LockDelay {
+  if (stored === '15m') return '5m';
+  return isDelay(stored) ? stored : DEFAULT_SETTINGS.delay;
+}
+
+/**
+ * Make sense of whatever is in the keystore.
+ *
+ * Pure, so the two shapes can be tested without a device. Anything stored by
+ * a build from before the lock became mandatory carries an `enabled` flag and
+ * may carry a `15m` delay; `enabled` is ignored because there is nothing it
+ * could mean now, and the delay is migrated rather than reset.
+ *
+ * Unreadable, absent or tampered with all give the defaults, and the defaults
+ * now *lock*. That is the reverse of what this used to do: the old reasoning
+ * was that a corrupt setting locking somebody out with no way to prove who
+ * they are is unrecoverable. It no longer is — the credential is the phone's
+ * own, and a phone without one gets the `unavailable` screen and a way past
+ * rather than a wall.
+ */
+export function parseSettings(raw: string | null | undefined): AppLockSettings {
+  if (!raw) return DEFAULT_SETTINGS;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return DEFAULT_SETTINGS;
+
+  const value = parsed as Record<string, unknown>;
+  return {
+    delay: migrateDelay(value.delay),
+    // `!== false` rather than `=== true`: the default is on now, so only an
+    // explicit refusal turns it off. A record written before this field
+    // existed reads as on, which is the direction to be wrong in.
+    hideNotificationContent: value.hideNotificationContent !== false,
+  };
+}
+
+/**
+ * What the gate should put on screen.
+ *
+ * The whole decision in one pure function, because it has five inputs that
+ * interact and every wrong combination is either a leak or somebody locked
+ * out of their own app. `app-lock-gate.tsx` renders the answer and owns none
+ * of the reasoning.
+ */
+export type GateState =
+  /** Still asking the keystore and the platform. Covered, not open. */
+  | 'checking'
+  /** Locked. Prompt, and keep the app covered until it passes. */
+  | 'locked'
+  /**
+   * The phone has no screen lock, so there is nothing to unlock with.
+   *
+   * Its own state rather than "open" or "locked" because it needs its own
+   * screen: an explanation, a way to the phone's settings, and a way past
+   * for somebody who will not set one. Locking here with no way through
+   * would be an app nobody can open.
+   */
+  | 'unavailable'
+  /** Open. */
+  | 'open';
+
+export interface GateInput {
+  /** False while the stored settings are still being read. */
+  ready: boolean;
+  /** What the platform reported, or null while that is still in flight. */
+  auth: DeviceAuth | null;
+  settings: AppLockSettings;
+  /** When the app last went to the background. Null on a cold start. */
+  leftAt: number | null;
+  now: number;
+  /** Whether the device unlock has already been passed this session. */
+  unlocked: boolean;
+  /**
+   * Whether this launch has been let past without a lock.
+   *
+   * Deliberately not stored anywhere. "Re-checked each launch" is the whole
+   * point: somebody who adds a PIN later should be locked from then on
+   * without having to find a setting, and somebody who declines should be
+   * asked again next time rather than never.
+   */
+  skippedThisLaunch: boolean;
+}
+
+export function gateState(input: GateInput): GateState {
+  // Covered until both answers are in. Showing the chat list for one frame
+  // and then covering it is the exact leak this feature exists to prevent,
+  // and that frame is what a screenshot catches.
+  if (!input.ready || input.auth === null) return 'checking';
+
+  if (!canLock(input.auth)) {
+    // Checked before `unlocked`, so that adding a PIN mid-session starts
+    // locking rather than waiting for the app to be restarted.
+    return input.skippedThisLaunch ? 'open' : 'unavailable';
+  }
+
+  if (input.unlocked) return 'open';
+
+  return shouldLock(input.settings, input.leftAt, input.now) ? 'locked' : 'open';
 }
