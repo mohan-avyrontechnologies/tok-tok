@@ -198,6 +198,40 @@ class TestTheLineOnTheLockScreen:
         assert "Hey there," in line
         assert ", ," not in line
 
+    @pytest.mark.parametrize("missing", [None, "", "   "])
+    @pytest.mark.parametrize("sender", [None, "Akshay"])
+    def test_a_missing_name_leaves_no_dangling_honorific(
+        self, missing: str | None, sender: str | None
+    ) -> None:
+        """Telugu addresses people with a suffix, so it addresses nobody here.
+
+        The stand-in word used to be substituted into the `{name}` slot,
+        which works in the two languages whose address is a prefix and
+        produced "హలో గారు" — "hello sir" — in the one whose address is not.
+        """
+        line = announcement_line(name=missing, category="meeting", language="te-IN", sender=sender)
+        assert "గారు" not in line, line
+        assert "హలో" not in line, line
+        # Still a whole sentence, and still about a meeting.
+        assert line.startswith("మీకు")
+        assert "మీటింగ్" in line
+        if sender:
+            assert sender in line
+
+    @pytest.mark.parametrize("language", ["en-IN", "hi-IN", "te-IN"])
+    @pytest.mark.parametrize("name", [None, "Uday"])
+    @pytest.mark.parametrize("sender", [None, "Akshay"])
+    def test_no_combination_leaks_an_unfilled_slot(
+        self, language: str, name: str | None, sender: str | None
+    ) -> None:
+        """Four sentences per language means four chances to leave a slot in."""
+        line = announcement_line(name=name, category="meeting", language=language, sender=sender)
+        for slot in ("{name}", "{what}", "{sender}"):
+            assert slot not in line, f"{language} left {slot} in {line!r}"
+        # And no gap where a name was meant to go.
+        assert ", ," not in line
+        assert not line.startswith(", ")
+
     def test_an_unknown_category_still_produces_a_sentence(self) -> None:
         # Nothing should reach this with a bad category — `normalise_category`
         # runs first — but the lock screen is not the place to find out.

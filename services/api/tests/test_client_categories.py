@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from toktok.core.announcements import (
     _CLIP_LINES,
     ANNOUNCING,
@@ -64,40 +66,45 @@ class TestTheClientsSayTheSameThing:
     sentence is the arrangement, so this is what keeps them identical.
     """
 
-    def test_the_same_line_in_every_language(self) -> None:
-        source = CATEGORIES_TS.read_text(encoding="utf-8")
-        for language in ("en-IN", "hi-IN", "te-IN"):
-            for category in sorted(ANNOUNCING):
-                expected = announcement_line(name="{name}", category=category, language=language)
-                # The TypeScript builds the same sentence from a template
-                # and a word; comparing the finished strings is the only
-                # comparison that catches a wrong word in the right slot.
-                word = _word(source, language, category)
-                template = _slot(source, language, "template")
-                built = template.replace("{name}", "{name}").replace("{what}", word)
-                assert built == expected, f"{language}/{category}"
+    #: Each combination of (name or not) x (sender or not), and the slot in
+    #: the TypeScript that is supposed to produce it. Four whole sentences per
+    #: language rather than one with pieces bolted on, because neither the
+    #: address nor the sender sits in the same place in all three languages.
+    COMBINATIONS = (
+        ("{name}", None, "template"),
+        ("{name}", "{sender}", "from"),
+        (None, None, "anon"),
+        (None, "{sender}", "anonFrom"),
+    )
 
-    def test_the_same_line_with_the_sender_in_it(self) -> None:
-        """The with-sender variant, which is a second template per language.
-
-        Checked separately because it is a separate string in both copies.
-        The sender does not go on the end in Hindi or Telugu — both put it
-        before the noun — so this is not "the line above plus a suffix" and
-        cannot be derived from it.
-        """
+    @pytest.mark.parametrize(("name", "sender", "slot"), COMBINATIONS)
+    def test_the_same_line_in_every_language(
+        self, name: str | None, sender: str | None, slot: str
+    ) -> None:
         source = CATEGORIES_TS.read_text(encoding="utf-8")
         for language in ("en-IN", "hi-IN", "te-IN"):
             for category in sorted(ANNOUNCING):
                 expected = announcement_line(
-                    name="{name}", category=category, language=language, sender="{sender}"
+                    name=name, category=category, language=language, sender=sender
                 )
+                # The TypeScript builds the same sentence from a template
+                # and a word; comparing the finished strings is the only
+                # comparison that catches a wrong word in the right slot.
                 word = _word(source, language, category)
-                built = _slot(source, language, "from").replace("{what}", word)
-                assert built == expected, f"{language}/{category}"
+                built = _slot(source, language, slot).replace("{what}", word)
+                if name is None:
+                    # The anonymous sentences have no {name} to fill, which
+                    # is the whole point of them being separate strings.
+                    assert "{name}" not in built, f"{language}/{slot}"
+                assert built == expected, f"{language}/{category}/{slot}"
 
 
 def _slot(source: str, language: str, key: str) -> str:
-    """One `template:` or `from:` string out of a language's entry."""
+    """One sentence — `template`, `from`, `anon`, `anonFrom` — out of a entry.
+
+    Matched with the colon attached, which is what keeps `anon` from finding
+    `anonFrom` and `from` from finding either of them.
+    """
     block = _block(source, language)
     match = re.search(rf"{key}:\s*'(.*?)'", block, re.S)
     assert match is not None, f"no {key} for {language}"

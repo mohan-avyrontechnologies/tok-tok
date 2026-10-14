@@ -422,6 +422,12 @@ _LINES: dict[str, dict[str, str]] = {
         # because "from X" does not go on the end in either of the other two
         # languages — Hindi and Telugu both put the sender before the noun.
         "_from": "Hey {name}, you got {what} message from {sender}",
+        # And both again for somebody whose display name we do not have. Whole
+        # sentences rather than a stand-in word dropped into the two above,
+        # because the address is not a word in every language — see the
+        # Telugu entry, which has no address at all.
+        "_anon": "Hey there, you got {what} message",
+        "_anon_from": "Hey there, you got {what} message from {sender}",
         "urgent": "an urgent",
         "meeting": "a meeting",
         "deadline": "a deadline",
@@ -432,6 +438,8 @@ _LINES: dict[str, dict[str, str]] = {
     "hi-IN": {
         "_": "{name}, आपको एक {what} मैसेज आया है",
         "_from": "{name}, आपको {sender} से एक {what} मैसेज आया है",
+        "_anon": "नमस्ते, आपको एक {what} मैसेज आया है",
+        "_anon_from": "नमस्ते, आपको {sender} से एक {what} मैसेज आया है",
         "urgent": "ज़रूरी",
         "meeting": "मीटिंग",
         "deadline": "डेडलाइन",
@@ -442,6 +450,14 @@ _LINES: dict[str, dict[str, str]] = {
     "te-IN": {
         "_": "{name} గారు, మీకు ఒక {what} సందేశం వచ్చింది",
         "_from": "{name} గారు, మీకు {sender} నుండి ఒక {what} సందేశం వచ్చింది",
+        # No address, deliberately. Telugu's honorific is a suffix — `గారు`
+        # follows the name — so there is nowhere to put a greeting in its
+        # place: substituting one produced "హలో గారు", which is "hello sir"
+        # and reads as a bug rather than a politeness. The sentence without
+        # an address is both natural and neutral, so it simply opens with
+        # what happened.
+        "_anon": "మీకు ఒక {what} సందేశం వచ్చింది",
+        "_anon_from": "మీకు {sender} నుండి ఒక {what} సందేశం వచ్చింది",
         "urgent": "అత్యవసర",
         "meeting": "మీటింగ్",
         "deadline": "గడువు",
@@ -451,12 +467,17 @@ _LINES: dict[str, dict[str, str]] = {
     },
 }
 
-#: What to call somebody whose name we do not have.
-#:
-#: A profile without a display name is rare and not impossible, and "Hey ,
-#: you got a meeting message" is the kind of output that makes a product
-#: look unfinished on exactly the notification somebody screenshots.
-_SOMEBODY: dict[str, str] = {"en-IN": "there", "hi-IN": "नमस्ते", "te-IN": "హలో"}
+# There is no table of stand-in names here any more, and that is the point.
+#
+# It used to be one word per language — "there", "नमस्ते", "హలో" — dropped into
+# the `{name}` slot when a profile had no display name. That works wherever
+# the address is a prefix and fails where it is not: Telugu's `గారు` is an
+# honorific *suffix*, so the substitution produced "హలో గారు, మీకు ..." —
+# "hello sir", which reads as a bug rather than a politeness.
+#
+# So the four combinations of (name or not) x (sender or not) are four whole
+# sentences per language, and a language that addresses nobody when it has no
+# name is free to say so.
 
 
 def announcement_line(
@@ -474,11 +495,11 @@ def announcement_line(
     they need to. Omitted when we do not have it, rather than filled with a
     placeholder — "a message from Someone" is worse than not saying.
 
-    Falls back to English for an unknown language and to a greeting for a
-    missing name. Both are deliberate — this is the last step before a
-    notification goes out, and the failure mode of raising here is no
-    notification at all, which is strictly worse than one in the wrong
-    language.
+    Falls back to English for an unknown language, and to a sentence that
+    addresses nobody for a missing name. Both are deliberate — this is the
+    last step before a notification goes out, and the failure mode of raising
+    here is no notification at all, which is strictly worse than one in the
+    wrong language.
     """
     catalogue = _LINES.get(language or "", _LINES["en-IN"])
     what = catalogue.get(category)
@@ -487,15 +508,18 @@ def announcement_line(
         # carries its own article, so this stays grammatical; a bare key
         # would not, and would read as a leaked enum.
         what = _LINES["en-IN"].get(category, category)
-    who = (name or "").strip() or _SOMEBODY.get(language or "", _SOMEBODY["en-IN"])
+
+    who = (name or "").strip()
     whom = (sender or "").strip()
-    if whom:
-        # `_from` is new; a language catalogue that somehow lacks it falls
-        # back to the line without a sender rather than raising, for the
-        # same reason the language fallback exists.
-        template = catalogue.get("_from") or catalogue["_"]
-        return template.format(name=who, what=what, sender=whom)
-    return catalogue["_"].format(name=who, what=what)
+    key = f"{'' if who else '_anon'}{'_from' if whom else ''}" or "_"
+    # A catalogue missing the key it was sent for falls back to the nearest
+    # thing it has rather than raising, for the same reason the language
+    # fallback exists — and via the with-sender line first, because dropping
+    # the sender is the more visible of the two losses. `.format` ignores
+    # arguments a template has no slot for, so neither step has to know
+    # which ones those are.
+    template = catalogue.get(key) or catalogue.get("_from" if whom else "_") or catalogue["_"]
+    return template.format(name=who, what=what, sender=whom)
 
 
 def clip_name(*, category: str, language: str | None) -> str:

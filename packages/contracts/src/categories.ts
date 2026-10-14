@@ -141,7 +141,13 @@ export function categoryTone(category: Category): CategoryTone {
  */
 const LINES: Record<
   string,
-  { template: string; from: string; words: Record<string, string> }
+  {
+    template: string;
+    from: string;
+    anon: string;
+    anonFrom: string;
+    words: Record<string, string>;
+  }
 > = {
   'en-IN': {
     // The article lives in the word, not the slot. "you got a approval
@@ -151,6 +157,11 @@ const LINES: Record<
     // than a suffix, because "from X" does not go on the end in either
     // of the other two languages.
     from: 'Hey {name}, you got {what} message from {sender}',
+    // And both again for somebody with no display name. Whole sentences
+    // rather than a stand-in word in the {name} slot, because the address
+    // is not a word in every language — see the Telugu entry.
+    anon: 'Hey there, you got {what} message',
+    anonFrom: 'Hey there, you got {what} message from {sender}',
     words: {
       urgent: 'an urgent',
       meeting: 'a meeting',
@@ -163,6 +174,8 @@ const LINES: Record<
   'hi-IN': {
     template: '{name}, आपको एक {what} मैसेज आया है',
     from: '{name}, आपको {sender} से एक {what} मैसेज आया है',
+    anon: 'नमस्ते, आपको एक {what} मैसेज आया है',
+    anonFrom: 'नमस्ते, आपको {sender} से एक {what} मैसेज आया है',
     words: {
       urgent: 'ज़रूरी',
       meeting: 'मीटिंग',
@@ -175,6 +188,11 @@ const LINES: Record<
   'te-IN': {
     template: '{name} గారు, మీకు ఒక {what} సందేశం వచ్చింది',
     from: '{name} గారు, మీకు {sender} నుండి ఒక {what} సందేశం వచ్చింది',
+    // No address, deliberately. Telugu's honorific `గారు` is a suffix on
+    // the name, so there is nowhere to put a greeting in its place —
+    // substituting one produced "హలో గారు", which is "hello sir".
+    anon: 'మీకు ఒక {what} సందేశం వచ్చింది',
+    anonFrom: 'మీకు {sender} నుండి ఒక {what} సందేశం వచ్చింది',
     words: {
       urgent: 'అత్యవసర',
       meeting: 'మీటింగ్',
@@ -186,12 +204,15 @@ const LINES: Record<
   },
 };
 
-/** What to call somebody whose display name we do not have. */
-const SOMEBODY: Record<string, string> = {
-  'en-IN': 'there',
-  'hi-IN': 'नमस्ते',
-  'te-IN': 'హలో',
-};
+// There is no table of stand-in names here any more, and that is the point.
+//
+// It used to be one word per language — 'there', 'नमस्ते', 'హలో' — dropped
+// into the {name} slot when a profile had no display name. That works
+// wherever the address is a prefix and fails where it is not: Telugu's గారు
+// is an honorific suffix, so the substitution produced "హలో గారు" — "hello
+// sir", which reads as a bug rather than a politeness. Four whole sentences
+// per language instead, and a language that addresses nobody when it has no
+// name is free to say so.
 
 /**
  * The sentence to speak for a message of this category.
@@ -211,17 +232,22 @@ export function announcementLine(
   const entry = LINES[language ?? ''] ?? LINES['en-IN']!;
   const what = entry.words[category] ?? LINES['en-IN']!.words[category];
   if (!what) return null;
-  const who = (name ?? '').trim() || SOMEBODY[language ?? ''] || SOMEBODY['en-IN']!;
+  const who = (name ?? '').trim();
   const whom = (sender ?? '').trim();
-  // Named when we have it. Without a sender this is the line it always was,
-  // rather than one with a placeholder standing in for a person.
-  if (whom) {
-    return entry.from
-      .replace('{name}', who)
-      .replace('{what}', what)
-      .replace('{sender}', whom);
-  }
-  return entry.template.replace('{name}', who).replace('{what}', what);
+  // Four combinations of (name or not) x (sender or not). A `{name}` or
+  // `{sender}` slot the chosen sentence does not have is simply not there to
+  // replace, so both calls are unconditional.
+  const template = who
+    ? whom
+      ? entry.from
+      : entry.template
+    : whom
+      ? entry.anonFrom
+      : entry.anon;
+  return template
+    .replace('{name}', who)
+    .replace('{what}', what)
+    .replace('{sender}', whom);
 }
 
 /**
