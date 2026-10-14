@@ -276,3 +276,51 @@ describe('draining what the service wrote down', () => {
     expect(drained.effects).toEqual([]);
   });
 });
+
+describe('what the server is told', () => {
+  /**
+   * `ringsExactly` in `alarms.ts` is the stricter of the two questions and
+   * the one that reaches the server as `rings_natively`. It decides whether
+   * the reminder sweep stops sending a sound of its own, so getting it wrong
+   * in one direction is a reminder that rings twice and in the other a
+   * reminder that never makes a noise at all.
+   *
+   * The function itself needs the native module, so what is pinned here is
+   * the rule it implements — that `planRinger` saying "native" is necessary
+   * but not sufficient, and exact alarms are the other half.
+   */
+  const ringsExactly = (capability: {
+    platform: string;
+    moduleAvailable: boolean;
+    exactAlarms: boolean;
+  }) => planRinger(capability).mode === 'native' && capability.exactAlarms;
+
+  it('is claimed only with the module and the permission together', () => {
+    expect(ringsExactly({ platform: 'android', moduleAvailable: true, exactAlarms: true })).toBe(
+      true,
+    );
+  });
+
+  it('is not claimed when exact alarms are denied, even though it rings natively', () => {
+    // The case that makes this a separate question. The ringer still runs —
+    // and is still the better path, which is why `planRinger` stays native —
+    // but AlarmManager will defer an inexact alarm under Doze, so the phone
+    // may ring late or not at all. Telling the server to go silent beside
+    // that would turn a late reminder into no reminder.
+    const capability = { platform: 'android', moduleAvailable: true, exactAlarms: false };
+    expect(planRinger(capability).mode).toBe('native');
+    expect(ringsExactly(capability)).toBe(false);
+  });
+
+  it('is not claimed without the module, whatever the permission says', () => {
+    expect(
+      ringsExactly({ platform: 'android', moduleAvailable: false, exactAlarms: true }),
+    ).toBe(false);
+  });
+
+  it('is not claimed off Android', () => {
+    expect(ringsExactly({ platform: 'ios', moduleAvailable: true, exactAlarms: true })).toBe(
+      false,
+    );
+  });
+});

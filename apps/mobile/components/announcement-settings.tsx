@@ -30,6 +30,12 @@ import {
 } from '@/lib/announce-health';
 import { api, errorMessage, UNREACHABLE } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import {
+  SPEECH_SPEED_LABELS,
+  SPEECH_SPEEDS,
+  type SpeechSpeed,
+} from '@/lib/playback';
+import { playback, savePlayback } from '@/lib/playback-store';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 export function AnnouncementSettings() {
@@ -41,6 +47,16 @@ export function AnnouncementSettings() {
   const [chosen, setChosen] = useState<Set<Category>>(
     () => new Set((user?.announce_categories as Category[] | null) ?? ANNOUNCING),
   );
+  /**
+   * How fast an announcement is read, on this phone only.
+   *
+   * Saved the moment it is touched rather than on the Save button, because it
+   * does not go to the server — it is a device preference like the app lock,
+   * and batching it behind a button that submits the two server-backed
+   * settings would make a local change look like it needs the network.
+   */
+  const [speed, setSpeed] = useState<SpeechSpeed>(() => playback().speechSpeed);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -188,6 +204,54 @@ export function AnnouncementSettings() {
         <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{VOLUME_CAVEAT}</Text>
       )}
 
+      {/* Speed. On this phone, and only for the spoken line — see the
+          caption, which says so, because the difference is otherwise
+          invisible and would read as the setting not working. */}
+      <View style={{ gap: theme.space[2], opacity: enabled ? 1 : 0.5 }}>
+        <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Speaking speed</Text>
+        <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+          {SPEECH_SPEEDS.map((option) => {
+            const on = option === speed;
+            return (
+              <Pressable
+                key={option}
+                onPress={() => {
+                  setSpeed(option);
+                  void savePlayback({ speechSpeed: option });
+                }}
+                disabled={!enabled}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: on, disabled: !enabled }}
+                accessibilityLabel={`${SPEECH_SPEED_LABELS[option]} speaking speed`}
+                hitSlop={6}
+                style={{
+                  flex: 1,
+                  paddingVertical: theme.space[2],
+                  borderRadius: theme.radius.sm,
+                  borderWidth: 1.5,
+                  borderColor: on ? theme.color.accent : theme.color.rule,
+                  backgroundColor: on ? theme.color.accentWash : 'transparent',
+                  alignItems: 'center',
+                }}
+              >
+                <Text
+                  style={[
+                    typeScale.body,
+                    { color: on ? theme.color.accent : theme.color.ink },
+                  ]}
+                >
+                  {SPEECH_SPEED_LABELS[option]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          Applies with Tok-Tok open. With the app closed the announcement is a recording, which
+          is always read slowly.
+        </Text>
+      </View>
+
       <View style={{ gap: theme.space[2], opacity: enabled ? 1 : 0.5 }}>
         <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Announce these</Text>
         {ANNOUNCING.map((category) => {
@@ -259,7 +323,8 @@ export function AnnouncementSettings() {
 
       <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
         Announcements use the notification sound, so Do Not Disturb and your notification volume
-        apply. With Tok-Tok open, the message is spoken with your name in it.
+        apply. With Tok-Tok open the message is spoken with your name in it; with the app closed
+        it is a recording, which cannot name anybody.
       </Text>
     </View>
   );

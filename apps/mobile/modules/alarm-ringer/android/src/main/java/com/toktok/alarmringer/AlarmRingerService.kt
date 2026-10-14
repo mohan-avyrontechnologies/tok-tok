@@ -56,8 +56,10 @@ import androidx.core.content.ContextCompat
  *
  * Four things, and they all land in `finish`: Done, Snooze, the screen going
  * off, and a cap. The cap is not a detail — an alarm looping for ever is a
- * phone nobody can rescue from a locked drawer, so after
- * [MAX_RING_MS] it gives up on its own and leaves the notification behind.
+ * phone nobody can rescue from a locked drawer — and it is the person's own
+ * setting, arriving in the ring intent because there is no JavaScript running
+ * here to ask. When it runs out the alarm gives up and leaves the
+ * notification behind as the only record that it rang.
  */
 class AlarmRingerService : Service() {
   private var player: MediaPlayer? = null
@@ -77,6 +79,15 @@ class AlarmRingerService : Service() {
   private var ringingTitle: String = "Reminder"
   private var ringingBody: String = ""
   private var snoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES
+
+  /**
+   * How long this alarm rings before giving up.
+   *
+   * Per ring rather than a constant, because it is the person's setting and
+   * it arrives in the intent — the service has no way to ask JavaScript what
+   * they chose, since there is usually none running when it starts.
+   */
+  private var maxRingMs: Long = AlarmStore.DEFAULT_MAX_RING_MS
 
   private val handler = Handler(Looper.getMainLooper())
   private var giveUp: Runnable? = null
@@ -144,6 +155,15 @@ class AlarmRingerService : Service() {
     val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Reminder"
     val body = intent.getStringExtra(EXTRA_BODY).orEmpty()
     snoozeMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, DEFAULT_SNOOZE_MINUTES)
+    // Clamped, not trusted. A zero would be an alarm that stops before the
+    // first beep finishes and would read as the ringer being broken; an hour
+    // would be the locked-drawer problem the cap exists to prevent. The
+    // bounds are deliberately wider than the three the settings screen
+    // offers, so they only catch a wrong value rather than a new choice.
+    maxRingMs =
+      intent
+        .getLongExtra(EXTRA_MAX_RING_MS, AlarmStore.DEFAULT_MAX_RING_MS)
+        .coerceIn(MIN_RING_MS, MAX_ALLOWED_RING_MS)
 
     // A second alarm arriving while one is ringing. The newer one wins and
     // the older is recorded as dismissed rather than silently dropped:
@@ -180,7 +200,7 @@ class AlarmRingerService : Service() {
 
     giveUp?.let(handler::removeCallbacks)
     giveUp = Runnable { finish(Outcome.EXPIRED) }
-    handler.postDelayed(giveUp!!, MAX_RING_MS)
+    handler.postDelayed(giveUp!!, maxRingMs)
   }
 
   /**
@@ -344,7 +364,7 @@ class AlarmRingerService : Service() {
     wakeLock =
       power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "toktok:alarm-ringer").apply {
         setReferenceCounted(false)
-        runCatching { acquire(MAX_RING_MS + 30_000L) }
+        runCatching { acquire(maxRingMs + 30_000L) }
       }
   }
 
@@ -465,6 +485,7 @@ class AlarmRingerService : Service() {
     const val EXTRA_TITLE = "title"
     const val EXTRA_BODY = "body"
     const val EXTRA_SNOOZE_MINUTES = "snoozeMinutes"
+    const val EXTRA_MAX_RING_MS = "maxRingMs"
 
     private const val CHANNEL = "toktok.alarm-ringer-v1"
     private const val NOTIFICATION_ID = 8_401
@@ -473,13 +494,17 @@ class AlarmRingerService : Service() {
     private const val DEFAULT_SNOOZE_MINUTES = 10
 
     /**
-     * How long it will ring before giving up.
+     * The bounds a ring duration has to fall inside, whatever arrives.
      *
-     * Five minutes. Long enough to wake somebody and get them across a room
-     * twice over; short enough that a phone left in a drawer stops being
-     * everybody else's problem.
+     * The duration itself is the person's — one, two or five minutes, from
+     * `ringMinutes` in `lib/playback.ts`. These are not that choice; they are
+     * the floor below which an alarm would stop mid-beep and read as broken,
+     * and the ceiling above which a phone in a drawer becomes everybody
+     * else's problem. Wider than the three options on purpose, so they only
+     * ever catch a wrong value and never a new one.
      */
-    const val MAX_RING_MS = 5 * 60 * 1_000L
+    const val MIN_RING_MS = 15 * 1_000L
+    const val MAX_ALLOWED_RING_MS = 15 * 60 * 1_000L
 
     /**
      * Set by the module while JavaScript is alive, so a ring that happens
@@ -506,6 +531,7 @@ class AlarmRingerService : Service() {
           putExtra(EXTRA_TITLE, alarm.title)
           putExtra(EXTRA_BODY, alarm.body)
           putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes)
+          putExtra(EXTRA_MAX_RING_MS, alarm.maxRingMs)
         }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)

@@ -53,7 +53,13 @@ declare class AlarmRingerNativeModule extends NativeModule<AlarmRingerEvents> {
   isAvailable(): boolean;
   canScheduleExactAlarms(): boolean;
   ringing(): string | null;
-  schedule(reminderId: string, title: string, body: string, atMs: number): Promise<void>;
+  schedule(
+    reminderId: string,
+    title: string,
+    body: string,
+    atMs: number,
+    maxRingMs: number,
+  ): Promise<void>;
   cancel(reminderId: string): Promise<void>;
   cancelAll(): Promise<void>;
   scheduled(): Promise<ScheduledAlarm[]>;
@@ -108,15 +114,22 @@ export function ringing(): string | null {
  *
  * Rejects for a time in the past rather than firing immediately, which is
  * what `AlarmManager` would do on its own.
+ *
+ * `maxRingMs` is how long it rings before giving up, stored with the alarm
+ * rather than read from a constant at firing time. It travels per alarm
+ * because the alternative is a setting the service reads when it starts, and
+ * the service starts in a process that has no JavaScript and no access to
+ * what the person chose — see `ringMinutes` in `lib/playback.ts`.
  */
 export async function schedule(
   reminderId: string,
   title: string,
   body: string,
   atMs: number,
+  maxRingMs: number,
 ): Promise<void> {
   if (!native) throw new Error('The alarm ringer is not available in this build.');
-  return native.schedule(reminderId, title, body, atMs);
+  return native.schedule(reminderId, title, body, atMs, maxRingMs);
 }
 
 export async function cancel(reminderId: string): Promise<void> {

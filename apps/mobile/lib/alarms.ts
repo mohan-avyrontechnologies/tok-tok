@@ -73,6 +73,8 @@ import {
 } from "./alarm-ringer-state";
 
 import { formatTime } from "./chat";
+import { ringDurationMs } from "./playback";
+import { playback } from "./playback-store";
 import { api } from "./api";
 import type { Reminder } from "./reminders";
 
@@ -167,6 +169,26 @@ export function ringsNatively(): boolean {
   return ringerPlan().mode === "native";
 }
 
+/**
+ * True only when this phone will both ring natively *and* ring on time.
+ *
+ * The stricter of the two questions, and the one the server is told — see
+ * `rings_natively` in `push.ts`. `ringsNatively` is about which code path
+ * makes the sound; this is about whether it is safe for the server to stop
+ * sending a sound of its own.
+ *
+ * Exact alarms are the difference. Denied, `AlarmManager` silently downgrades
+ * to an inexact alarm that Doze defers until the screen next comes on, so the
+ * local ringer may be minutes late or not ring at all — and a silent push
+ * beside it would leave nothing to hear. Keeping the sounding push in that
+ * case means a reminder that rings the way it did before, which is the right
+ * failure.
+ */
+export function ringsExactly(): boolean {
+  const current = ringerPlan();
+  return current.mode === "native" && ringer.canScheduleExactAlarms();
+}
+
 /** What `planRinger` had to say, for a log line at startup. */
 export function ringerWarnings(): string[] {
   return ringerPlan().warnings;
@@ -206,6 +228,21 @@ export const CHANNELS = {
   // previous id in `prepare` so the person is not left with two entries in
   // their notification settings, one of them dead.
   reminder: "reminders-v3",
+  // The same notification without a sound, for a phone that rings its own
+  // alarms. Named by `REMINDER_SILENT_CHANNEL` in the reminder sweep, which
+  // addresses it per device from `Device.rings_natively`.
+  //
+  // Why this exists: the sweep pushes every due reminder, because the push is
+  // the backstop for one this phone never synced. On `reminders-v3` that push
+  // carries sixty seconds of alarm played by the *system*, which the app holds
+  // no handle on — so it ran on top of the service's looping alarm, and Done
+  // silenced only the half the app owned. The reminder appeared to stop after
+  // a fixed time instead of ringing until it was dealt with, which was exactly
+  // backwards.
+  //
+  // A second id rather than quietening the first, for the usual reason:
+  // `reminders-v3` froze sounding on every phone that already has it.
+  reminderSilent: "reminders-silent-v1",
   message: "messages",
   // The same notifications for a phone that has asked to keep message text
   // off its lock screen — the app lock's notification option. A separate
@@ -442,6 +479,35 @@ export function prepare(): Promise<boolean> {
           () => {},
         );
       }
+
+      // The silent twin of the channel above, for the pushed copy of a
+      // reminder this phone is already going to ring itself.
+      //
+      // Created unconditionally rather than only in native mode, and that is
+      // deliberate: the server decides which channel to address from the
+      // capability this device last reported, and the two can disagree for
+      // one push — a build installed between a registration and a sweep, or
+      // the exact-alarm permission granted mid-session. A channel the device
+      // has not created falls back to a silent default, which looks like push
+      // being broken. Creating it costs one entry in a settings group nobody
+      // visits and removes that race entirely.
+      //
+      // Everything except the sound matches `reminders-v3`: MAX importance so
+      // it is still a heads-up banner, visible on the lock screen, and
+      // vibrating — because the vibration is the part the service does *not*
+      // own when the pushed copy arrives first.
+      await Notifications.setNotificationChannelAsync(CHANNELS.reminderSilent, {
+        name: "Reminders (app rings)",
+        importance: Notifications.AndroidImportance.MAX,
+        // The line this channel exists for.
+        sound: null,
+        vibrationPattern: [0, 600, 400, 600],
+        enableVibrate: true,
+        lockscreenVisibility:
+          Notifications.AndroidNotificationVisibility.PUBLIC,
+        bypassDnd: false,
+      });
+
       // Messages get their own, one step quieter and with a shorter buzz. A
       // reminder is something the person asked to be interrupted by at a
       // named moment; a message is somebody else's timing, and giving both
@@ -727,7 +793,13 @@ export async function scheduleLocally(title: string, dueAt: string): Promise<str
     // The id carries the prefix through to the native store, so
     // `localAlarms` can still pick these out from reminder-backed ones.
     try {
-      await ringer.schedule(identifier, title || "Reminder", formatTime(when.toISOString()), when.getTime());
+      await ringer.schedule(
+        identifier,
+        title || "Reminder",
+        formatTime(when.toISOString()),
+        when.getTime(),
+        ringDurationMs(playback().ringMinutes),
+      );
       return identifier;
     } catch {
       return null;
@@ -921,6 +993,10 @@ export async function sync(reminders: Reminder[]): Promise<number> {
             reminder.title || "Reminder",
             reminder.due_label || "Tap to open Tok-Tok.",
             new Date(reminder.due_at).getTime(),
+            // Read per sync rather than per alarm, so changing the setting
+            // takes effect on the next foreground — which is when `resync`
+            // runs anyway — without needing to walk every armed alarm.
+            ringDurationMs(playback().ringMinutes),
           );
         } catch {
           // `dueForAlarm` has already dropped anything in the past, so this

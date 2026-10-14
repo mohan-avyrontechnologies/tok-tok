@@ -1,0 +1,78 @@
+/**
+ * Where the playback settings live on the phone, and who gets told.
+ *
+ * The storage half of `playback.ts`, split off for the same reason as
+ * `app-lock-prompt.ts`: `expo-secure-store` cannot be imported under jest and
+ * the decisions worth testing are next door.
+ *
+ * ## Why there is a cached copy
+ *
+ * `announce.speak` is called from a socket handler and is synchronous — it has
+ * to be, because it races five messages arriving together and the latest is
+ * the one worth hearing. It cannot await a disk read. So the settings are
+ * loaded once at startup, kept in memory, and written through on change.
+ *
+ * The cache is the reason this module exists at all rather than each caller
+ * reading storage. A stale rate is a sentence read at the wrong speed; a
+ * stale ring duration is only consulted when an alarm is scheduled, which is
+ * after a resync, which happens on every foreground.
+ */
+import * as SecureStore from 'expo-secure-store';
+
+import { DEFAULT_PLAYBACK, parsePlayback, type PlaybackSettings } from './playback';
+
+const KEY = 'playback';
+
+let cached: PlaybackSettings = DEFAULT_PLAYBACK;
+let loaded = false;
+
+/**
+ * What this phone is set to, without touching the disk.
+ *
+ * Returns the defaults until `loadPlayback` has run, which is deliberate:
+ * everything that reads this is making a sound right now, and the default is
+ * a correct answer rather than a placeholder.
+ */
+export function playback(): PlaybackSettings {
+  return cached;
+}
+
+/** Read the stored settings into the cache. Call once, at startup. */
+export async function loadPlayback(): Promise<PlaybackSettings> {
+  if (loaded) return cached;
+  try {
+    cached = parsePlayback(await SecureStore.getItemAsync(KEY));
+  } catch {
+    // No store, or a keychain that refused. The defaults are usable.
+    cached = DEFAULT_PLAYBACK;
+  }
+  loaded = true;
+  return cached;
+}
+
+/**
+ * Change a setting, and have it take effect before the write finishes.
+ *
+ * The cache is updated first on purpose. Somebody who moves the speed to Fast
+ * and immediately triggers an announcement should hear Fast, not whatever the
+ * keychain had a moment ago — and a write that fails should still leave the
+ * app behaving the way the screen says it does until it is next launched.
+ */
+export async function savePlayback(next: Partial<PlaybackSettings>): Promise<PlaybackSettings> {
+  cached = { ...cached, ...next };
+  loaded = true;
+  try {
+    await SecureStore.setItemAsync(KEY, JSON.stringify(cached));
+  } catch {
+    // Nothing to tell the person: the setting is live, it just will not
+    // survive a restart. Reporting a keychain failure on a speech-rate
+    // control would be noise about something they cannot act on.
+  }
+  return cached;
+}
+
+/** Forget everything, for tests and for a sign-out that resets the device. */
+export function resetPlaybackCache(): void {
+  cached = DEFAULT_PLAYBACK;
+  loaded = false;
+}

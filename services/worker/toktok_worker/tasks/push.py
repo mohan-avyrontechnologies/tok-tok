@@ -184,10 +184,16 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             conversation_id=conversation_id,
         )
 
+    # No `sender=`, deliberately, and the capability is left in place rather
+    # than torn out. Naming the sender was asked for and then unasked for: two
+    # proper nouns in a line somebody hears across a room is more than it can
+    # carry, and the recipient's own name is the half that makes them look up.
+    #
+    # Re-enabling it is this one keyword argument — the templates, the client
+    # copy in `packages/contracts` and the tests for all four combinations are
+    # all still here and still passing.
     lines: dict[str, str] = {
-        user_id: announcement_line(
-            name=name, category=category or "", language=language, sender=sender_name
-        )
+        user_id: announcement_line(name=name, category=category or "", language=language)
         for user_id, (name, language) in announced.items()
     }
 

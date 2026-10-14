@@ -131,6 +131,17 @@ export async function register(hideNotificationContent?: boolean): Promise<boole
         // server has to know, because lock-screen visibility belongs to an
         // Android channel and the channel is named in the push payload.
         hide_notification_content: hidden,
+        // Whether this phone rings its own reminder alarms, so the sweep can
+        // send the pushed copy on a silent channel instead of one carrying
+        // sixty seconds of alarm the system plays and nothing can stop.
+        //
+        // `ringsExactly` rather than `ringsNatively`: it is only true when
+        // the module is present *and* the exact-alarm permission is granted.
+        // False is the safe direction — it means the old sounding push, which
+        // is a reminder that rings the way it used to. A wrong true would be a
+        // silent push next to a local alarm that may never fire on time,
+        // which is a reminder that makes no sound at all.
+        rings_natively: alarms.ringsExactly(),
       },
     });
     if (error) return false;

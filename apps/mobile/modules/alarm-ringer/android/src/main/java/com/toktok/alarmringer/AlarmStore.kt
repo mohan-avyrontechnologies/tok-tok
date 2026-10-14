@@ -19,6 +19,16 @@ internal data class Alarm(
   val title: String,
   val body: String,
   val atMs: Long,
+  /**
+   * How long it rings before giving up, in milliseconds.
+   *
+   * Carried per alarm rather than read from a constant when it fires, for the
+   * same reason the title is: the service starts in a process with no
+   * JavaScript, so whatever the person chose on the settings screen has to
+   * have been written down at scheduling time. See `ringMinutes` in
+   * `lib/playback.ts`.
+   */
+  val maxRingMs: Long,
 )
 
 /**
@@ -54,6 +64,14 @@ internal object AlarmStore {
   /** See `pushAction`: a queue nobody may have read for months. */
   private const val MAX_ACTIONS = 50
 
+  /**
+   * The cap for an alarm stored before the duration was configurable.
+   *
+   * Five minutes, which is what it always was, so an upgrade changes nothing
+   * for an alarm already armed.
+   */
+  const val DEFAULT_MAX_RING_MS = 5 * 60 * 1_000L
+
   private fun prefs(context: Context): SharedPreferences {
     val storage =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -74,6 +92,7 @@ internal object AlarmStore {
         put("title", alarm.title)
         put("body", alarm.body)
         put("atMs", alarm.atMs)
+        put("maxRingMs", alarm.maxRingMs)
       },
     )
     write(context, all)
@@ -103,6 +122,9 @@ internal object AlarmStore {
         title = entry.optString("title", "Reminder"),
         body = entry.optString("body", ""),
         atMs = at,
+        // Absent for an alarm written by a build before this was a setting.
+        // The old fixed cap is the right answer for it.
+        maxRingMs = entry.optLong("maxRingMs", DEFAULT_MAX_RING_MS),
       )
     }.toList()
   }

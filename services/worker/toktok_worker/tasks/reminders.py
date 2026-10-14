@@ -68,6 +68,28 @@ PUSH_TITLE = "Reminder"
 # stream; giving it a real alarm sound was impossible without a new id.
 REMINDER_CHANNEL = "reminders-v3"
 
+# The same notification, silent, for a phone that rings its own alarms.
+#
+# Must match `CHANNELS.reminderSilent` in apps/mobile/lib/alarms.ts.
+#
+# Why a second channel rather than quietening the first: a channel's sound
+# freezes when the channel is created and no later change reaches it, so
+# `reminders-v3` is sounding for ever on every phone that already has it. The
+# only way to ship a different sound is a different id.
+#
+# Why silent at all. A phone with the native ringer has already scheduled its
+# own exact alarm and will loop it from a foreground service until somebody
+# presses Done. The pushed sound on `reminders-v3` is sixty seconds played by
+# the *system*, which the app holds no handle on and cannot stop — so the two
+# overlap, Done silences only the one the app owns, and the reminder appears
+# to "stop after a fixed time instead of ringing until I act". That was the
+# reported bug. This channel carries the notification and leaves the sound to
+# the ringer.
+#
+# Addressed per device, from `Device.rings_natively`, because only the phone
+# knows whether it has the ringer and the exact-alarm permission it needs.
+REMINDER_SILENT_CHANNEL = "reminders-silent-v1"
+
 # The notification category carrying Done and Snooze, so a pushed reminder
 # offers the same two buttons as one the phone scheduled itself. Must match
 # `CATEGORIES.reminder` in apps/mobile/lib/alarms.ts.
@@ -234,9 +256,15 @@ async def _push(
     phone schedules its local alarm under. Android replaces a notification
     that shares a tag rather than stacking it, so a reminder that both fires
     locally and arrives over the network leaves one entry in the shade instead
-    of two. The two can still make a sound each in the moment they overlap;
-    that is the accepted cost of the alarm being the thing that works with no
-    network at all.
+    of two.
+
+    They used to make a sound each where they overlapped, recorded here as
+    "the accepted cost of the alarm being the thing that works with no network
+    at all". It stopped being acceptable when the local alarm became one that
+    loops until somebody deals with it: the pushed sixty seconds is played by
+    the system and cannot be stopped, so Done silenced the half the app owned
+    and the other half ran on. Hence the channel split below — the sound
+    belongs to whichever side can also stop it.
 
     Tokens the provider reports as permanently invalid are deleted rather than
     retried — a device that was uninstalled will never accept another
@@ -247,38 +275,62 @@ async def _push(
         return
 
     async with session_scope() as db:
-        tokens = list(
-            (await db.scalars(select(Device.push_token).where(Device.user_id == user_id))).all()
-        )
+        rows = (
+            await db.execute(
+                select(Device.push_token, Device.rings_natively).where(Device.user_id == user_id)
+            )
+        ).all()
 
-    if not tokens:
+    if not rows:
         # No registered device. The socket event above is the whole of
         # delivery for this user, which is the normal case on web.
         return
 
-    result = await provider.send(
-        tokens=tokens,
-        title=PUSH_TITLE,
-        body=title,
-        # Enough for the client to open straight to the reminder rather than
-        # to a list the user then has to search. `due_label` is the server's
-        # own phrasing of the time, so a client that shows it does not have to
-        # re-derive "Today at 5:30 PM" in the user's zone.
-        data={
-            "type": "reminder",
-            # Snake case here, camel case in the local alarm's own payload
-            # (`REMINDER_ID` in apps/mobile/lib/alarms.ts). The two were
-            # written at different times and both are in the wild on installed
-            # builds, so the action handler reads either rather than this
-            # renaming one and breaking the other.
-            "reminder_id": reminder_id,
-            "due_label": due_label,
-            "categoryId": REMINDER_CATEGORY,
-        },
-        channel=REMINDER_CHANNEL,
-        # A reminder is not a message. It stays until Done or Snooze.
-        sticky=True,
-        tag=reminder_id,
-    )
+    # Split by what the device can do with the sound, because the channel is
+    # the only way to say it and the channel is chosen here. A phone that
+    # rings its own alarm gets the notification without one; everything else
+    # gets the sounding channel it has always had.
+    #
+    # Two sends rather than one, and the cost is one extra provider call for a
+    # user holding both kinds of device — which is the uncommon case, and is
+    # cheaper than the alternative of picking one channel for everybody and
+    # being wrong for half of them.
+    by_channel: dict[str, list[str]] = {}
+    for token, natively in rows:
+        channel = REMINDER_SILENT_CHANNEL if natively else REMINDER_CHANNEL
+        by_channel.setdefault(channel, []).append(token)
 
-    await prune(result.invalid_tokens)
+    invalid: list[str] = []
+    for channel, tokens in by_channel.items():
+        result = await provider.send(
+            tokens=tokens,
+            title=PUSH_TITLE,
+            body=title,
+            # Enough for the client to open straight to the reminder rather
+            # than to a list the user then has to search. `due_label` is the
+            # server's own phrasing of the time, so a client that shows it
+            # does not have to re-derive "Today at 5:30 PM" in the user's zone.
+            data={
+                "type": "reminder",
+                # Snake case here, camel case in the local alarm's own payload
+                # (`REMINDER_ID` in apps/mobile/lib/alarms.ts). The two were
+                # written at different times and both are in the wild on
+                # installed builds, so the action handler reads either rather
+                # than this renaming one and breaking the other.
+                "reminder_id": reminder_id,
+                "due_label": due_label,
+                "categoryId": REMINDER_CATEGORY,
+                # So a client that *is* running can start its own ringer from
+                # the push, for a reminder it never had a local alarm for.
+                # Advisory: the channel above is what decides the sound, and
+                # this only matters on a phone with JavaScript alive.
+                "ring": "native" if channel == REMINDER_SILENT_CHANNEL else "channel",
+            },
+            channel=channel,
+            # A reminder is not a message. It stays until Done or Snooze.
+            sticky=True,
+            tag=reminder_id,
+        )
+        invalid.extend(result.invalid_tokens)
+
+    await prune(invalid)

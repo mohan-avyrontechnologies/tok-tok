@@ -47,6 +47,25 @@ class TestTheTwoSidesAgree:
             _server_constant("reminders.py", "REMINDER_CHANNEL") == _client_channels()["reminder"]
         )
 
+    def test_the_silent_reminder_channel(self) -> None:
+        # The channel the sweep uses for a phone that rings its own alarm.
+        # A mismatch here is the worst of the four: the push would land on a
+        # fallback channel and make a sound the app cannot stop, on top of
+        # the looping alarm it already started — which is the bug this
+        # channel was added to fix, reappearing as a typo.
+        assert (
+            _server_constant("reminders.py", "REMINDER_SILENT_CHANNEL")
+            == _client_channels()["reminderSilent"]
+        )
+
+    def test_the_two_reminder_channels_are_different_ids(self) -> None:
+        # Stated because the entire point is that they carry different
+        # sounds, and Android freezes a channel's sound at creation. One id
+        # for both would mean whichever was created first decided, for ever.
+        assert _server_constant("reminders.py", "REMINDER_CHANNEL") != _server_constant(
+            "reminders.py", "REMINDER_SILENT_CHANNEL"
+        )
+
     def test_the_message_channel(self) -> None:
         assert _server_constant("push.py", "MESSAGE_CHANNEL") == _client_channels()["message"]
 

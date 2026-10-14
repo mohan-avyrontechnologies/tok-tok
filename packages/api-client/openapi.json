@@ -3271,6 +3271,11 @@
             "minLength": 8,
             "title": "Push Token",
             "type": "string"
+          },
+          "rings_natively": {
+            "default": false,
+            "title": "Rings Natively",
+            "type": "boolean"
           }
         },
         "required": [

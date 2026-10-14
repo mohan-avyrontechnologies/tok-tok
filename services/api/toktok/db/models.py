@@ -868,6 +868,23 @@ class Device(Base, TimestampMixin):
     hide_notification_content: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Whether this phone rings its own reminder alarms, from the native
+    # ringer, rather than relying on the pushed notification's channel sound.
+    #
+    # Here for the same reason as the column above, and it is the same
+    # mechanism: the sound belongs to the channel, a channel freezes at
+    # creation, and the channel is named by the push payload the server
+    # builds. A phone that rings natively needs its reminder pushes addressed
+    # to a *silent* channel, or the system plays sixty seconds of alarm that
+    # nothing can stop over the top of the one the app is looping and can.
+    #
+    # Reported by the client only when it is sure — the module present *and*
+    # exact alarms permitted. False is the safe direction: it means the old
+    # sounding channel, which is a reminder that rings the way it used to,
+    # where a wrong true would be a reminder that makes no sound at all.
+    rings_natively: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (

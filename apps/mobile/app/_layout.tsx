@@ -18,6 +18,7 @@ import * as Linking from 'expo-linking';
 import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 
 import * as alarms from '@/lib/alarms';
+import { loadPlayback } from '@/lib/playback-store';
 import { AlertsProvider } from '@/lib/alerts';
 import { AppLockProvider } from '@/lib/app-lock-context';
 import { AuthProvider, useAuth } from '@/lib/auth';
@@ -43,6 +44,14 @@ alarms.presentEvenWhenOpen();
 // with nothing anywhere reporting the difference. One line at startup is
 // the difference between reading a log and guessing.
 void alarms.reportChannels();
+
+// The speech rate and ring duration this phone is set to, into memory.
+//
+// Before anything can announce, because `announce.speak` is synchronous — it
+// is called from a socket handler that races several messages arriving at
+// once — and cannot wait on a keychain read. Until this resolves the
+// defaults apply, which are a correct answer rather than a placeholder.
+void loadPlayback();
 
 function RootNavigator() {
   const { status } = useAuth();

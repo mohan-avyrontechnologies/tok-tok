@@ -20,6 +20,7 @@ import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { LanguagePicker, useLanguages } from '@/components/language-picker';
 import { Avatar, Button, Field, Screen, Skeleton } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
+import { AlarmSettings } from '@/components/alarm-settings';
 import { AnnouncementSettings } from '@/components/announcement-settings';
 import { AppLockSettingsPanel } from '@/components/app-lock-settings';
 import { useAuth } from '@/lib/auth';
@@ -205,6 +206,13 @@ export default function ProfileScreen() {
                 the one thing on this screen you cannot undo by scrolling
                 back up. */}
             <AnnouncementSettings />
+            {/* Next to announcements because both are about sound, and
+                separate because they are different features — somebody
+                wondering why a reminder stopped should not have to look
+                under spoken announcements to find it. Renders nothing on a
+                build with no native ringer, where the duration is whatever
+                the bundled sound's length is and cannot be changed. */}
+            <AlarmSettings />
             {/* Below announcements and above sign-out. A lock is a
                 preference like the others, and sign-out stays last. */}
             <AppLockSettingsPanel />

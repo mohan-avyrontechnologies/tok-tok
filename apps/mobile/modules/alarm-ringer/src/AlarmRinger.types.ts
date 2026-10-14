@@ -55,4 +55,6 @@ export interface ScheduledAlarm {
   title: string;
   body: string;
   atMs: number;
+  /** How long it will ring before giving up, in milliseconds. */
+  maxRingMs: number;
 }

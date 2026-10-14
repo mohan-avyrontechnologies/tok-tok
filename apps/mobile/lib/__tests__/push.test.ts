@@ -128,10 +128,20 @@ describe('register', () => {
     // a name its `valid_platform` constraint accepts.
     const platform = Platform.OS === 'ios' ? 'ios' : 'android';
     expect(mockPut).toHaveBeenCalledWith('/v1/notifications/devices', {
-      // `hide_notification_content` travels with the token because the
-      // server decides which Android channel to address this phone on, and
-      // lock-screen visibility is a property of the channel.
-      body: { push_token: 'fcm-token', platform, hide_notification_content: false },
+      // Both flags travel with the token for the same reason: the server
+      // decides which Android channel to address this phone on, and a
+      // channel owns both its lock-screen visibility and its sound.
+      //
+      // `rings_natively` is false here because jest has no native module, so
+      // `ringsExactly` is false — which is the safe direction. It means the
+      // server keeps sending the sounding reminder channel, and a phone that
+      // cannot ring its own alarm still makes a noise.
+      body: {
+        push_token: 'fcm-token',
+        platform,
+        hide_notification_content: false,
+        rings_natively: false,
+      },
     });
   });
 

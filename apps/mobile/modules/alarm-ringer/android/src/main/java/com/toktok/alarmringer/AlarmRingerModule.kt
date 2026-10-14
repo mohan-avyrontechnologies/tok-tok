@@ -55,7 +55,12 @@ class AlarmRingerModule : Module() {
     /** Which reminder is ringing right now, or null. */
     Function("ringing") { AlarmStore.ringing(context) }
 
-    AsyncFunction("schedule") { id: String, title: String, body: String, atMs: Double ->
+    AsyncFunction("schedule") {
+      id: String,
+      title: String,
+      body: String,
+      atMs: Double,
+      maxRingMs: Double ->
       // Rejected rather than quietly dropped. A caller asking to schedule
       // something for the past has a clock bug or an off-by-a-timezone, and
       // `AlarmManager` would fire it immediately — an alarm going off the
@@ -65,7 +70,18 @@ class AlarmRingerModule : Module() {
       if (at <= System.currentTimeMillis()) {
         throw AlarmInThePast(id)
       }
-      AlarmScheduler.schedule(context, Alarm(id = id, title = title, body = body, atMs = at))
+      AlarmScheduler.schedule(
+        context,
+        Alarm(
+          id = id,
+          title = title,
+          body = body,
+          atMs = at,
+          // Bounds-checked again in the service, which is the one that acts
+          // on it — this only keeps a nonsense value out of the store.
+          maxRingMs = maxRingMs.toLong(),
+        ),
+      )
     }
 
     AsyncFunction("cancel") { id: String -> AlarmScheduler.cancel(context, id) }
@@ -90,6 +106,7 @@ class AlarmRingerModule : Module() {
           // nowhere near that, but the bridge's number type is a double
           // either way and being explicit beats being surprised.
           "atMs" to it.atMs.toDouble(),
+          "maxRingMs" to it.maxRingMs.toDouble(),
         )
       }
     }

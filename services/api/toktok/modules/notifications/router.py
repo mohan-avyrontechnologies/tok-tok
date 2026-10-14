@@ -58,6 +58,15 @@ class RegisterDeviceRequest(BaseModel):
     # every launch and every sign-in, so a change reaches the server by the
     # next time the app opens without needing an endpoint of its own.
     hide_notification_content: bool = False
+    # Whether this phone rings its own reminder alarms natively, so the sweep
+    # can address its reminder pushes to a silent channel instead of the one
+    # whose sixty-second sound the system plays and nothing can stop.
+    #
+    # Sent at registration like the flag above, which runs on every launch and
+    # every sign-in — so granting the exact-alarm permission, or installing a
+    # build that has the ringer, reaches the server by the next app open
+    # without an endpoint of its own.
+    rings_natively: bool = False
 
 
 class DeviceOut(BaseModel):
@@ -97,6 +106,7 @@ async def register_device(
             platform=body.platform,
             push_token=body.push_token,
             hide_notification_content=body.hide_notification_content,
+            rings_natively=body.rings_natively,
             last_seen_at=now,
         )
         .on_conflict_do_update(
@@ -105,6 +115,7 @@ async def register_device(
                 "user_id": user_id,
                 "platform": body.platform,
                 "hide_notification_content": body.hide_notification_content,
+                "rings_natively": body.rings_natively,
                 "last_seen_at": now,
                 "updated_at": now,
             },

@@ -3081,6 +3081,11 @@ export interface components {
             platform: "web" | "android" | "ios";
             /** Push Token */
             push_token: string;
+            /**
+             * Rings Natively
+             * @default false
+             */
+            rings_natively: boolean;
         };
         /** RegisterRequest */
         RegisterRequest: {

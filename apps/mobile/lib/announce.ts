@@ -35,6 +35,9 @@
  */
 import * as Speech from 'expo-speech';
 
+import { playback } from './playback-store';
+import { speechRate } from './playback';
+
 /** What `expo-speech` wants, which is not quite a BCP-47 tag. */
 const VOICE_LANGUAGE: Record<string, string> = {
   'en-IN': 'en-IN',
@@ -61,23 +64,25 @@ export function speak(line: string, language: string | null | undefined): void {
     Speech.stop();
     Speech.speak(text, {
       language: VOICE_LANGUAGE[language ?? ''] ?? 'en-IN',
-      // Slower than conversational, and further under than it first looks
-      // worth going. 0.95 was "a shade under default" and still read as
-      // hurried: this line is the whole notification for somebody who is not
-      // looking at the phone, often across a room, and it now carries a
-      // second proper noun — the sender's name — which is the part a listener
-      // most needs time to catch. Names are also what a TTS engine renders
-      // least predictably.
+      // Whatever this phone is set to, defaulting to `slow` — 0.7.
       //
-      // 0.8 is the floor before it starts to drag; 0.85 is close enough to
-      // the old value to not be worth the change. 0.82 is deliberate rather
-      // than a midpoint — it is the slowest setting that still sounds like a
-      // person telling you something rather than a machine reading to you.
+      // A setting rather than a constant because the right answer is not the
+      // same for everybody: 0.82 was chosen here as "a shade under default"
+      // and was reported as still too fast to catch a name across a room,
+      // while somebody holding the phone finds the slow reading laboured.
+      // Both are right about their own situation.
       //
-      // `apps/web/lib/announce.ts` carries the same number for the same
-      // reason: the same sentence read at two speeds on two devices sounds
-      // like a bug in whichever one you hear second.
-      rate: 0.82,
+      // Read from the cache rather than from disk: this is called from a
+      // socket handler that races five messages arriving together, and it has
+      // to stay synchronous so the latest is the one that gets spoken. See
+      // `playback-store.ts`.
+      //
+      // The bundled clips cannot follow this setting — they are recorded
+      // once, at the slow default, and a notification played by the system
+      // has no rate to set. So the app-closed path is always slow, which is
+      // the right way round: that is the path where nobody is holding the
+      // phone.
+      rate: speechRate(playback().speechSpeed),
       onError: () => {
         // A language with no installed voice. Android falls back to its
         // default engine, which is wrong for Hindi and Telugu and still
