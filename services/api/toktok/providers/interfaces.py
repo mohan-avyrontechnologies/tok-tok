@@ -299,7 +299,14 @@ class TtsProvider(Protocol):
         """
         ...
 
-    async def synthesize(self, text: str, *, language: str, voice: str | None = None) -> Speech: ...
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        language: str,
+        voice: str | None = None,
+        pace: float | None = None,
+    ) -> Speech: ...
 
 
 # ---------------------------------------------------------------------------

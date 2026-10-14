@@ -56,6 +56,19 @@ from toktok.providers.registry import get_tts_provider  # noqa: E402
 #: `res/raw` runs at build time; see `app.config.ts`.
 OUT = ROOT / "apps" / "mobile" / "assets" / "announcements"
 
+#: How fast to read them, where 1.0 is the model's own speed.
+#:
+#: The same 0.82 the live path uses — `rate` in `apps/mobile/lib/announce.ts`
+#: and `utterance.rate` in `apps/web/lib/announce.ts`. The number is kept the
+#: same deliberately: a person hears the live line when the app is open and
+#: the clip when it is closed, and the two arriving at different speeds reads
+#: as one of them being broken.
+#:
+#: Slower than conversational because of where these are heard. An
+#: announcement is for somebody who is not looking at their phone, often
+#: across a room, and a clip gets one pass — there is no asking it again.
+PACE = 0.82
+
 
 async def main() -> int:
     settings = get_settings()
@@ -74,7 +87,7 @@ async def main() -> int:
             name = clip_name(category=category, language=tag)
             text = clip_line(category=category, language=tag)
             try:
-                speech = await provider.synthesize(text, language=tag)
+                speech = await provider.synthesize(text, language=tag, pace=PACE)
             except Exception as exc:
                 failed.append(f"{name}: {type(exc).__name__}")
                 continue
@@ -86,7 +99,9 @@ async def main() -> int:
             path = OUT / f"{name}{suffix}"
             path.write_bytes(speech.audio)
             written += 1
-            print(f"  {path.relative_to(ROOT)}  ({len(speech.audio):,} bytes)  {text}")  # noqa: T201
+            print(  # noqa: T201
+                f"  {path.relative_to(ROOT)}  ({len(speech.audio):,} bytes)  pace={PACE}  {text}"
+            )
 
     print(f"\n{written} written to {OUT.relative_to(ROOT)}")  # noqa: T201
     if failed:

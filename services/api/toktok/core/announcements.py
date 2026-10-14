@@ -417,6 +417,11 @@ _LINES: dict[str, dict[str, str]] = {
         # screen — a rule picking "a" or "an" from the first letter would
         # also work and would be one more thing to get right per language.
         "_": "Hey {name}, you got {what} message",
+        # The same line with the sender in it, used whenever we know who
+        # sent. A separate template rather than a suffix on the one above,
+        # because "from X" does not go on the end in either of the other two
+        # languages — Hindi and Telugu both put the sender before the noun.
+        "_from": "Hey {name}, you got {what} message from {sender}",
         "urgent": "an urgent",
         "meeting": "a meeting",
         "deadline": "a deadline",
@@ -426,6 +431,7 @@ _LINES: dict[str, dict[str, str]] = {
     },
     "hi-IN": {
         "_": "{name}, आपको एक {what} मैसेज आया है",
+        "_from": "{name}, आपको {sender} से एक {what} मैसेज आया है",
         "urgent": "ज़रूरी",
         "meeting": "मीटिंग",
         "deadline": "डेडलाइन",
@@ -435,6 +441,7 @@ _LINES: dict[str, dict[str, str]] = {
     },
     "te-IN": {
         "_": "{name} గారు, మీకు ఒక {what} సందేశం వచ్చింది",
+        "_from": "{name} గారు, మీకు {sender} నుండి ఒక {what} సందేశం వచ్చింది",
         "urgent": "అత్యవసర",
         "meeting": "మీటింగ్",
         "deadline": "గడువు",
@@ -452,12 +459,20 @@ _LINES: dict[str, dict[str, str]] = {
 _SOMEBODY: dict[str, str] = {"en-IN": "there", "hi-IN": "नमस्ते", "te-IN": "హలో"}
 
 
-def announcement_line(*, name: str | None, category: str, language: str | None) -> str:
+def announcement_line(
+    *, name: str | None, category: str, language: str | None, sender: str | None = None
+) -> str:
     """The sentence a phone shows, and reads out loud.
 
     Built here rather than on the device because it is the title of a push
     notification: it has to exist before the message leaves the server, for
     a phone that may be asleep. The device's only job is to speak it.
+
+    ``sender`` is who it came from, and naming them is most of what makes
+    this worth hearing: "you got a meeting message" tells somebody to go and
+    look, "you got a meeting message from Akshay" often tells them whether
+    they need to. Omitted when we do not have it, rather than filled with a
+    placeholder — "a message from Someone" is worse than not saying.
 
     Falls back to English for an unknown language and to a greeting for a
     missing name. Both are deliberate — this is the last step before a
@@ -473,6 +488,13 @@ def announcement_line(*, name: str | None, category: str, language: str | None) 
         # would not, and would read as a leaked enum.
         what = _LINES["en-IN"].get(category, category)
     who = (name or "").strip() or _SOMEBODY.get(language or "", _SOMEBODY["en-IN"])
+    whom = (sender or "").strip()
+    if whom:
+        # `_from` is new; a language catalogue that somehow lacks it falls
+        # back to the line without a sender rather than raising, for the
+        # same reason the language fallback exists.
+        template = catalogue.get("_from") or catalogue["_"]
+        return template.format(name=who, what=what, sender=whom)
     return catalogue["_"].format(name=who, what=what)
 
 
@@ -494,11 +516,11 @@ def clip_name(*, category: str, language: str | None) -> str:
 
 #: The same announcement without a name in it, for the bundled clips.
 #:
-#: A clip is recorded before any message exists, so it cannot say "Uday".
-#: That is the one thing the closed-app path gives up, and it is stated
-#: here rather than left implicit in a script: a phone with the app shut
-#: says "You got a meeting message", and a phone with it open says "Hey
-#: Uday, you got a meeting message".
+#: A clip is recorded before any message exists, so it can say neither who
+#: it is for nor who it is from. That is what the closed-app path gives up,
+#: and it is stated here rather than left implicit in a script: a phone with
+#: the app shut says "You got a meeting message", and a phone with it open
+#: says "Hey Uday, you got a meeting message from Akshay".
 _CLIP_LINES: dict[str, str] = {
     "en-IN": "You got {what} message",
     "hi-IN": "आपको एक {what} मैसेज आया है",

@@ -139,11 +139,18 @@ export function categoryTone(category: Category): CategoryTone {
  * `test_client_categories.py` compares the words and the templates against
  * the Python, so the two cannot drift into saying different things.
  */
-const LINES: Record<string, { template: string; words: Record<string, string> }> = {
+const LINES: Record<
+  string,
+  { template: string; from: string; words: Record<string, string> }
+> = {
   'en-IN': {
     // The article lives in the word, not the slot. "you got a approval
     // message" is what a bare noun produces for two of the six.
     template: 'Hey {name}, you got {what} message',
+    // The same line with the sender named. A separate template rather
+    // than a suffix, because "from X" does not go on the end in either
+    // of the other two languages.
+    from: 'Hey {name}, you got {what} message from {sender}',
     words: {
       urgent: 'an urgent',
       meeting: 'a meeting',
@@ -155,6 +162,7 @@ const LINES: Record<string, { template: string; words: Record<string, string> }>
   },
   'hi-IN': {
     template: '{name}, आपको एक {what} मैसेज आया है',
+    from: '{name}, आपको {sender} से एक {what} मैसेज आया है',
     words: {
       urgent: 'ज़रूरी',
       meeting: 'मीटिंग',
@@ -166,6 +174,7 @@ const LINES: Record<string, { template: string; words: Record<string, string> }>
   },
   'te-IN': {
     template: '{name} గారు, మీకు ఒక {what} సందేశం వచ్చింది',
+    from: '{name} గారు, మీకు {sender} నుండి ఒక {what} సందేశం వచ్చింది',
     words: {
       urgent: 'అత్యవసర',
       meeting: 'మీటింగ్',
@@ -196,12 +205,22 @@ export function announcementLine(
   category: Category,
   name: string | null | undefined,
   language: string | null | undefined,
+  sender?: string | null,
 ): string | null {
   if (!(ANNOUNCING as readonly string[]).includes(category)) return null;
   const entry = LINES[language ?? ''] ?? LINES['en-IN']!;
   const what = entry.words[category] ?? LINES['en-IN']!.words[category];
   if (!what) return null;
   const who = (name ?? '').trim() || SOMEBODY[language ?? ''] || SOMEBODY['en-IN']!;
+  const whom = (sender ?? '').trim();
+  // Named when we have it. Without a sender this is the line it always was,
+  // rather than one with a placeholder standing in for a person.
+  if (whom) {
+    return entry.from
+      .replace('{name}', who)
+      .replace('{what}', what)
+      .replace('{sender}', whom);
+  }
   return entry.template.replace('{name}', who).replace('{what}', what);
 }
 

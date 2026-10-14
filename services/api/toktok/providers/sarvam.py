@@ -331,13 +331,33 @@ class SarvamTtsProvider:
         """
         return _MIME_BY_CODEC[self._codec]
 
-    async def synthesize(self, text: str, *, language: str, voice: str | None = None) -> Speech:
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        language: str,
+        voice: str | None = None,
+        pace: float | None = None,
+    ) -> Speech:
         """Read this text in this language.
 
         ``voice`` is the caller's override. Absent, the language registry's
         ``tts_voice`` decides, and absent that the configured default — so
         "Telugu should be read by somebody else" is an entry in
         ``core/languages.py`` rather than a branch in here.
+
+        ``pace`` is how fast, where 1.0 is Bulbul's own speed and lower is
+        slower. Left out of the request entirely when ``None``, rather than
+        sent as 1.0: the two are equivalent today and would stop being so the
+        moment the model's default changes, and this is not the caller that
+        should decide that.
+
+        Only the announcement clips pass it — see
+        ``scripts/generate_announcement_clips.py``, which records them slower
+        so a notification nobody is looking at can still be followed. Reading
+        a message back aloud deliberately does not: that is somebody holding
+        the phone and choosing to listen, and slowing it down only makes a
+        long message longer.
         """
         spoken = text.strip()
         if not spoken:
@@ -362,6 +382,12 @@ class SarvamTtsProvider:
             "output_audio_codec": self._codec,
             "speech_sample_rate": self._sample_rate,
         }
+        if pace is not None:
+            # Bulbul accepts 0.3 to 3.0 and rejects the request outright
+            # outside it, which would surface as a flat "could not read that
+            # aloud" for a value a caller typo'd. Clamped instead: a clip
+            # recorded slightly faster than asked for is better than no clip.
+            payload["pace"] = max(0.3, min(3.0, float(pace)))
 
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:

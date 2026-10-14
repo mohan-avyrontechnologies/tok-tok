@@ -73,15 +73,34 @@ class TestTheClientsSayTheSameThing:
                 # and a word; comparing the finished strings is the only
                 # comparison that catches a wrong word in the right slot.
                 word = _word(source, language, category)
-                template = _template(source, language)
+                template = _slot(source, language, "template")
                 built = template.replace("{name}", "{name}").replace("{what}", word)
                 assert built == expected, f"{language}/{category}"
 
+    def test_the_same_line_with_the_sender_in_it(self) -> None:
+        """The with-sender variant, which is a second template per language.
 
-def _template(source: str, language: str) -> str:
+        Checked separately because it is a separate string in both copies.
+        The sender does not go on the end in Hindi or Telugu — both put it
+        before the noun — so this is not "the line above plus a suffix" and
+        cannot be derived from it.
+        """
+        source = CATEGORIES_TS.read_text(encoding="utf-8")
+        for language in ("en-IN", "hi-IN", "te-IN"):
+            for category in sorted(ANNOUNCING):
+                expected = announcement_line(
+                    name="{name}", category=category, language=language, sender="{sender}"
+                )
+                word = _word(source, language, category)
+                built = _slot(source, language, "from").replace("{what}", word)
+                assert built == expected, f"{language}/{category}"
+
+
+def _slot(source: str, language: str, key: str) -> str:
+    """One `template:` or `from:` string out of a language's entry."""
     block = _block(source, language)
-    match = re.search(r"template:\s*'(.*?)'", block, re.S)
-    assert match is not None, f"no template for {language}"
+    match = re.search(rf"{key}:\s*'(.*?)'", block, re.S)
+    assert match is not None, f"no {key} for {language}"
     return match.group(1)
 
 
@@ -93,9 +112,29 @@ def _word(source: str, language: str, category: str) -> str:
 
 
 def _block(source: str, language: str) -> str:
-    """The LINES entry for one language."""
-    start = source.index(f"'{language}': {{", source.index("const LINES"))
-    return source[start : start + 600]
+    """The LINES entry for one language, up to where the next one starts.
+
+    This was a fixed 600-character window from the start of the entry, which
+    worked until an entry grew a field: adding the with-sender template
+    pushed the last category word past the end, and the failure read as "no
+    word for en-IN/task" — a missing translation rather than a test that
+    could no longer see the whole entry. Bounded by the next entry instead,
+    so the block is whatever the entry actually is.
+    """
+    lines_at = source.index("const LINES")
+    start = source.index(f"'{language}': {{", lines_at)
+    # Where the next language's entry begins. Deliberately not a regex over
+    # the source: the languages are known, and matching them by name cannot
+    # be fooled by a brace inside a string.
+    later = [
+        at
+        for other in ("en-IN", "hi-IN", "te-IN")
+        for at in [source.index(f"'{other}': {{", lines_at)]
+        if at > start
+    ]
+    # For the last entry, the end of the `LINES` object itself. Inner
+    # entries close with "}," so the first "};" is the outer one.
+    return source[start : min(later)] if later else source[start : source.index("};", start)]
 
 
 class TestTheClientsKnowTheAnnouncementLanguages:

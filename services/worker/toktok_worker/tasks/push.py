@@ -185,7 +185,9 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         )
 
     lines: dict[str, str] = {
-        user_id: announcement_line(name=name, category=category or "", language=language)
+        user_id: announcement_line(
+            name=name, category=category or "", language=language, sender=sender_name
+        )
         for user_id, (name, language) in announced.items()
     }
 

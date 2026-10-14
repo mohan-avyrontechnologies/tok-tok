@@ -25,12 +25,13 @@
  * per-channel choice the person has made — none of which a custom player
  * would.
  *
- * What that costs: the clip cannot contain their name, because it was
+ * What that costs: the clip cannot contain either name, because it was
  * recorded before the message existed. A closed phone says "you got a
- * meeting message"; an open one says "Hey Uday, you got a meeting message".
- * The alternative — a name in the clip — would mean synthesising and
- * downloading audio per message per recipient, for a notification that
- * usually goes unheard.
+ * meeting message"; an open one says "Hey Uday, you got a meeting message
+ * from Akshay". The sender is the half people care about most, and it is the
+ * half only the live path can say. The alternative — names in the clip —
+ * would mean synthesising and downloading audio per message per recipient,
+ * for a notification that usually goes unheard.
  */
 import * as Speech from 'expo-speech';
 
@@ -60,9 +61,23 @@ export function speak(line: string, language: string | null | undefined): void {
     Speech.stop();
     Speech.speak(text, {
       language: VOICE_LANGUAGE[language ?? ''] ?? 'en-IN',
-      // A shade under default. The line is short, and read at conversational
-      // speed an announcement sounds hurried rather than informative.
-      rate: 0.95,
+      // Slower than conversational, and further under than it first looks
+      // worth going. 0.95 was "a shade under default" and still read as
+      // hurried: this line is the whole notification for somebody who is not
+      // looking at the phone, often across a room, and it now carries a
+      // second proper noun — the sender's name — which is the part a listener
+      // most needs time to catch. Names are also what a TTS engine renders
+      // least predictably.
+      //
+      // 0.8 is the floor before it starts to drag; 0.85 is close enough to
+      // the old value to not be worth the change. 0.82 is deliberate rather
+      // than a midpoint — it is the slowest setting that still sounds like a
+      // person telling you something rather than a machine reading to you.
+      //
+      // `apps/web/lib/announce.ts` carries the same number for the same
+      // reason: the same sentence read at two speeds on two devices sounds
+      // like a bug in whichever one you hear second.
+      rate: 0.82,
       onError: () => {
         // A language with no installed voice. Android falls back to its
         // default engine, which is wrong for Hindi and Telugu and still

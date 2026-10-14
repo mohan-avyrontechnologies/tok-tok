@@ -72,9 +72,10 @@ export function speak(line: string, language: string | null | undefined): void {
     utterance.lang = tag;
     const voice = voiceFor(tag);
     if (voice) utterance.voice = voice;
-    // A shade under default. The line is short and an announcement read at
-    // conversational speed sounds hurried rather than informative.
-    utterance.rate = 0.95;
+    // Matches `apps/mobile/lib/announce.ts`, where the reasoning for 0.82
+    // is written out: slow enough to catch the sender's name on a line
+    // nobody is looking at, fast enough not to drag.
+    utterance.rate = 0.82;
     window.speechSynthesis.speak(utterance);
   } catch {
     // An engine that refused. The notification is still on screen.
