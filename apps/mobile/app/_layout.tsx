@@ -19,6 +19,13 @@ import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 
 import * as alarms from '@/lib/alarms';
 import { loadPlayback } from '@/lib/playback-store';
+// Imported for its side effect, and at module scope deliberately. When
+// Android wakes this app to deliver a location fix it creates the process,
+// loads the bundle and looks for a task by name — so a task defined only
+// inside a screen does not exist yet and the fix is dropped. The symptom is
+// a live share that works while the app is open and silently stops the
+// moment it is backgrounded.
+import '@/lib/location/live-share-task';
 import { AlertsProvider } from '@/lib/alerts';
 import { AppLockProvider } from '@/lib/app-lock-context';
 import { AuthProvider, useAuth } from '@/lib/auth';
