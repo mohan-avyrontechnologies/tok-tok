@@ -196,6 +196,7 @@ class StubPushProvider:
         tag: str | None = None,
         sticky: bool = False,
         data_only: bool = False,
+        ttl_seconds: int | None = None,
     ) -> PushResult:
         return PushResult(delivered=list(tokens), invalid_tokens=[])
 

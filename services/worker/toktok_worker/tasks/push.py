@@ -71,21 +71,19 @@ MESSAGE_CHANNEL = "messages"
 # ever need to change, the id has to change with them.
 PRIVATE_MESSAGE_CHANNEL = "messages-private-v1"
 
-# Where an announcement goes for a phone that reads it aloud itself.
+# The silent announcement channel, no longer used by this module.
 #
-# Must match `CHANNELS.announceSilent` in apps/mobile/lib/alarms.ts and
-# `SILENT_CHANNEL` in AnnounceSpeakerService.kt.
+# Kept named here because the phone still *creates* it, and
+# `AnnounceSpeakerService` still reads its importance to tell whether the
+# person has switched announcements off. What changed is that nothing is ever
+# *sent* on it.
 #
-# One channel, where the sounding path needs eighteen — a channel id per
-# category per language, because the id *is* the clip name and a channel's
-# sound freezes at creation. Silence has no language, so it needs one.
-#
-# Why it exists: a phone with the native speaker says the whole line, name
-# included, from a foreground service. The clip channel would play the
-# nameless recording at the same moment, so it would hear the same
-# announcement twice, over itself. Addressed per device from
-# `Device.speaks_natively`, because only the phone knows whether its engine
-# has a voice for the language.
+# It was sent to any phone reporting `speaks_natively`, so the native speaker
+# could say the whole line without the nameless clip playing over it. The
+# reasoning was sound and the premise was not: the service is woken by a
+# data-only push, Samsung drops those for a sleeping app, and Firebase demotes
+# high-priority messages that never draw a notification. A silent channel plus
+# a service that does not run is silence, reliably, and that is what shipped.
 ANNOUNCE_SILENT_CHANNEL = "announce-silent-v1"
 
 # What a message says when its content is not text. The body of a push
@@ -321,22 +319,37 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 title=lines[user_id],
                 body=body,
                 data=announce_data,
-                # Silence for a phone that speaks; otherwise the clip, whose
-                # name *is* the channel id, which is not a shortcut. On
-                # Android a notification's sound belongs to its channel, so
-                # the spoken line has to be chosen before the message exists
-                # — and a channel's settings freeze the moment it is created,
-                # so the id has to change when the language does. One string
-                # that already encodes both category and language gives the
-                # server and the phone no way to disagree.
+                # The clip channel. Always, now, whatever the phone said it
+                # could do.
                 #
-                # It is also what puts Do Not Disturb in charge on the
-                # sounding path: a channel is what the system silences, what
-                # the volume applies to, and what a person can switch off on
-                # its own. The speaking path gives that up and has to check
-                # all three by hand — see `mayMakeSound` in
-                # AnnounceSpeakerService.kt.
-                channel=ANNOUNCE_SILENT_CHANNEL if speaks else clip,
+                # This used to be the silent channel for a phone that speaks,
+                # so the line would not be said twice over itself. The trade
+                # was wrong, and a device proved it: Samsung drops the
+                # data-only push that wakes the speaking service while still
+                # drawing this notification, which needs no app code. Silence
+                # on purpose plus a service that never runs is silence, every
+                # time, with nothing anywhere saying why.
+                #
+                # So the sound is the system's job again. A channel is what
+                # Do Not Disturb silences, what the notification volume
+                # applies to, and what a person can switch off on its own —
+                # all of which came free here and had to be re-implemented by
+                # hand the moment we gave it up.
+                #
+                # The clip cannot say a name. That is now bought back in the
+                # two places it can be, neither of which can fail to silence:
+                # the app speaks the full line while it is open, and the
+                # native service speaks it when it does run. Both are
+                # additions to an announcement that is already audible rather
+                # than replacements for one.
+                #
+                # The channel name *is* the clip name, which is not a
+                # shortcut: a notification's sound belongs to its channel, a
+                # channel's settings freeze at creation, so the id has to
+                # change when the language does. One string encoding both
+                # category and language leaves the server and the phone no
+                # way to disagree.
+                channel=clip,
                 tag=f"conversation:{conversation_id}",
             )
             sent += len(result.delivered)
@@ -362,6 +375,29 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             # beside the real one.
             #
             # No title and no body on purpose: this is not meant to be seen.
+            #
+            # ## This message is unreliable by design, and that is now fine
+            #
+            # It is high priority and always has been, but Firebase documents
+            # that an app repeatedly sending high-priority messages which do
+            # not result in a user-visible notification gets its high-priority
+            # quota reduced — the messages are demoted to normal priority,
+            # which Doze then defers. This message never produces a
+            # notification, by construction, so it is exactly the pattern that
+            # rule targets. On top of that, Samsung drops it outright for an
+            # app its battery manager has put to sleep.
+            #
+            # There is no way to make it dependable: making it visible would
+            # mean a second banner beside the real one, which is worse than
+            # the problem. So it is no longer load-bearing. The notification
+            # above is audible on its own, and this is an upgrade on top of
+            # it — when it arrives, the service speaks the line with the name
+            # in it; when it does not, the clip already played.
+            #
+            # `ttl` is the one thing worth adding. A deferred speak push that
+            # arrives four minutes late would have the phone announce a
+            # message the person has already read, which is worse than not
+            # announcing it. Sixty seconds, after which Firebase drops it.
             speech = await provider.send(
                 tokens=tokens,
                 title="",
@@ -370,6 +406,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 channel=None,
                 tag=None,
                 data_only=True,
+                ttl_seconds=60,
             )
             invalid.extend(speech.invalid_tokens)
 

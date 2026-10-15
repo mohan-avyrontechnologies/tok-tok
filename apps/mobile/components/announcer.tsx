@@ -20,30 +20,49 @@
  *
  * ## Why it checks for a voice before claiming the sound
  *
- * The clip and the spoken line are two sounds for one event, and whichever
- * is going to happen has to be decided *before* the notification is
- * presented — the clip is the notification's own sound, and muting it is a
- * yes/no answered the instant the push arrives.
+ * While the app is in the foreground it can suppress the notification's own
+ * sound, and that decision has to be made the instant the push arrives —
+ * before anything has been spoken. So claiming it on a phone that then turns
+ * out to have no voice would be trading the clip for nothing.
  *
- * So this asks the engine, once, whether it has a voice for the language the
- * line will be in. With a voice: the clip is muted while the app is in the
- * foreground and this speaks instead, with the name. Without one: the flag
- * stays false, nothing is muted, and the clip plays exactly as it did
- * before. The failure direction is the one that still makes a sound.
+ * This asks the engine, once, whether it has a voice for the language the
+ * line will be in. With a voice, the clip stands down in the foreground and
+ * the full line is read instead. Without one, the flag stays false and the
+ * clip plays untouched. The failure direction is always the one that still
+ * makes a sound.
  *
- * ## And why it stands aside for the native speaker
+ * ## Why it no longer stands aside for the native speaker
  *
- * A build carrying the native announce-speaker module reads the line itself,
- * in every app state, from a service woken by its own push — and the server
- * sends those builds a *silent* notification channel precisely because the
- * sound is no longer the system's job. Speaking here as well would be the
- * same sentence twice, a word apart, over itself.
+ * It used to, and the server backed that up by sending a *silent*
+ * notification channel to any phone that claimed it could speak — so the
+ * line would not be said twice over itself.
+ *
+ * A device settled it. The native service is woken by a data-only push, and
+ * that push is dropped by Samsung's battery manager for an app it has put to
+ * sleep, *and* demoted by Firebase's own rule about high-priority messages
+ * that never produce a visible notification. Both happen to the same message
+ * for the same reason — it is invisible by construction. Meanwhile the
+ * silent channel did exactly what it was told. Silence on purpose plus a
+ * service that never runs is silence, every time.
+ *
+ * So the arrangement is inverted. The notification is always audible,
+ * carrying the clip on its own channel, because the system plays that whether
+ * or not any of this app can run. On top of that:
+ *
+ * - **the app speaks the full line while it is open**, which is here, and is
+ *   the one place that cannot be killed at the moment it is needed — if the
+ *   app is open, it is running;
+ * - **the native service speaks it when it does run**, which is a bonus for
+ *   a closed phone rather than the carrier of the feature.
+ *
+ * Hearing the line twice is now possible. That is the intended failure: it is
+ * strictly better than hearing nothing, which is what the clever version
+ * delivered.
  */
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import * as Speech from 'expo-speech';
 
-import * as speaker from '@/modules/announce-speaker';
 import { hush, pickVoice, setJsAnnouncerActive, speak } from '@/lib/announce';
 import { useAuth } from '@/lib/auth';
 import { playback } from '@/lib/playback-store';
@@ -60,23 +79,28 @@ export function Announcer() {
   const { user } = useAuth();
   const language = user?.preferred_language ?? null;
 
-  // Whether to claim the sound, decided once per language and reported to
-  // the notification handler. Native speech wins outright; otherwise it
-  // depends on this phone having a voice.
+  // Whether to claim the foreground sound, decided once per language and
+  // reported to the notification handler in `alarms.ts`.
   useEffect(() => {
-    // Stand aside only when the native speaker is *actually the one being
-    // used*, which is both conditions and not just the capability.
+    // It no longer stands aside for anything.
     //
-    // This read `speaker.isAvailable()` alone, and that left a hole with no
-    // sound in it. `push.register` reports `speakAloud && isAvailable()`, so
-    // with the switch off the server sends the clip channel and expects the
-    // system to make the sound — while this stood aside anyway, waiting for
-    // a service nobody had asked to speak. A capable phone with the switch
-    // off therefore had no live line at all.
-    const nativeOwnsIt = playback().speakAloud && speaker.isAvailable();
-    if (nativeOwnsIt) {
-      // eslint-disable-next-line no-console
-      console.log('[announce] the native speaker owns this; staying quiet here');
+    // Two versions of this deferred to the native speaker — first on the
+    // capability alone, then on the capability and the switch — and both were
+    // wrong in the same direction. The native service runs in a process woken
+    // by a data-only push, and that push is dropped by Samsung's battery
+    // manager and demoted by Firebase's own high-priority quota rules. So
+    // "the native speaker has this" was a bet that lost, and losing it meant
+    // nobody spoke at all.
+    //
+    // The app is the one place that cannot be killed at the moment it is
+    // needed: if it is open, it is running. So it speaks whenever the person
+    // asked for the name and the engine has a voice, and the native service
+    // is an upgrade for when the app is closed rather than a replacement for
+    // this. Hearing the line twice is possible and is the better failure.
+    if (!playback().speakAloud) {
+      // The recording only. The notification's own channel carries it and
+      // the system plays it, which is the arrangement that cannot fail
+      // quietly.
       setJsAnnouncerActive(false);
       return;
     }
@@ -111,10 +135,9 @@ export function Announcer() {
     // screen, and the whole reason it exists is to be heard when they are
     // not looking at the thread.
     //
-    // The same both-conditions test as above, for the same reason: a phone
-    // that merely *could* speak natively is not a phone the server is
-    // sending silent channels to.
-    if (playback().speakAloud && speaker.isAvailable()) return;
+    // Only the person's own choice gates this now. If they asked for the
+    // name and the app is open, the app says it.
+    if (!playback().speakAloud) return;
     // eslint-disable-next-line no-console
     console.log(`[announce] speaking: ${payload.line}`);
     speak(payload.line, payload.language);

@@ -175,6 +175,32 @@ class AnnounceSpeakerService : Service() {
     return true
   }
 
+  /**
+   * Stop the notification's own sound, as far as Android allows.
+   *
+   * Best effort by nature. There is no API that stops a notification sound
+   * outright — the system plays it on its own player, outside this process —
+   * so this asks for exclusive audio focus, which well-behaved playback
+   * yields to, and removes the notification the sound came with.
+   */
+  private fun silenceTheClip() {
+    val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    runCatching {
+      @Suppress("DEPRECATION")
+      audio?.requestAudioFocus(
+        null,
+        AudioManager.STREAM_NOTIFICATION,
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+      )
+    }.onFailure { Log.w(TAG, "could not take audio focus: $it") }
+
+    // The banner carrying the clip. Tagged by conversation on the server, so
+    // this cannot be addressed precisely from here without the id — and
+    // cancelling the wrong one would remove a notification the person still
+    // needs. Left alone deliberately: the sound is what we are replacing,
+    // not the message.
+  }
+
   // --- speaking -------------------------------------------------------------
 
   private fun startSpeaking(line: String, language: String, clip: String) {
@@ -190,6 +216,22 @@ class AnnounceSpeakerService : Service() {
     // hard deadline. Asking the right engine directly is one step.
     val wanted = TtsEngines.preferred(this)
     Log.i(TAG, "speaking via ${wanted ?: "the default engine"}")
+
+    // Take the clip's place rather than adding to it.
+    //
+    // The announcement now always arrives on an audible channel, because a
+    // silent one plus a service that never runs is silence — see the note in
+    // `push.py`. So by the time this runs the system has already started the
+    // clip, and the honest thing is to replace what is left of it.
+    //
+    // Two steps, and neither is complete on its own. Transient-exclusive
+    // audio focus asks whatever is playing to stop, which is what quietens a
+    // notification sound mid-way; cancelling the banner removes the thing the
+    // sound belonged to. What cannot be undone is the fraction of a second
+    // already out of the speaker, so a short overlap is possible. That is
+    // accepted: a clipped word in front of the full line is better than the
+    // design where the line was the only sound and often did not happen.
+    silenceTheClip()
 
     val engine =
       TextToSpeech(

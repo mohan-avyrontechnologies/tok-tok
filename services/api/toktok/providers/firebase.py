@@ -165,6 +165,7 @@ class FirebasePushProvider:
         tag: str | None = None,
         sticky: bool = False,
         data_only: bool = False,
+        ttl_seconds: int | None = None,
     ) -> PushResult:
         """Deliver to each token, and report which ones are dead.
 
@@ -199,6 +200,7 @@ class FirebasePushProvider:
                         tag=tag,
                         sticky=sticky,
                         data_only=data_only,
+                        ttl_seconds=ttl_seconds,
                     )
                     for token in tokens
                 )
@@ -228,6 +230,7 @@ class FirebasePushProvider:
         tag: str | None,
         sticky: bool,
         data_only: bool,
+        ttl_seconds: int | None = None,
     ) -> tuple[str, bool | None]:
         """One device. Returns the token, and whether it is permanently dead.
 
@@ -238,7 +241,9 @@ class FirebasePushProvider:
             response = await client.post(
                 url,
                 headers=headers,
-                json=self._envelope(token, title, body, data, channel, tag, sticky, data_only),
+                json=self._envelope(
+                    token, title, body, data, channel, tag, sticky, data_only, ttl_seconds
+                ),
             )
         except httpx.HTTPError as exc:
             # Transport, not the token. The device stays registered.
@@ -268,6 +273,7 @@ class FirebasePushProvider:
         tag: str | None,
         sticky: bool,
         data_only: bool,
+        ttl_seconds: int | None = None,
     ) -> dict[str, Any]:
         """The v1 message body.
 
@@ -292,17 +298,25 @@ class FirebasePushProvider:
         if data_only:
             # No `notification` key at all — its mere presence is what makes
             # Firebase route this to the tray instead of to the app.
-            return {
-                "token": token,
-                "data": data or {},
-                "android": {
-                    # Without `high`, Doze defers a data message until the
-                    # phone next wakes its radio, which for something meant to
-                    # be heard now is a miss. It is also what briefly
-                    # allowlists the app to start a foreground service.
-                    "priority": "high",
-                },
+            android: dict[str, Any] = {
+                # Without `high`, Doze defers a data message until the phone
+                # next wakes its radio, which for something meant to be heard
+                # now is a miss. It is also what briefly allowlists the app
+                # to start a foreground service.
+                #
+                # Asking for it is not the same as getting it. Firebase
+                # reduces an app's high-priority quota when its high-priority
+                # messages do not result in a user-visible notification, and
+                # a data-only message draws nothing by definition — so this
+                # one is demoted over time by design, and no caller should
+                # depend on it arriving.
+                "priority": "high",
             }
+            if ttl_seconds is not None:
+                # Firebase wants a duration string. Seconds with an `s` is
+                # the documented form.
+                android["ttl"] = f"{ttl_seconds}s"
+            return {"token": token, "data": data or {}, "android": android}
 
         notification: dict[str, Any] = {"sound": "default"}
         # Android 8 and later take sound, vibration and whether a notification

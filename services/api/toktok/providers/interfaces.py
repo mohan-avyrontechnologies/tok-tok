@@ -406,6 +406,14 @@ class PushProvider(Protocol):
         # notification and data-only is therefore the wrong choice for
         # anything meant to be seen.
         data_only: bool = False,
+        # How long Firebase should keep trying, in seconds. `None` leaves
+        # its default of four weeks.
+        #
+        # Worth setting for anything whose meaning expires. A deferred
+        # announcement that arrives four minutes late would have the phone
+        # read out a message the person has already read, which is worse than
+        # not reading it at all.
+        ttl_seconds: int | None = None,
     ) -> PushResult: ...
 
 
