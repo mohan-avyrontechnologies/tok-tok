@@ -46,6 +46,7 @@ import * as Speech from 'expo-speech';
 import * as speaker from '@/modules/announce-speaker';
 import { hush, pickVoice, setJsAnnouncerActive, speak } from '@/lib/announce';
 import { useAuth } from '@/lib/auth';
+import { playback } from '@/lib/playback-store';
 import { useSocketEvent } from '@/lib/socket';
 
 /** What `expo-speech` is asked for, per app language. */
@@ -63,7 +64,19 @@ export function Announcer() {
   // the notification handler. Native speech wins outright; otherwise it
   // depends on this phone having a voice.
   useEffect(() => {
-    if (speaker.isAvailable()) {
+    // Stand aside only when the native speaker is *actually the one being
+    // used*, which is both conditions and not just the capability.
+    //
+    // This read `speaker.isAvailable()` alone, and that left a hole with no
+    // sound in it. `push.register` reports `speakAloud && isAvailable()`, so
+    // with the switch off the server sends the clip channel and expects the
+    // system to make the sound — while this stood aside anyway, waiting for
+    // a service nobody had asked to speak. A capable phone with the switch
+    // off therefore had no live line at all.
+    const nativeOwnsIt = playback().speakAloud && speaker.isAvailable();
+    if (nativeOwnsIt) {
+      // eslint-disable-next-line no-console
+      console.log('[announce] the native speaker owns this; staying quiet here');
       setJsAnnouncerActive(false);
       return;
     }
@@ -97,7 +110,13 @@ export function Announcer() {
     // No conversation filter. The event is addressed to this user, not to a
     // screen, and the whole reason it exists is to be heard when they are
     // not looking at the thread.
-    if (speaker.isAvailable()) return;
+    //
+    // The same both-conditions test as above, for the same reason: a phone
+    // that merely *could* speak natively is not a phone the server is
+    // sending silent channels to.
+    if (playback().speakAloud && speaker.isAvailable()) return;
+    // eslint-disable-next-line no-console
+    console.log(`[announce] speaking: ${payload.line}`);
     speak(payload.line, payload.language);
   });
 

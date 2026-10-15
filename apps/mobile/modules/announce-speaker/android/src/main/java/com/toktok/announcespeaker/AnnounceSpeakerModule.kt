@@ -105,11 +105,31 @@ class AnnounceSpeakerModule : Module() {
           ready.countDown()
         }
       // Bounded, because an engine that never calls back would otherwise hang
-      // a settings screen. Two seconds is far longer than initialisation
-      // takes and short enough not to look like a freeze.
-      ready.await(2, java.util.concurrent.TimeUnit.SECONDS)
+      // a settings screen.
+      //
+      // Four seconds rather than two, and the reason is on the device log of
+      // the phone this was debugged on:
+      //
+      //     TextToSpeech: Create TextToSpeech : name[com.toktok.app]
+      //     SamsungTTS:   com.toktok.app is invalid package.
+      //     SamsungTTS:   [check_allowed_package] com.toktok.app not allowed [-4]
+      //     TextToSpeech: com.toktok.app is not allowed to bind to private engine.
+      //     TextToSpeech: getHighestRankedPublicEngineName = com.google.android.tts
+      //     TextToSpeech: Sucessfully bound to com.google.android.tts
+      //
+      // Samsung TTS is the system default on a Galaxy and is a *private*
+      // engine: it serves allowlisted Samsung packages and refuses everyone
+      // else outright. So a third-party app pays for a failed bind, a
+      // fallback lookup, and a second bind to Google TTS before it has an
+      // engine at all — and only then does `onInit` arrive. The old budget
+      // covered one bind, not two.
+      val answered = ready.await(4, java.util.concurrent.TimeUnit.SECONDS)
 
-      if (status != TextToSpeech.SUCCESS) {
+      if (!answered || status != TextToSpeech.SUCCESS) {
+        android.util.Log.w(
+          "AnnounceSpeaker",
+          if (answered) "engine init failed: status=$status" else "engine never called back",
+        )
         return mapOf(
           "available" to false,
           "reason" to "no_engine",
@@ -126,6 +146,15 @@ class AnnounceSpeakerModule : Module() {
             answer != TextToSpeech.LANG_MISSING_DATA &&
             answer != TextToSpeech.LANG_NOT_SUPPORTED
         }
+
+      // Said out loud in the log, because this answer decides which channel
+      // the server sends on and getting it wrong is an announcement nobody
+      // hears. "It reported false" was previously indistinguishable from
+      // "it was never asked".
+      android.util.Log.i(
+        "AnnounceSpeaker",
+        "engine ok; voices for ${if (spoken.isEmpty()) "none of en-IN/hi-IN/te-IN" else spoken.joinToString()}",
+      )
 
       return mapOf(
         "available" to spoken.isNotEmpty(),
