@@ -3,14 +3,14 @@
     "name": "Tok-Tok",
     "slug": "toktok",
     "version": "0.1.0",
-    "runtimeVersion": "14",
+    "runtimeVersion": "15",
     "orientation": "portrait",
     "scheme": "toktok",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.toktok.app",
-      "versionCode": 27,
+      "versionCode": 28,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",
@@ -23,7 +23,11 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.USE_BIOMETRIC",
         "android.permission.SCHEDULE_EXACT_ALARM",
-        "android.permission.USE_EXACT_ALARM"
+        "android.permission.USE_EXACT_ALARM",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
       ]
     },
     "ios": {
@@ -65,6 +69,15 @@
         "expo-local-authentication",
         {
           "faceIDPermission": "Tok-Tok uses Face ID to unlock the app, so your messages stay private if somebody else picks up your phone."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Tok-Tok uses your location so you can share where you are in a chat, and be reminded when you reach or leave a place.",
+          "locationAlwaysAndWhenInUsePermission": "Tok-Tok keeps a live share updating and fires place reminders while the app is closed, which needs location all the time. You can stop a share at any moment and turn this off in Settings.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       [

@@ -38,6 +38,18 @@ const REQUIRED = [
   // plugin once, silently, and the only reason it was found was somebody
   // reporting that voice messages had stopped.
   'android.permission.USE_BIOMETRIC',
+  // Location. Declared here as well as by the expo-location plugin for the
+  // same reason — and these three matter more than most, because the
+  // feature that needs them is reviewed by hand at the Play Store. A build
+  // that silently lost `ACCESS_BACKGROUND_LOCATION` would pass review and
+  // then fail in the field, where the symptom is a live share that stops
+  // the moment a phone is pocketed.
+  'android.permission.ACCESS_FINE_LOCATION',
+  'android.permission.ACCESS_COARSE_LOCATION',
+  'android.permission.ACCESS_BACKGROUND_LOCATION',
+  // The ongoing notification Android requires while a service holds
+  // location. Without it the service cannot start at all on API 34+.
+  'android.permission.FOREGROUND_SERVICE_LOCATION',
 ];
 
 const expo = config.expo as {
@@ -74,6 +86,40 @@ describe('no plugin blocks one of them', () => {
     const picker = configured.find(([name]) => name === 'expo-image-picker');
     expect(picker).toBeDefined();
     expect(typeof picker![1].microphonePermission).toBe('string');
+  });
+
+  it('asks expo-location for background and the foreground service', () => {
+    // Both flags are what actually put `ACCESS_BACKGROUND_LOCATION` and
+    // `FOREGROUND_SERVICE_LOCATION` in the merged manifest. Listing the
+    // permissions above is not enough on its own, and the two halves
+    // disagreeing is a build that declares a permission it cannot use.
+    const location = configured.find(([name]) => name === 'expo-location');
+    expect(location).toBeDefined();
+    expect(location![1].isAndroidBackgroundLocationEnabled).toBe(true);
+    expect(location![1].isAndroidForegroundServiceEnabled).toBe(true);
+  });
+
+  it('gives both location prompts a real purpose string', () => {
+    // These are the iOS usage descriptions, and `false` would block the
+    // permission the way `microphonePermission: false` once did. A string
+    // is the only safe value.
+    const location = configured.find(([name]) => name === 'expo-location');
+    for (const key of [
+      'locationWhenInUsePermission',
+      'locationAlwaysAndWhenInUsePermission',
+    ]) {
+      expect(typeof location![1][key]).toBe('string');
+      expect((location![1][key] as string).length).toBeGreaterThan(20);
+    }
+  });
+
+  it('says the words Play requires in the always-on purpose string', () => {
+    // Reviewed by a person against a screen recording. The disclosure
+    // screens carry the full sentence; this is the system prompt's copy and
+    // still has to name why it is always.
+    const location = configured.find(([name]) => name === 'expo-location');
+    const always = location![1].locationAlwaysAndWhenInUsePermission as string;
+    expect(always).toMatch(/closed|background|all the time/i);
   });
 });
 
