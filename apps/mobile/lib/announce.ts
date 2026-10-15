@@ -60,10 +60,14 @@ export function speak(line: string, language: string | null | undefined): void {
   const text = (line ?? '').trim();
   if (!text) return;
 
+  // Resolved once so the error path can name it and fall back from it.
+  const tag = VOICE_LANGUAGE[language ?? ''] ?? 'en-IN';
+  const base = tag.split('-')[0] ?? tag;
+
   try {
     Speech.stop();
     Speech.speak(text, {
-      language: VOICE_LANGUAGE[language ?? ''] ?? 'en-IN',
+      language: tag,
       // Whatever this phone is set to, defaulting to `slow` — 0.7.
       //
       // A setting rather than a constant because the right answer is not the
@@ -84,13 +88,35 @@ export function speak(line: string, language: string | null | undefined): void {
       // phone.
       rate: speechRate(playback().speechSpeed),
       onError: () => {
-        // A language with no installed voice. Android falls back to its
-        // default engine, which is wrong for Hindi and Telugu and still
-        // better than silence — and when it cannot, this is where it ends.
+        // This used to be where a silent announcement ended, with nothing
+        // written down. "The voice is silent" was then indistinguishable
+        // from "the feature is off", "the volume is down" and "this phone
+        // has no voice for en-IN" — four different problems with one
+        // symptom and no way to tell them apart from outside.
+        //
+        // So it says so, and then tries once more with the bare language.
+        // A phone with an English engine but no `en-IN` locale is the
+        // common Indian device, and `en` reaches the same voice.
+        // eslint-disable-next-line no-console
+        console.warn(`[announce] no voice for ${tag}; retrying with ${base}`);
+        if (base === tag) return;
+        try {
+          Speech.speak(text, {
+            language: base,
+            rate: speechRate(playback().speechSpeed),
+            onError: () => {
+              // eslint-disable-next-line no-console
+              console.warn(`[announce] no voice for ${base} either; staying silent`);
+            },
+          });
+        } catch {
+          // The engine went away between the two calls.
+        }
       },
     });
   } catch {
-    // The engine was unavailable. The notification is still there.
+    // eslint-disable-next-line no-console
+    console.warn('[announce] speech engine unavailable');
   }
 }
 

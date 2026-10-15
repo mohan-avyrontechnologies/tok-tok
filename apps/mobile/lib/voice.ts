@@ -56,6 +56,17 @@ export interface VoiceFlow {
   level: number;
   elapsedMs: number;
   routing: Routing | null;
+  /**
+   * What was heard, available the moment the recogniser answers.
+   *
+   * Held on the flow rather than in a local inside `finish`, so the sheet can
+   * show the words while the model is still working out who they are for.
+   * Those are two external calls in sequence — a couple of seconds each — and
+   * until now both of them were spent staring at a spinner, which made the
+   * pipeline feel like the sum of its parts rather than the half of it
+   * anybody is waiting on.
+   */
+  transcript: string | null;
   /** Chosen recipient per spoken name, for the ambiguous case. */
   chosen: Record<string, string>;
   undoLeft: number;
@@ -85,6 +96,7 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
   const [level, setLevel] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [routing, setRouting] = useState<Routing | null>(null);
+  const [transcript, setTranscript] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [undoLeft, setUndoLeft] = useState(0);
   const [deliveredTo, setDeliveredTo] = useState<string[]>([]);
@@ -130,6 +142,9 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     setLevel(0);
     setElapsedMs(0);
     setRouting(null);
+    // Cleared with everything else, so a second utterance never shows the
+    // first one's words while the new ones are still being heard.
+    setTranscript(null);
     setChosen({});
     setUndoLeft(0);
     setDeliveredTo([]);
@@ -243,6 +258,12 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     } as unknown as Blob);
 
     let heard: Transcript;
+    // Per-stage timings, because "the voice pipeline is slow" is two
+    // sequential external calls and only one of them can be the slow one.
+    // Logged rather than reported: `adb logcat -s ReactNativeJS | grep
+    // "\[voice\]"` gives real numbers off a real phone on a real network,
+    // which is the only place this can honestly be measured.
+    const startedAt = Date.now();
     try {
       const result = await api.POST('/v1/ai/transcribe', {
         body: {} as never,
@@ -268,6 +289,10 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
       return;
     }
 
+    const heardAt = Date.now();
+    // eslint-disable-next-line no-console
+    console.log(`[voice] transcribe ${heardAt - startedAt}ms`);
+
     const english = heard.text.trim();
     if (!english) {
       setStage('idle');
@@ -276,6 +301,13 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     }
 
     // --- who is it for ---
+    //
+    // Published before the second call starts, not after it finishes. The
+    // words are already known and they are the thing the speaker wants to
+    // check — a misheard name is visible here, seconds earlier than it used
+    // to be, and the wait for the model happens with something to read
+    // rather than with a spinner.
+    setTranscript(english);
     setStage('analysing');
     let next: Routing;
     try {
@@ -295,6 +327,9 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
       setError('Could not reach Tok-Tok. Check your connection.');
       return;
     }
+
+    // eslint-disable-next-line no-console
+    console.log(`[voice] route ${Date.now() - heardAt}ms`);
 
     setRouting(next);
     // Pre-select the leading candidate so an ambiguous result is one tap from
@@ -398,6 +433,7 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     level,
     elapsedMs,
     routing,
+    transcript,
     chosen,
     undoLeft,
     deliveredTo,

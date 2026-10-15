@@ -114,18 +114,47 @@ export function VoiceSheet({
         )}
 
         {(flow.stage === 'transcribing' || flow.stage === 'analysing') && (
-          <Working
-            label={
-              flow.stage === 'transcribing'
-                ? 'Making out the words…'
-                : 'Working out who this is for…'
-            }
-            detail={
-              flow.stage === 'transcribing'
-                ? 'Your recording is being read.'
-                : 'Matching the names you said against your contacts.'
-            }
-          />
+          <View style={{ gap: theme.space[4] }}>
+            <Working
+              label={
+                flow.stage === 'transcribing'
+                  ? 'Making out the words…'
+                  : 'Working out who this is for…'
+              }
+              detail={
+                flow.stage === 'transcribing'
+                  ? 'Your recording is being read.'
+                  : 'Matching the names you said against your contacts.'
+              }
+            />
+
+            {/* The words, as soon as they exist.
+
+                These two stages are sequential calls to two different
+                models, a couple of seconds each, and until now both were
+                spent on a spinner — so the pipeline felt like the sum of
+                its parts. The transcript is known at the end of the first
+                one, and it is the thing the speaker actually wants to
+                check: a misheard name shows here, seconds before the
+                routing card would have shown it. */}
+            {flow.transcript && (
+              <View
+                style={{
+                  padding: theme.space[4],
+                  borderRadius: theme.radius.md,
+                  backgroundColor: theme.color.surfaceRaised,
+                  gap: theme.space[1],
+                }}
+              >
+                <Text style={[typeScale.label, { color: theme.color.inkMid }]}>
+                  What you said
+                </Text>
+                <Text style={[typeScale.body, { color: theme.color.ink }]}>
+                  {flow.transcript}
+                </Text>
+              </View>
+            )}
+          </View>
         )}
 
         {(flow.stage === 'deciding' || flow.stage === 'sending') && flow.routing && (
