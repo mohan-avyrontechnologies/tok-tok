@@ -1,5 +1,6 @@
 package com.toktok.announcespeaker
 
+import android.util.Log
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.service.ExpoFirebaseMessagingService
 
@@ -44,6 +45,11 @@ import expo.modules.notifications.service.ExpoFirebaseMessagingService
 class ToktokMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
     val data = remoteMessage.data
+
+    // Logged before the branch, so a capture shows the push arriving even
+    // when it turns out not to be ours. "Did the data-only push arrive" was
+    // a question nothing on the phone could answer.
+    Log.i("AnnounceSpeaker", "push received: speak=${data[KEY_SPEAK] ?: "0"} keys=${data.keys}")
 
     if (data[KEY_SPEAK] == "1") {
       // Ours alone, and it draws nothing. Deliberately not delegated: this

@@ -99,11 +99,11 @@ class AnnounceSpeakerModule : Module() {
     try {
       val ready = java.util.concurrent.CountDownLatch(1)
       var status = TextToSpeech.ERROR
+      // Named rather than defaulted — see `TtsEngines`. On a Galaxy the
+      // default is Samsung TTS, which refuses third-party callers outright.
+      val wanted = TtsEngines.preferred(context)
       engine =
-        TextToSpeech(context) {
-          status = it
-          ready.countDown()
-        }
+        TextToSpeech(context, { status = it; ready.countDown() }, wanted)
       // Bounded, because an engine that never calls back would otherwise hang
       // a settings screen.
       //
@@ -147,17 +147,36 @@ class AnnounceSpeakerModule : Module() {
             answer != TextToSpeech.LANG_NOT_SUPPORTED
         }
 
-      // Said out loud in the log, because this answer decides which channel
-      // the server sends on and getting it wrong is an announcement nobody
-      // hears. "It reported false" was previously indistinguishable from
-      // "it was never asked".
+      // Said out loud, because this answer decides which channel the server
+      // sends on, and getting it wrong is an announcement nobody hears.
+      // "It reported false" used to be indistinguishable from "it was never
+      // asked".
       android.util.Log.i(
         "AnnounceSpeaker",
-        "engine ok; voices for ${if (spoken.isEmpty()) "none of en-IN/hi-IN/te-IN" else spoken.joinToString()}",
+        "engine=${wanted ?: "default"} init=ok " +
+          "voices=${if (spoken.isEmpty()) "none of en-IN/hi-IN/te-IN" else spoken.joinToString()}",
       )
 
+      // An engine that initialised can speak. That is the claim now, and the
+      // language list is reported alongside rather than gating it.
+      //
+      // It used to gate, and that is what silenced this phone. `onInit` came
+      // back SUCCESS on a Galaxy with Google TTS bound and working, and
+      // `isLanguageAvailable` still answered "no" for all three tags —
+      // whether because the voice metadata had not loaded a few milliseconds
+      // after init, or because only `en-US` data was installed. Either way
+      // the phone reported "I cannot speak", the server believed it, and the
+      // whole native path was never invoked: no silent channel, no data-only
+      // push, no service, no `speak()`. The clip played, which is exactly
+      // what was reported with the switch turned on.
+      //
+      // Claiming the capability is safe here in a way it would not have been
+      // before, and the reason is the service: `startSpeaking` falls back to
+      // the bundled clip when the engine fails or has no voice, so the worst
+      // case of being wrong is the nameless clip — the same sound the phone
+      // was making anyway — rather than silence.
       return mapOf(
-        "available" to spoken.isNotEmpty(),
+        "available" to true,
         "reason" to if (spoken.isEmpty()) "no_voice" else "ok",
         "languages" to spoken,
       )

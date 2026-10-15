@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 
@@ -124,6 +125,7 @@ class AnnounceSpeakerService : Service() {
       // announcement switch — that is the server's — but a local kill switch
       // that defaults to off, so an upgrade does not start talking before
       // the app has run once.
+      Log.i(TAG, "declined: the app has not enabled speaking on this phone")
       return false
     }
 
@@ -139,6 +141,7 @@ class AnnounceSpeakerService : Service() {
       if (filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
         filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
       ) {
+        Log.i(TAG, "declined: Do Not Disturb (filter=$filter)")
         return false
       }
     }
@@ -146,11 +149,15 @@ class AnnounceSpeakerService : Service() {
     // A silenced or vibrate-only phone. The clip was a notification sound, so
     // this was handled for it; speech on a muted phone in a meeting is the
     // single worst thing this feature could do.
-    if (audio != null && audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return false
+    if (audio != null && audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+      Log.i(TAG, "declined: ringer is silent or vibrate (mode=${audio.ringerMode})")
+      return false
+    }
 
     // Notification volume at zero, which is most phones in a meeting and is
     // not the same question as the ringer mode.
     if (audio != null && audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) <= 0) {
+      Log.i(TAG, "declined: notification volume is zero")
       return false
     }
 
@@ -160,6 +167,7 @@ class AnnounceSpeakerService : Service() {
     if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val channel = manager.getNotificationChannel(SILENT_CHANNEL)
       if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+        Log.i(TAG, "declined: the announcement channel is switched off")
         return false
       }
     }
@@ -175,16 +183,32 @@ class AnnounceSpeakerService : Service() {
     // an argument.
     pendingClip = clip
 
+    // The engine is named, not defaulted — see `TtsEngines`. A Galaxy
+    // defaults to Samsung TTS, which refuses third-party callers; the
+    // framework recovers to Google TTS by itself, but it costs a failed bind
+    // and a lookup first, and this runs in a short foreground service with a
+    // hard deadline. Asking the right engine directly is one step.
+    val wanted = TtsEngines.preferred(this)
+    Log.i(TAG, "speaking via ${wanted ?: "the default engine"}")
+
     val engine =
-      TextToSpeech(this) { status ->
-        if (status != TextToSpeech.SUCCESS) {
-          // No engine at all, which is real on stripped builds and some
-          // budget devices.
-          playClip(clip)
-          return@TextToSpeech
-        }
-        if (!read(line, language)) playClip(clip)
-      }
+      TextToSpeech(
+        this,
+        { status ->
+          if (status != TextToSpeech.SUCCESS) {
+            // No engine at all, which is real on stripped builds and some
+            // budget devices.
+            Log.w(TAG, "engine init failed (status=$status); playing the clip")
+            playClip(clip)
+            return@TextToSpeech
+          }
+          if (!read(line, language)) {
+            Log.w(TAG, "no voice for '$language'; playing the clip")
+            playClip(clip)
+          }
+        },
+        wanted,
+      )
     tts = engine
   }
 
@@ -397,6 +421,9 @@ class AnnounceSpeakerService : Service() {
   }
 
   companion object {
+    /** One tag for every line this service writes, so one grep finds them. */
+    private const val TAG = "AnnounceSpeaker"
+
     private const val EXTRA_LINE = "line"
     private const val EXTRA_LANGUAGE = "language"
     private const val EXTRA_CLIP = "clip"
