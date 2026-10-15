@@ -33,7 +33,8 @@ import * as alarms from './alarms';
 import * as speaker from 'announce-speaker';
 import { loadSettings } from './app-lock-prompt';
 import { api } from './api';
-import { playback } from './playback-store';
+import { loadPlayback } from './playback-store';
+import { shouldReregister } from './push-registration';
 
 /** Matches the `platform` vocabulary the server's device table constrains. */
 const PLATFORM = Platform.OS === 'ios' ? 'ios' : 'android';
@@ -57,6 +58,25 @@ let current: string | null = null;
  * its own accord — which can be days.
  */
 let currentPrivacy = false;
+
+/**
+ * And whether this phone said it would speak announcements itself.
+ *
+ * Held for exactly the same reason as the privacy flag, and added after
+ * forgetting to. The guard below compared the token and the privacy flag
+ * only, so turning on "say the whole line with my name" called `register`,
+ * matched on both, and returned `true` having sent nothing. The server went
+ * on addressing the phone with the clip channel, the switch did nothing
+ * whatever, and the one place that could have revealed it — the device row —
+ * kept saying `speaks_natively = false`, which read as a capability problem
+ * rather than a message never sent.
+ *
+ * `null` rather than `false` so "not yet registered this process" is distinct
+ * from "registered as false". Without that distinction the first registration
+ * of a process whose answer is `false` matches the guard and is skipped,
+ * which is how a pruned device row stays pruned.
+ */
+let currentSpeaks: boolean | null = null;
 
 /**
  * Ask FCM for this installation's token.
@@ -121,7 +141,18 @@ export async function register(hideNotificationContent?: boolean): Promise<boole
   // Deliberately per-process rather than persisted. A cold start re-registers,
   // which is what repairs a row the server pruned while this device was
   // unreachable; sign-out clears it, so the next person gets their own claim.
-  if (token === current && hidden === currentPrivacy) return true;
+  // Loaded before it is read, not merely hoped to be.
+  //
+  // `register` is called from `applySession` without being awaited, and
+  // `loadPlayback` is fired at module scope the same way, so this used to be
+  // a race between a keystore read and a network call. Losing it meant
+  // reporting the default — `speakAloud: false` — regardless of what the
+  // person had chosen. Idempotent and already resolved in the common case.
+  const speaks = (await loadPlayback()).speakAloud && speaker.isAvailable();
+
+  if (!shouldReregister({ token, hidden, speaks }, { token: current, hidden: currentPrivacy, speaks: currentSpeaks })) {
+    return true;
+  }
 
   try {
     const { error } = await api.PUT('/v1/notifications/devices', {
@@ -158,7 +189,7 @@ export async function register(hideNotificationContent?: boolean): Promise<boole
         // true is what makes the server send a *silent* channel, and a silent
         // channel with a service that never ran is an announcement nobody
         // hears — so this is only ever true when somebody has asked for it.
-        speaks_natively: playback().speakAloud && speaker.isAvailable(),
+        speaks_natively: speaks,
       },
     });
     if (error) return false;
@@ -169,6 +200,9 @@ export async function register(hideNotificationContent?: boolean): Promise<boole
 
   current = token;
   currentPrivacy = hidden;
+  currentSpeaks = speaks;
+  // eslint-disable-next-line no-console
+  console.log(`[push] registered: speaks=${speaks} hidden=${hidden}`);
   return true;
 }
 
@@ -185,6 +219,7 @@ export async function unregister(): Promise<void> {
   const token = current ?? (await deviceToken());
   current = null;
   currentPrivacy = false;
+  currentSpeaks = null;
   if (!token) return;
 
   try {
