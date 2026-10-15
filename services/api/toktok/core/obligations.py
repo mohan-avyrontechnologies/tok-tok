@@ -40,6 +40,14 @@ from typing import Literal
 # --- states ---------------------------------------------------------------
 
 State = Literal[
+    # Found, and not acted on until a person says so. The agent suggests;
+    # only a confirmation makes something that can nag.
+    #
+    # Neither live nor terminal, which is a third category this machine did
+    # not have. A suggestion must never schedule a reminder — that is the
+    # whole point of the gate — and must never look finished either, because
+    # somebody has to decide about it.
+    "suggested",
     "waiting_for_response",
     "accepted",
     "promised",
@@ -51,6 +59,16 @@ State = Literal[
     "unacknowledged",
     "cancelled",
     "reassigned",
+    # The trigger fired and the task is being chased, repeatedly, until it is
+    # done or silenced. Its own state because it is the only one with a
+    # repeating cadence rather than a schedule of a few fixed touches.
+    "nagging",
+    # Explicitly not a commitment. Distinct from `completed` and from
+    # `cancelled`: nothing was done, and nothing was called off — the agent
+    # was wrong to suggest it. Kept as its own ending so "dismiss" can never
+    # be counted as "done", which is a thing a person would notice in their
+    # own list of what they finished.
+    "dismissed",
 ]
 
 #: Every state, for turning a stored string back into one.
@@ -59,16 +77,44 @@ STATES: frozenset[State] = frozenset(State.__args__)  # type: ignore[attr-define
 #: States a thing can still move out of on its own. Everything else is an
 #: ending, and an ending must not quietly acquire new reminders.
 LIVE: frozenset[State] = frozenset(
-    {"waiting_for_response", "accepted", "promised", "due_soon", "overdue"}
+    {"waiting_for_response", "accepted", "promised", "due_soon", "overdue", "nagging"}
 )
+
+#: Waiting on a person, not on a clock.
+#:
+#: Its own set rather than a member of `LIVE`, because every caller that asks
+#: "should this be swept" means `LIVE` — and a suggestion swept would be a
+#: suggestion that nags before anybody agreed to it, which is the one
+#: behaviour the confirmation gate exists to prevent.
+PROPOSED: frozenset[State] = frozenset({"suggested"})
 
 #: Endings. `abandoned` and `unacknowledged` are endings that stay *visible* —
 #: they stop nagging without pretending the work went away.
 TERMINAL: frozenset[State] = frozenset(
-    {"completed", "abandoned", "declined", "unacknowledged", "cancelled", "reassigned"}
+    {
+        "completed",
+        "abandoned",
+        "declined",
+        "unacknowledged",
+        "cancelled",
+        "reassigned",
+        "dismissed",
+    }
 )
 
+#: The endings that mean the work happened. Deliberately one element.
+#:
+#: Exists so that "how many did I finish" cannot be answered by counting
+#: everything terminal, which would count the suggestions somebody threw away.
+DONE: frozenset[State] = frozenset({"completed"})
+
 Event = Literal[
+    # The confirmation gate.
+    "confirmed",
+    "dismissed",
+    # The nag loop.
+    "triggered",
+    "snoozed",
     "assigned",
     "self_promised",
     "accepted",
@@ -86,6 +132,16 @@ Event = Literal[
 #: (from, event) -> to. Anything absent is refused, which is the point: a new
 #: event cannot quietly invent a path through the machine.
 TRANSITIONS: dict[tuple[State, Event], State] = {
+    # Out of the suggestion gate, and only these two ways.
+    #
+    # A confirmation lands in `accepted` rather than straight into `nagging`:
+    # confirming is agreeing to do the thing, not asking to be chased this
+    # second. The chasing starts when the trigger fires.
+    ("suggested", "confirmed"): "accepted",
+    ("suggested", "dismissed"): "dismissed",
+    # Finishing something that was only ever a suggestion. Somebody who does
+    # the thing and then taps Done should not have to confirm it first.
+    ("suggested", "completed"): "completed",
     ("waiting_for_response", "accepted"): "accepted",
     ("waiting_for_response", "promised"): "promised",
     ("waiting_for_response", "declined"): "declined",
@@ -104,6 +160,21 @@ TRANSITIONS: dict[tuple[State, Event], State] = {
     ("due_soon", "deadline_passed"): "overdue",
     ("overdue", "completed"): "completed",
     ("overdue", "overdue_cap_reached"): "abandoned",
+    # The trigger firing, from any state that is still waiting to be done.
+    # `nagging` is reachable from itself so a second trigger — leaving the
+    # office twice in an evening — restarts the cadence rather than being
+    # refused.
+    ("accepted", "triggered"): "nagging",
+    ("promised", "triggered"): "nagging",
+    ("due_soon", "triggered"): "nagging",
+    ("overdue", "triggered"): "nagging",
+    ("nagging", "triggered"): "nagging",
+    # And the two ways out of it. Snoozing returns it to `accepted`, which is
+    # what stops the cadence without pretending the task is finished: the
+    # trigger can fire again, and the deadline machinery still applies.
+    ("nagging", "completed"): "completed",
+    ("nagging", "snoozed"): "accepted",
+    ("nagging", "deadline_passed"): "overdue",
 }
 
 # Cancellation and reassignment are reachable from every live state, so they
@@ -210,7 +281,100 @@ class Policy:
     due_soon_within: dt.timedelta = dt.timedelta(hours=24)
 
 
+    # --- the nag loop -----------------------------------------------------
+    #
+    # Once a trigger fires, the task is chased on a repeating interval rather
+    # than on a schedule of fixed touches. Two intervals, by importance.
+    nag_interval: dt.timedelta = dt.timedelta(minutes=15)
+    urgent_nag_interval: dt.timedelta = dt.timedelta(minutes=5)
+
+    # How long a snooze buys. Twice the nag interval, so snoozing is
+    # meaningfully longer than waiting and still shorter than forgetting.
+    snooze_multiplier: int = 2
+
+    # A cap on the repeating nag, or `None` for "until it is done".
+    #
+    # `None` is what was asked for and what is shipped. It is also the setting
+    # with the sharpest edge in this file: a reminder that cannot be silenced
+    # except by finishing the task is the behaviour people want from a
+    # medication alarm and the behaviour that gets an app uninstalled when it
+    # is wrong about the task. Snoozing is the relief valve, which is why
+    # snoozing is reachable from `nagging` for every importance including
+    # medical.
+    max_nags: int | None = None
+
+
 DEFAULT_POLICY = Policy()
+
+# --- importance -----------------------------------------------------------
+
+#: How much a task is allowed to insist.
+#:
+#: Three values and not a number, because the only thing this controls is a
+#: choice between two intervals and whether quiet hours apply — and a float
+#: would invite a fourth meaning nobody defined.
+Importance = Literal["normal", "important", "medical"]
+
+IMPORTANCES: frozenset[Importance] = frozenset(Importance.__args__)  # type: ignore[attr-defined]
+
+DEFAULT_IMPORTANCE: Importance = "normal"
+
+
+def importance_of(raw: object) -> Importance:
+    """Whatever was stored or extracted, as something this module knows.
+
+    Anything unrecognised becomes `normal`. A model inventing "urgent" must
+    not produce a task that nags every five minutes and bypasses the night —
+    the quiet default is the safe direction for a value that arrives from a
+    language model.
+    """
+    if isinstance(raw, str) and raw in IMPORTANCES:
+        return raw
+    return DEFAULT_IMPORTANCE
+
+
+def nag_interval_for(importance: Importance, policy: Policy = DEFAULT_POLICY) -> dt.timedelta:
+    """How long between nags for a task of this importance."""
+    if importance in ("important", "medical"):
+        return policy.urgent_nag_interval
+    return policy.nag_interval
+
+
+def snooze_until(
+    moment: dt.datetime, importance: Importance, policy: Policy = DEFAULT_POLICY
+) -> dt.datetime:
+    """When a snoozed task starts chasing again."""
+    return moment + nag_interval_for(importance, policy) * policy.snooze_multiplier
+
+
+def ignores_quiet_hours(importance: Importance) -> bool:
+    """Whether the night applies to this task.
+
+    It does not, for `medical`, and that is a deliberate asymmetry rather than
+    an oversight. The quiet window exists so an assistant does not wake
+    somebody over a task that can wait until eight; medication and safety are
+    the category of thing that cannot, and a dose deferred to morning is the
+    reminder failing at the one job it had.
+    """
+    return importance == "medical"
+
+
+def next_nag_at(
+    *,
+    last_nag_at: dt.datetime,
+    count: int,
+    importance: Importance,
+    policy: Policy = DEFAULT_POLICY,
+) -> dt.datetime | None:
+    """When to chase again, or `None` when the cap says stop.
+
+    Measured from the last nag rather than from the trigger, so a phone that
+    was off for an hour resumes the cadence instead of firing twelve times to
+    catch up.
+    """
+    if policy.max_nags is not None and count >= policy.max_nags:
+        return None
+    return last_nag_at + nag_interval_for(importance, policy)
 
 
 def policy_for(

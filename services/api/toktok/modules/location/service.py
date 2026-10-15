@@ -348,10 +348,10 @@ class LocationService:
             message_id=share.message_id,
             conversation_id=conversation_id or await self._conversation_of(share),
             user_id=share.user_id,
-            kind=share.kind,  # type: ignore[arg-type]
+            kind=share.kind,
             expires_at=share.expires_at,
             ended_at=share.ended_at,
-            end_reason=share.end_reason,  # type: ignore[arg-type]
+            end_reason=share.end_reason,
             is_live=self._is_live(share, dt.datetime.now(dt.UTC)),
             latest=self._point_out(latest) if latest is not None else None,
         )

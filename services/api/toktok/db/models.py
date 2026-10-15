@@ -1207,6 +1207,42 @@ class Obligation(Base):
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # --- how much it is allowed to insist ---
+    # 'normal' | 'important' | 'medical'. Drives two things and no more: the
+    # gap between nags, and whether the night applies. See
+    # `core/obligations.py`.
+    importance: Mapped[str] = mapped_column(
+        String(16), default="normal", server_default="normal", nullable=False
+    )
+
+    # --- where and when it starts chasing ---
+    # 'none' | 'arrive' | 'leave' | 'time'. `none` is the common case: most
+    # tasks are a line in a list and want no notification at all.
+    trigger: Mapped[str] = mapped_column(
+        String(8), default="none", server_default="none", nullable=False
+    )
+    # The place an `arrive` or `leave` trigger watches. `SET NULL` rather than
+    # cascade: deleting a saved place must not delete the task that mentioned
+    # it — the task is still real, it has just lost its trigger, and
+    # `is_ready_to_confirm` is what notices.
+    place_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("places.id", ondelete="SET NULL")
+    )
+    # Where it applies, in the words that were used — "at home", "at the
+    # chemist". Kept even when no saved place matches, because it is what
+    # makes a suggestion recognisable, and because it is the text somebody
+    # would use to pick the place themselves.
+    place_text: Mapped[str | None] = mapped_column(Text)
+
+    # --- the nag loop ---
+    # Asleep until this instant. The one thing both triggers check, so a
+    # snooze cannot be overridden by walking through a door.
+    snoozed_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Counted per chasing episode and reset when the trigger fires again, so a
+    # task snoozed and re-triggered tomorrow is not already at its cap.
+    nag_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_nag_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
     # --- reminding ---
     # Null means nothing is scheduled: the normal state of a finished
     # obligation, and of one with no deadline to remind about.
@@ -1232,10 +1268,26 @@ class Obligation(Base):
             name="obligation_valid_kind",
         ),
         CheckConstraint(
-            "state IN ('waiting_for_response', 'accepted', 'promised', 'due_soon', "
-            "'completed', 'overdue', 'abandoned', 'declined', 'unacknowledged', "
-            "'cancelled', 'reassigned')",
+            "state IN ('suggested', 'waiting_for_response', 'accepted', 'promised', "
+            "'due_soon', 'completed', 'overdue', 'abandoned', 'declined', "
+            "'unacknowledged', 'cancelled', 'reassigned', 'nagging', 'dismissed')",
             name="obligation_valid_state",
+        ),
+        CheckConstraint(
+            "importance IN ('normal', 'important', 'medical')",
+            name="obligation_valid_importance",
+        ),
+        CheckConstraint(
+            "trigger IN ('none', 'arrive', 'leave', 'time')",
+            name="obligation_valid_trigger",
+        ),
+        # A place trigger without a place cannot fire, so it must not be
+        # storable. Enforced here as well as in `is_ready_to_confirm` because
+        # the UI check is about what to ask the person for, and this is about
+        # what the table is allowed to contain.
+        CheckConstraint(
+            "trigger NOT IN ('arrive', 'leave') OR place_id IS NOT NULL",
+            name="obligation_place_trigger_has_place",
         ),
         CheckConstraint(
             "source_kind IN ('message', 'recording', 'document')",
@@ -1246,6 +1298,10 @@ class Obligation(Base):
         Index("ix_obligations_assigner_state", "assigner_id", "state"),
         # The sweep, as cheaply as possible.
         Index("ix_obligations_due", "next_reminder_at"),
+        # The place sweep: when the phone reports a crossing, which of this
+        # person's tasks care. Leads with the place because that is what the
+        # crossing names.
+        Index("ix_obligations_place_state", "place_id", "state"),
         # Reading a message or recording twice must not produce a second
         # obligation for the same person and the same task. The same guard
         # `message_intents` already uses, applied to the thing that actually

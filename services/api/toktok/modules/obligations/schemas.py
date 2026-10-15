@@ -161,6 +161,9 @@ class ObligationEventOut(BaseModel):
 #: support conversation about whether "Unacknowledged" and "No answer" are the
 #: same thing. English by decision 7.
 STATE_LABELS: dict[str, str] = {
+    # Not "Suggested". The word has to say what is being asked of the person
+    # looking at it, and what is being asked is a decision.
+    "suggested": "Needs confirming",
     "waiting_for_response": "Waiting for reply",
     "accepted": "Accepted",
     "promised": "Promised",
@@ -172,6 +175,12 @@ STATE_LABELS: dict[str, str] = {
     "unacknowledged": "No answer",
     "cancelled": "Cancelled",
     "reassigned": "Passed on",
+    # Present tense, because this is the one state that is actively doing
+    # something to the person while they read it.
+    "nagging": "Reminding you",
+    # Deliberately not "Dismissed", which sounds like a verdict on the task.
+    # It is a verdict on the suggestion: the agent was wrong to raise it.
+    "dismissed": "Not a task",
 }
 
 
