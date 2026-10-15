@@ -73,7 +73,10 @@ export async function loadPlayback(): Promise<PlaybackSettings> {
  * no engine has no use for the setting anyway.
  */
 function mirror(): void {
-  void speaker.configure(true, speechRate(cached.speechSpeed)).catch(() => {});
+  // `enabled` is the person's choice now, not merely "JavaScript has run".
+  // Off means the native service declines every announcement, which is what
+  // leaves the system free to play the clip — see `DEFAULT_SPEAK_ALOUD`.
+  void speaker.configure(cached.speakAloud, speechRate(cached.speechSpeed)).catch(() => {});
 }
 
 /**

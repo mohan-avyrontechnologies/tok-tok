@@ -267,3 +267,37 @@ export function gateState(input: GateInput): GateState {
 
   return shouldLock(input.settings, input.leftAt, input.now) ? 'locked' : 'open';
 }
+
+/**
+ * Whether it is safe to raise the system unlock prompt right now.
+ *
+ * Its own function, and pure, because getting this wrong is not a cosmetic
+ * bug — it is an app that cannot be opened.
+ *
+ * Android's `BiometricPrompt` needs a resumed activity. The gate asked for
+ * one the instant it decided the app was locked, which is precisely the
+ * frame the activity is least likely to be resumed: reopening straight off
+ * the keyguard reports `AppState` as `active` while the window is still
+ * being handed back. The prompt was requested, never shown, and never called
+ * back — so the promise never settled, the "asking" flag never cleared, the
+ * Unlock button spun for ever, and the re-entry guard made every tap a
+ * no-op.
+ *
+ * Three conditions, all of them necessary:
+ *
+ * - the gate actually wants a prompt;
+ * - nothing is already waiting on one, because a second request while one is
+ *   pending is rejected by the platform;
+ * - the app is `active`. Not `inactive`, which on Android is the state a
+ *   half-resumed activity reports, and which is exactly the case that
+ *   produced the hang.
+ */
+export function canPromptNow(input: {
+  gate: GateState;
+  appState: 'active' | 'inactive' | 'background' | string;
+  asking: boolean;
+}): boolean {
+  if (input.gate !== 'locked') return false;
+  if (input.asking) return false;
+  return input.appState === 'active';
+}

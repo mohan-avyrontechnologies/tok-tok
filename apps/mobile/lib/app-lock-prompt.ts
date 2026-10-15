@@ -61,6 +61,38 @@ export async function deviceAuth(): Promise<DeviceAuth> {
 }
 
 /**
+ * How long to wait for the system sheet to answer before assuming it never
+ * appeared.
+ *
+ * There is a real case where `authenticateAsync` never settles, and it is the
+ * common one rather than an edge: Android's `BiometricPrompt` needs a resumed
+ * activity, and the moment this is most likely to be asked is the moment the
+ * activity is least likely to be resumed — the app being reopened straight
+ * off the keyguard, with `AppState` already reporting `active` while the
+ * window is still being handed back.
+ *
+ * The prompt is then requested, never shown, and no callback ever arrives.
+ * Nothing rejects, so a `finally` never runs and the button spins for ever —
+ * and because `unlock` refuses to re-enter while it believes a prompt is up,
+ * tapping Unlock does nothing either. The app is unopenable until it is
+ * force-stopped.
+ *
+ * Eight seconds: longer than any real person takes to touch a sensor they
+ * are already looking at, short enough to recover inside one attempt.
+ */
+export const PROMPT_TIMEOUT_MS = 8_000;
+
+/**
+ * What came back from asking.
+ *
+ * `no-answer` is the third outcome and the reason this is not a boolean. It
+ * is not a refusal — nobody said no — so it must not be treated as one: a
+ * refusal leaves the app locked and waits for the person, while no answer
+ * means the prompt never reached them and something has to try again.
+ */
+export type UnlockOutcome = 'passed' | 'refused' | 'no-answer';
+
+/**
  * Ask the person to prove who they are.
  *
  * `disableDeviceFallback: false` is the whole of the fallback requirement:
@@ -68,22 +100,46 @@ export async function deviceAuth(): Promise<DeviceAuth> {
  * fails or none is enrolled. Setting it true would mean a wet thumb locks
  * somebody out of their own messages with no way through.
  *
- * Returns whether they passed. A cancel is a failure, not an error — they
- * chose not to, and the app stays locked.
+ * A cancel is `refused`, not an error — they chose not to, and the app stays
+ * locked.
  */
-export async function promptUnlock(reason: string): Promise<boolean> {
+export async function promptUnlock(reason: string): Promise<UnlockOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await LocalAuthentication.authenticateAsync({
-      promptMessage: reason,
-      // Shown on the system sheet's fallback button on the platforms that
-      // render one. Left to the system elsewhere.
-      fallbackLabel: 'Use PIN',
-      disableDeviceFallback: false,
-      cancelLabel: 'Cancel',
-    });
-    return result.success;
-  } catch {
-    return false;
+    const answer = await Promise.race([
+      LocalAuthentication.authenticateAsync({
+        promptMessage: reason,
+        // Shown on the system sheet's fallback button on the platforms that
+        // render one. Left to the system elsewhere.
+        fallbackLabel: 'Use PIN',
+        disableDeviceFallback: false,
+        cancelLabel: 'Cancel',
+      }),
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), PROMPT_TIMEOUT_MS);
+      }),
+    ]);
+
+    if (answer === 'timeout') {
+      // Tell the native side to let go. Without this the un-shown prompt is
+      // still pending, and the next `authenticateAsync` is rejected as a
+      // concurrent request — so the retry fails for a reason that looks
+      // nothing like the original problem.
+      await LocalAuthentication.cancelAuthenticate().catch(() => {});
+      // eslint-disable-next-line no-console
+      console.warn('[app-lock] the unlock prompt never answered; will retry');
+      return 'no-answer';
+    }
+
+    return answer.success ? 'passed' : 'refused';
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.warn(`[app-lock] unlock prompt failed: ${String(error)}`);
+    // An exception *is* an answer: the platform refused the request rather
+    // than losing it, so a retry on the next resume is the right move.
+    return 'no-answer';
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 

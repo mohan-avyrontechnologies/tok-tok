@@ -62,14 +62,41 @@ export const RING_MINUTES: readonly RingMinutes[] = [1, 2, 5];
 export const DEFAULT_SPEECH_SPEED: SpeechSpeed = 'slow';
 export const DEFAULT_RING_MINUTES: RingMinutes = 5;
 
+/**
+ * Whether this phone reads the whole announcement aloud itself.
+ *
+ * Default **off**, and that default is the decision rather than caution.
+ *
+ * Speaking aloud with the app closed means the server sends the notification
+ * on a *silent* channel, because the sound is no longer the system's job —
+ * the native service owns it so the line is not said twice over itself. The
+ * trade is the part that bit: when the service does not run, nothing makes a
+ * sound at all. The clip is gone, and there is no fallback, because the
+ * silence was on purpose.
+ *
+ * And "does not run" is common on exactly the phones this ships to. The
+ * service is woken by a data-only push, and Samsung's battery management
+ * puts apps to "deep sleep" and drops those while still drawing the tray
+ * notification from the other push — which no app code is needed for. The
+ * result is a banner with no sound, every time, open or closed, with nothing
+ * anywhere saying why.
+ *
+ * So the default is the path that cannot fail that way: the bundled clip,
+ * played by the system, which is audible whenever the phone is. Turning this
+ * on buys the name and the full sentence, and costs the guarantee.
+ */
+export const DEFAULT_SPEAK_ALOUD = false;
+
 export interface PlaybackSettings {
   speechSpeed: SpeechSpeed;
   ringMinutes: RingMinutes;
+  speakAloud: boolean;
 }
 
 export const DEFAULT_PLAYBACK: PlaybackSettings = {
   speechSpeed: DEFAULT_SPEECH_SPEED,
   ringMinutes: DEFAULT_RING_MINUTES,
+  speakAloud: DEFAULT_SPEAK_ALOUD,
 };
 
 /** The rate to hand `expo-speech`, for a setting that may be anything. */
@@ -108,6 +135,7 @@ export function parsePlayback(raw: string | null | undefined): PlaybackSettings 
   const record = parsed as Record<string, unknown>;
   const speed = record.speechSpeed;
   const minutes = record.ringMinutes;
+  const aloud = record.speakAloud;
 
   return {
     speechSpeed: SPEECH_SPEEDS.includes(speed as SpeechSpeed)
@@ -116,5 +144,9 @@ export function parsePlayback(raw: string | null | undefined): PlaybackSettings 
     ringMinutes: (RING_MINUTES as readonly unknown[]).includes(minutes)
       ? (minutes as RingMinutes)
       : DEFAULT_RING_MINUTES,
+    // Only a stored `true` turns it on. Anything else — absent, because this
+    // build is newer than the saved settings; or junk — is the clip, which
+    // is the answer that makes a sound.
+    speakAloud: aloud === true,
   };
 }

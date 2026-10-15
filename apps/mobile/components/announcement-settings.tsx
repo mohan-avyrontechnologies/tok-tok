@@ -39,6 +39,7 @@ import {
   type SpeechSpeed,
 } from '@/lib/playback';
 import { playback, savePlayback } from '@/lib/playback-store';
+import { register } from '@/lib/push';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 export function AnnouncementSettings() {
@@ -59,6 +60,11 @@ export function AnnouncementSettings() {
    * settings would make a local change look like it needs the network.
    */
   const [speed, setSpeed] = useState<SpeechSpeed>(() => playback().speechSpeed);
+  const [aloud, setAloud] = useState<boolean>(() => playback().speakAloud);
+  // Whether the switch is worth showing at all. A phone with no voice for any
+  // of the three languages cannot read anything, and offering the choice
+  // would be offering a switch whose only effect is to stop the clip.
+  const [speaksAvailable] = useState(() => speaker.isAvailable());
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -240,6 +246,39 @@ export function AnnouncementSettings() {
           just reported on. */}
       {enabled && sound === null && (
         <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{VOLUME_CAVEAT}</Text>
+      )}
+
+      {/* Reading the line aloud with the app closed, which is a trade and is
+          off by default. The caption says what it costs, because the cost is
+          invisible and lands as "announcements stopped working". */}
+      {speaksAvailable && (
+        <View style={{ gap: theme.space[2], opacity: enabled ? 1 : 0.5 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[3] }}>
+            <Text style={[typeScale.body, { color: theme.color.ink, flex: 1 }]}>
+              Say the whole line, with your name
+            </Text>
+            <Switch
+              value={aloud}
+              disabled={!enabled}
+              onValueChange={(next) => {
+                setAloud(next);
+                void (async () => {
+                  await savePlayback({ speakAloud: next });
+                  // The server decides which channel to send on from what
+                  // this device last reported, so the choice has to be
+                  // reported before the next announcement rather than at the
+                  // next launch.
+                  await register();
+                })();
+              }}
+            />
+          </View>
+          <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+            {aloud
+              ? 'Tok-Tok reads the announcement itself, so it can say your name. Some phones — Samsung especially — stop apps running in the background, and when that happens the announcement is silent. Turn this off to go back to the recording, which the phone plays itself.'
+              : 'Announcements play a short recording, which your phone plays itself and is the most reliable. It cannot say your name. Turn this on to have Tok-Tok read the whole line instead.'}
+          </Text>
+        </View>
       )}
 
       {/* Speed. On this phone, and only for the spoken line — see the

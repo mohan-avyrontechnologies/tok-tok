@@ -80,14 +80,22 @@ export function LocationShareSheet({
           return;
         }
 
+        // Both branches show what actually went wrong.
+        //
+        // They used to show one invented sentence each — "Could not get a
+        // location just now" and "Could not start sharing. Check that
+        // location is allowed" — for any of three unrelated failures. Both
+        // were wrong: the real answer was a 422 from the server, and the
+        // advice to check permissions was advice to look in the one place
+        // where nothing was wrong.
         if (what.kind === 'pin') {
-          const ok = await sharePin(conversationId);
-          if (!ok) {
-            setProblem('Could not get a location just now. Try again in a moment.');
+          const { why } = await sharePin(conversationId);
+          if (why !== null) {
+            setProblem(why);
             return;
           }
         } else {
-          const state = await startLive({
+          const { state, why } = await startLive({
             conversationId,
             duration: what.duration,
             notification: {
@@ -98,7 +106,7 @@ export function LocationShareSheet({
             },
           });
           if (state.status !== 'sharing') {
-            setProblem('Could not start sharing. Check that location is allowed and try again.');
+            setProblem(why ?? 'Could not start sharing.');
             return;
           }
         }

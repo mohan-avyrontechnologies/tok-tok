@@ -33,6 +33,7 @@ import * as alarms from './alarms';
 import * as speaker from 'announce-speaker';
 import { loadSettings } from './app-lock-prompt';
 import { api } from './api';
+import { playback } from './playback-store';
 
 /** Matches the `platform` vocabulary the server's device table constrains. */
 const PLATFORM = Platform.OS === 'ios' ? 'ios' : 'android';
@@ -152,7 +153,12 @@ export async function register(hideNotificationContent?: boolean): Promise<boole
         // keeps the clip channel, which is nameless and is what every build
         // before this did. A wrong true is a silent channel with nothing to
         // fill it.
-        speaks_natively: speaker.isAvailable(),
+        //
+        // And the person's own choice, not just the capability. Reporting
+        // true is what makes the server send a *silent* channel, and a silent
+        // channel with a service that never ran is an announcement nobody
+        // hears — so this is only ever true when somebody has asked for it.
+        speaks_natively: playback().speakAloud && speaker.isAvailable(),
       },
     });
     if (error) return false;

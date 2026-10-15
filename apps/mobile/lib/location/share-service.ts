@@ -131,14 +131,17 @@ export interface StartOptions {
  * rejected; one that exists on the server and is not yet being fed simply
  * shows its first position, which is exactly what a pin looks like.
  */
-export async function startLive(options: StartOptions): Promise<ShareState> {
+export async function startLive(
+  options: StartOptions,
+): Promise<{ state: ShareState; why: string | null }> {
   // Stop anything already running. Two live shares at once is not a feature,
   // and the second would orphan the first on everybody else's map.
   const existing = await currentShare();
   if (existing.status === 'sharing') await stop('stopped');
 
-  const fix = (await currentFix()) ?? (await cachedFix());
-  if (fix === null) return IDLE;
+  const attempt = await currentFix();
+  const fix = attempt.ok ? attempt.value : await cachedFix();
+  if (fix === null) return { state: IDLE, why: attempt.ok ? null : attempt.why };
 
   const { data, error } = await api.POST('/v1/location/shares', {
     body: {
@@ -150,7 +153,11 @@ export async function startLive(options: StartOptions): Promise<ShareState> {
       minutes: minutesOf(options.duration),
     },
   });
-  if (error || !data) return IDLE;
+  // The server's own words. This is the half that was invisible: a 422 here
+  // reported as "could not start sharing" sent an entire investigation at
+  // permissions and foreground services, when what the server actually said
+  // was "That message has no file attached."
+  if (error || !data) return { state: IDLE, why: serverSaid(error) };
 
   const startedAtMs = Date.now();
   await writeStored({
@@ -165,22 +172,37 @@ export async function startLive(options: StartOptions): Promise<ShareState> {
   });
 
   const started = await startLiveUpdates(options.notification);
-  if (!started) {
+  if (!started.ok) {
     // Permission withdrawn between the check and the call, or the platform
     // refused the service. Ending it rather than leaving a share that
     // publishes nothing — a marker frozen at one position for an hour is
     // worse than one that says it stopped.
     await stop('permission_lost');
-    return IDLE;
+    return { state: IDLE, why: started.why };
   }
 
-  return stateFromStored(await readStored());
+  return { state: stateFromStored(await readStored()), why: null };
 }
 
-/** Drop a single pin. No background work, no notification, nothing to stop. */
-export async function sharePin(conversationId: string): Promise<boolean> {
-  const fix = (await cachedFix()) ?? (await currentFix());
-  if (fix === null) return false;
+/**
+ * Drop a single pin. No background work, no notification, nothing to stop.
+ *
+ * Returns the reason on failure rather than `false`, because there are three
+ * of them — no fix, the platform refusing, the server refusing — and they
+ * have three different fixes. Collapsing them into one boolean is what made
+ * a server-side validation error read as "could not get a location".
+ */
+export async function sharePin(conversationId: string): Promise<{ why: string | null }> {
+  const cached = await cachedFix();
+  let fix = cached;
+  let why: string | null = null;
+
+  if (fix === null) {
+    const attempt = await currentFix();
+    if (attempt.ok) fix = attempt.value;
+    else why = attempt.why;
+  }
+  if (fix === null) return { why: why ?? 'No position available right now.' };
 
   const { error } = await api.POST('/v1/location/shares', {
     body: {
@@ -191,7 +213,21 @@ export async function sharePin(conversationId: string): Promise<boolean> {
       accuracy_m: Number.isFinite(fix.accuracyM) ? fix.accuracyM : undefined,
     },
   });
-  return !error;
+  return { why: error ? serverSaid(error) : null };
+}
+
+/**
+ * What the server said, if it said anything legible.
+ *
+ * The API returns `{code, message}` on a refusal and the message is written
+ * for a person, so showing it is better than any sentence invented here —
+ * and when it is missing, saying so is better than blaming the phone.
+ */
+function serverSaid(error: unknown): string {
+  const body = error as { message?: unknown; code?: unknown } | null;
+  if (typeof body?.message === 'string' && body.message.trim()) return body.message;
+  if (typeof body?.code === 'string') return `The server refused this (${body.code}).`;
+  return 'Could not reach the server. Check your connection and try again.';
 }
 
 /**

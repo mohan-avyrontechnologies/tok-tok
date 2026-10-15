@@ -51,6 +51,14 @@ from toktok.modules.messages.schemas import (
 
 log = get_logger(__name__)
 
+#: The message types whose content is a file somebody uploaded.
+#:
+#: Listed rather than derived as "not text", which is how a location message
+#: came to be required to have an attachment. A new type now has to say which
+#: of the three kinds it is, and the default — neither text nor a file — is
+#: the one that requires nothing.
+CARRIES_A_FILE: frozenset[str] = frozenset({"image", "file", "voice"})
+
 MAX_BODY_LENGTH = 8000
 MAX_PAGE_SIZE = 200
 
@@ -97,6 +105,20 @@ class MessageService:
 
         attachments = attachments or []
 
+        # Branched on what a type's content actually *is*, which is three
+        # answers and not two.
+        #
+        # This used to be `text` against everything else, with everything else
+        # required to have a file. That held for exactly as long as every
+        # non-text message was a media message. A location message has no body
+        # and no file — the coordinates are the content, and they live in the
+        # share row — so sharing a location failed with "That message has no
+        # file attached.", on the server, for every pin and every live share.
+        #
+        # The symptom on the phone was "Could not get location just now",
+        # which is the client's message for a failed POST, and which sent the
+        # entire investigation at permissions, precise location and the
+        # foreground service. None of those were involved.
         if message_type == "text":
             cleaned = (body or "").strip()
             if not cleaned:
@@ -104,7 +126,7 @@ class MessageService:
             if len(cleaned) > MAX_BODY_LENGTH:
                 raise ValidationError(f"Messages are limited to {MAX_BODY_LENGTH:,} characters.")
             body = cleaned
-        else:
+        elif message_type in CARRIES_A_FILE:
             # A media message with nothing attached is a message with nothing
             # in it — a caption alone does not make it a picture.
             if not attachments:
@@ -115,6 +137,14 @@ class MessageService:
             body = (body or "").strip() or None
             if body is not None and len(body) > MAX_BODY_LENGTH:
                 raise ValidationError(f"Captions are limited to {MAX_BODY_LENGTH:,} characters.")
+        else:
+            # A type whose content is a row somewhere else: `location` now,
+            # and `system`, whose body is built from `meta` by the client.
+            # Nothing to validate and nothing to require — but any body that
+            # did arrive is still bounded, because the column is.
+            body = (body or "").strip() or None
+            if body is not None and len(body) > MAX_BODY_LENGTH:
+                raise ValidationError(f"Messages are limited to {MAX_BODY_LENGTH:,} characters.")
 
         if message_type == "voice" and voice is None:
             raise ValidationError("A voice message needs its duration.")

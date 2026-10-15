@@ -81,6 +81,7 @@ describe('reading whatever was on disk', () => {
     expect(parsePlayback('{"speechSpeed":"fast","ringMinutes":2}')).toEqual({
       speechSpeed: 'fast',
       ringMinutes: 2,
+      speakAloud: false,
     });
   });
 
@@ -107,10 +108,12 @@ describe('reading whatever was on disk', () => {
     expect(parsePlayback('{"speechSpeed":"normal"}')).toEqual({
       speechSpeed: 'normal',
       ringMinutes: DEFAULT_RING_MINUTES,
+      speakAloud: false,
     });
     expect(parsePlayback('{"ringMinutes":1}')).toEqual({
       speechSpeed: DEFAULT_SPEECH_SPEED,
       ringMinutes: 1,
+      speakAloud: false,
     });
   });
 
@@ -118,5 +121,51 @@ describe('reading whatever was on disk', () => {
     // JSON makes this easy to get wrong, and `5` and `"5"` would otherwise
     // behave differently on the same screen.
     expect(parsePlayback('{"ringMinutes":"5"}').ringMinutes).toBe(DEFAULT_RING_MINUTES);
+  });
+});
+
+/**
+ * Reading the line aloud, which is off until somebody asks for it.
+ *
+ * The default is the whole point. Reporting this as on makes the server send
+ * a *silent* notification channel, because the native service is supposed to
+ * own the sound — and when that service does not run, nothing makes a sound
+ * at all. On the phones this ships to, "does not run" is ordinary: Samsung
+ * deep-sleeps background apps and drops the data-only push that wakes it,
+ * while still drawing the tray notification from the other push, which needs
+ * no app code. Banner, no sound, open or closed, with nothing saying why.
+ *
+ * So a value that is anything other than a stored `true` has to come back
+ * false, and these pin each way that can happen.
+ */
+describe('parsePlayback: speakAloud', () => {
+  it('is off when nothing has been stored', () => {
+    expect(parsePlayback(null).speakAloud).toBe(false);
+  });
+
+  it('is off for settings written before the choice existed', () => {
+    // The upgrade path. Every phone that already has settings on disk takes
+    // this branch, and every one of them must land on the audible default.
+    expect(parsePlayback(JSON.stringify({ speechSpeed: 'slow', ringMinutes: 5 })).speakAloud).toBe(
+      false,
+    );
+  });
+
+  it('is on only when it was stored as true', () => {
+    expect(parsePlayback(JSON.stringify({ speakAloud: true })).speakAloud).toBe(true);
+  });
+
+  it('is off for a truthy value that is not true', () => {
+    // A half-written file, or a future build storing a string. Neither is
+    // consent, and `Boolean("false")` is the bug this forecloses.
+    for (const junk of ['true', 1, {}, [], 'yes']) {
+      expect(parsePlayback(JSON.stringify({ speakAloud: junk })).speakAloud).toBe(false);
+    }
+  });
+
+  it('leaves the other settings alone', () => {
+    const parsed = parsePlayback(JSON.stringify({ speechSpeed: 'fast', ringMinutes: 1 }));
+    expect(parsed.speechSpeed).toBe('fast');
+    expect(parsed.ringMinutes).toBe(1);
   });
 });

@@ -62,6 +62,61 @@ export const LIVE_DISTANCE_FILTER_M = 50;
 /** And how long before one regardless, so a stationary share stays alive. */
 export const LIVE_INTERVAL_MS = 20_000;
 
+/**
+ * How long to wait for a one-shot fix before giving up on it.
+ *
+ * `getCurrentPositionAsync` takes no timeout — `LocationOptions` carries
+ * `accuracy`, `mayShowUserSettingsDialog`, `timeInterval` and
+ * `distanceInterval`, and nothing else — so without a race of our own it
+ * waits as long as the platform does. Indoors that is indefinite, and the
+ * symptom is a sheet with a spinner and no outcome.
+ *
+ * Twelve seconds is long enough for a cold network fix and short enough that
+ * somebody is still holding the phone when the answer arrives.
+ */
+export const FIX_TIMEOUT_MS = 12_000;
+
+/** The outcome of something that talks to the platform. */
+export type Attempt<T> = { ok: true; value: T } | { ok: false; why: string };
+
+/**
+ * What went wrong, in a sentence, from whatever the platform threw.
+ *
+ * Pure and exported so it can be tested, because every one of these used to
+ * be an empty `catch`. Three bare catches in this file turned "location
+ * services are switched off", "this phone has no fix right now" and "the
+ * foreground service was refused" into one `null`, which the sheet reported
+ * as "Could not get a location just now" — a sentence that was wrong about
+ * the cause every time the cause was not that.
+ *
+ * `expo-location` raises a coded error, and the code is the part worth
+ * keeping: it is what separates the fixable from the transient.
+ */
+export function describeLocationError(error: unknown): string {
+  const coded = error as { code?: unknown; message?: unknown } | null;
+  const code = typeof coded?.code === 'string' ? coded.code : null;
+  const message = typeof coded?.message === 'string' ? coded.message : String(error);
+
+  switch (code) {
+    case 'E_LOCATION_SERVICES_DISABLED':
+      return 'Location is switched off on this phone.';
+    case 'E_LOCATION_SETTINGS_UNSATISFIED':
+      return 'This phone’s location mode is too low for a fix. Turn on high accuracy.';
+    case 'E_LOCATION_UNAUTHORIZED':
+    case 'E_NO_PERMISSIONS':
+      return 'Tok-Tok is not allowed to use your location.';
+    case 'E_LOCATION_UNAVAILABLE':
+      return 'No position available right now — try again near a window or outside.';
+    case 'E_TASK_NOT_FOUND':
+      // Its own sentence, because it means the background task was not
+      // defined before this ran — a wiring bug in the app rather than
+      // anything the person can fix. See `live-share-task.ts`.
+      return 'This build cannot share live location (background task missing).';
+    default:
+      return code ? `${code}: ${message}` : message;
+  }
+}
+
 /** Translate the platform's two answers into our one. */
 export function toGrant(
   foreground: Location.PermissionStatus,
@@ -151,17 +206,59 @@ function toFix(location: Location.LocationObject): Fix {
  * For dropping a pin, where the cost of a single GPS wake is worth paying
  * for a coordinate somebody is about to send to another person.
  */
-export async function currentFix(): Promise<Fix | null> {
+export async function currentFix(): Promise<Attempt<Fix>> {
   try {
-    const location = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Balanced,
-    });
-    return toFix(location);
-  } catch {
-    // No fix available — indoors with services flaky, or a permission
-    // revoked between the check and the call. The caller shows a message;
-    // there is nothing to retry automatically.
-    return null;
+    const location = await withTimeout(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      FIX_TIMEOUT_MS,
+    );
+
+    if (location === TIMED_OUT) {
+      // Not a failure yet. A phone that cannot get a fresh fix very often
+      // still has a usable recent one, and for a pin somebody is about to
+      // send, a position from two minutes ago is the right answer rather
+      // than an apology.
+      const recent = await Location.getLastKnownPositionAsync({ maxAge: 5 * 60_000 });
+      if (recent) {
+        // eslint-disable-next-line no-console
+        console.log('[location] fresh fix timed out; using a recent one');
+        return { ok: true, value: toFix(recent) };
+      }
+      return {
+        ok: false,
+        why: 'Waited 12 seconds for a position and got none. Try again outside or near a window.',
+      };
+    }
+
+    return { ok: true, value: toFix(location) };
+  } catch (error) {
+    const why = describeLocationError(error);
+    // eslint-disable-next-line no-console
+    console.warn(`[location] currentFix failed: ${why}`);
+    return { ok: false, why };
+  }
+}
+
+const TIMED_OUT = Symbol('timed-out');
+
+/**
+ * Race a promise against the clock.
+ *
+ * The timer is cleared on both paths. A pending `setTimeout` keeps the JS
+ * context awake, which on a phone is the difference between a feature that
+ * costs nothing when idle and one that turns up in battery settings.
+ */
+async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -176,7 +273,12 @@ export async function cachedFix(maxAgeMs = 60_000): Promise<Fix | null> {
   try {
     const location = await Location.getLastKnownPositionAsync({ maxAge: maxAgeMs });
     return location ? toFix(location) : null;
-  } catch {
+  } catch (error) {
+    // Stays `null` rather than carrying a reason: every caller treats an
+    // absent cached fix as "ask properly", and there is nothing here worth
+    // telling anybody about.
+    // eslint-disable-next-line no-console
+    console.log(`[location] no cached fix: ${describeLocationError(error)}`);
     return null;
   }
 }
@@ -195,10 +297,23 @@ export interface LiveWatchOptions {
  * withdrawn between the check and the call — and the caller ends the share
  * rather than leaving one that publishes nothing.
  */
-export async function startLiveUpdates(options: LiveWatchOptions): Promise<boolean> {
+export async function startLiveUpdates(options: LiveWatchOptions): Promise<Attempt<true>> {
   try {
+    // Checked first, because the failure it catches has a completely
+    // different fix from a permission problem and used to be reported as
+    // one. `startLocationUpdatesAsync` throws `E_TASK_NOT_FOUND` when the
+    // task was never defined, and it is defined by a module-scope import in
+    // `app/_layout.tsx` — so a refactor that moves that import switches live
+    // sharing off, and the person is told to check their permissions.
+    if (!TaskManager.isTaskDefined(LIVE_SHARE_TASK)) {
+      return {
+        ok: false,
+        why: 'This build cannot share live location (background task missing).',
+      };
+    }
+
     const already = await TaskManager.isTaskRegisteredAsync(LIVE_SHARE_TASK);
-    if (already) return true;
+    if (already) return { ok: true, value: true };
 
     await Location.startLocationUpdatesAsync(LIVE_SHARE_TASK, {
       // Balanced, not BestForNavigation. Tens of metres is what a map
@@ -218,9 +333,12 @@ export async function startLiveUpdates(options: LiveWatchOptions): Promise<boole
         killServiceOnDestroy: true,
       },
     });
-    return true;
-  } catch {
-    return false;
+    return { ok: true, value: true };
+  } catch (error) {
+    const why = describeLocationError(error);
+    // eslint-disable-next-line no-console
+    console.warn(`[location] startLocationUpdates failed: ${why}`);
+    return { ok: false, why };
   }
 }
 
