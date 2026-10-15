@@ -112,14 +112,62 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       timeout: 30_000,
     });
 
+    // --- how long a message took, and where it waited ---------------------
+    //
+    // A message that arrives late is late in one of three places, and from
+    // either end they look the same: the server held it, the wire held it,
+    // or this phone had no socket when it was sent and only saw the message
+    // on the refetch that follows a reconnect.
+    //
+    // These three lines tell those apart. `held` is two server clocks and
+    // is exact. `wire` crosses to this phone's clock and so carries its
+    // skew — which is constant, so it sets a baseline, and a delay of
+    // seconds shows up as seconds above that baseline rather than as an
+    // absolute number to be trusted. `down` is the third case, and the one
+    // no payload can report: it is printed by the connect handler below.
+    //
+    //     adb logcat -s ReactNativeJS | grep "\[socket\]"
+    socket.on('message:new', (payload) => {
+      const at = Date.now();
+      const created = Date.parse(payload.created_at);
+      const emitted = payload.emitted_at ? Date.parse(payload.emitted_at) : NaN;
+      // eslint-disable-next-line no-console
+      console.log(
+        `[socket] message:new ${payload.id} held=${
+          Number.isNaN(emitted) ? '?' : `${emitted - created}ms`
+        } wire≈${Number.isNaN(emitted) ? '?' : `${at - emitted}ms`}`,
+      );
+    });
+
+    // When the socket went away, so the connect handler can say how long
+    // this phone was unreachable. A message sent inside that window is not
+    // late — it was never sent to this device at all, and arrives with the
+    // refetch the epoch bump triggers.
+    let downSince: number | null = Date.now();
+
     socket.on('connect', () => {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[socket] connected${downSince === null ? '' : ` after ${Date.now() - downSince}ms down`}`,
+      );
+      downSince = null;
       setState('connected');
       // Bumped after connect, not on mount: every view that syncs on epoch
       // change then re-fetches what it missed while the socket was down.
       setEpoch((value) => value + 1);
     });
-    socket.on('disconnect', () => setState('connecting'));
-    socket.on('connect_error', () => setState('offline'));
+    socket.on('disconnect', (reason) => {
+      downSince = Date.now();
+      // eslint-disable-next-line no-console
+      console.log(`[socket] disconnected: ${reason}`);
+      setState('connecting');
+    });
+    socket.on('connect_error', (error) => {
+      if (downSince === null) downSince = Date.now();
+      // eslint-disable-next-line no-console
+      console.log(`[socket] connect_error: ${error.message}`);
+      setState('offline');
+    });
 
     socketRef.current = socket;
     setTick((n) => n + 1);

@@ -14,6 +14,7 @@
  * that renders somebody else's empty state to a signed-out visitor.
  */
 
+import { Announcer } from '@/components/announcer';
 import { AppRail } from '@/components/nav/app-rail';
 import { useRequireAuth } from '@/lib/auth';
 
@@ -28,6 +29,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-dvh bg-ground">
+      {/* Draws nothing: it listens for the spoken announcement, which is
+          addressed to the person rather than to whichever page is open. */}
+      <Announcer />
       <AppRail />
       {/* Room for the rail: bottom on a phone, left from tablet up. */}
       <main className="min-h-dvh pb-20 md:pb-0 md:pl-20">{children}</main>

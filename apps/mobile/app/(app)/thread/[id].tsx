@@ -52,7 +52,6 @@ import { canRevise } from '@/lib/message-revision';
 import { sameLanguage } from '@toktok/contracts';
 
 import { CategoryLabel } from '@/components/category-label';
-import { speak } from '@/lib/announce';
 import { useSocket, useSocketEvent } from '@/lib/socket';
 import { clearConversation } from '@/lib/shade';
 import { renderSystemMessage } from '@/lib/system-messages';
@@ -211,14 +210,6 @@ export default function Thread() {
     setMessages((current) =>
       current.map((m) => (m.id === payload.id ? { ...m, category: payload.category } : m)),
     );
-  });
-
-  // The announcement, to this person alone — a user-room event, because the
-  // line has their name in it and in a group only the people a message was
-  // aimed at should hear anything.
-  useSocketEvent('message:announced', (payload) => {
-    if (payload.conversation_id !== id) return;
-    speak(payload.line, payload.language);
   });
 
   // The reader's own rendering, once the worker has made it. Its own event

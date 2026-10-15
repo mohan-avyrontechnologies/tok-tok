@@ -28,7 +28,6 @@ import { Composer, type OutgoingFile } from "@/components/chat/composer";
 import { useI18n, useT } from "@/lib/i18n";
 import { MessageActions } from "@/components/chat/message-actions";
 import { MessageLanguageActions } from "@/components/chat/message-language";
-import { speak } from "@/lib/announce";
 import { useSocket, useSocketEvent } from "@/lib/socket";
 import { renderSystemMessage } from "@/lib/system-messages";
 import { newId } from "@/lib/ulid";
@@ -140,16 +139,6 @@ export function Thread({
     setMessages((current) =>
       current.map((m) => (m.id === payload.id ? { ...m, translated_body: payload.text } : m)),
     );
-  });
-
-  // The announcement, to this person alone.
-  //
-  // A user-room event rather than a conversation one: the line carries
-  // their name and is in their language, and in a group only the people a
-  // message was aimed at should hear anything.
-  useSocketEvent("message:announced", (payload) => {
-    if (payload.conversation_id !== conversationId) return;
-    speak(payload.line, payload.language);
   });
 
   useSocketEvent("message:updated", (payload) => {

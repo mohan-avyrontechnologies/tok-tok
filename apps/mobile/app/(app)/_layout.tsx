@@ -24,6 +24,7 @@ import { Tabs } from 'expo-router';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Announcer } from '@/components/announcer';
 import { AppLockGate } from '@/components/app-lock-gate';
 import { Waveform } from '@/components/brand';
 import { useAppLock } from '@/lib/app-lock-context';
@@ -142,6 +143,11 @@ export default function AppLayout() {
       skippedThisLaunch={skippedThisLaunch}
       skipThisLaunch={skipThisLaunch}
     >
+      {/* Renders nothing. Mounted here, inside the gate, so a locked phone
+          does not read somebody's messages out to the room — and once for
+          the whole app, because an announcement is for the person and not
+          for whichever screen happens to be on top. */}
+      <Announcer />
       <AppTabs />
     </AppLockGate>
   );

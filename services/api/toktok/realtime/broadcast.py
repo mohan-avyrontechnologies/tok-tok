@@ -61,6 +61,9 @@ async def broadcast_message_new(
         meta=message.meta,
         attachments=[a.model_dump(mode="json") for a in message.attachments],
         voice=message.voice.model_dump(mode="json") if message.voice else None,
+        # Last thing set, deliberately: the point of the stamp is the moment
+        # the payload leaves, not the moment it started being built.
+        emitted_at=dt.datetime.now(dt.UTC),
     )
     await sio.emit(
         ServerEvent.MESSAGE_NEW.value,

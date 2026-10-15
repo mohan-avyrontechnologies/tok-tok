@@ -9,6 +9,18 @@
  * `expo-speech` reads the line as written, with the person's actual name in
  * it, in their language. This is what runs here.
  *
+ * Where "open" used to mean something much narrower than it sounds. The
+ * listener for the spoken line was mounted inside the thread screen and
+ * filtered on its own conversation id, so the line was read only if the
+ * person already had that exact conversation on screen — which is the one
+ * situation where an announcement has nothing to tell them. Everywhere else
+ * in the app, the live path simply did not run, and what people heard was
+ * the clip: fast, nameless, and indistinguishable from the feature being
+ * broken.
+ *
+ * It is now mounted once for the whole signed-in app. See
+ * `components/announcer.tsx`.
+ *
  * ## App closed: a bundled clip, played by the notification
  *
  * Nothing here runs. A data push to a killed Android app cannot reliably
@@ -127,4 +139,58 @@ export function hush(): void {
   } catch {
     // Nothing was speaking.
   }
+}
+
+/**
+ * Which language tag to speak a line in, given what this phone actually has.
+ *
+ * Separate and pure because the interesting cases are all failures, and a
+ * failure in the announcement path is invisible by construction — it costs a
+ * sound nobody was promised. Three answers:
+ *
+ * - the exact tag, when the engine has `te-IN`;
+ * - the bare language, when it has `te` but not `te-IN` — a real and common
+ *   case, and the reason the old code read Hindi and Telugu in an English
+ *   voice or not at all;
+ * - null, when there is no voice for this language at all, which is the
+ *   answer that matters most: it means the clip must be left alone to play,
+ *   because nothing here is going to say anything.
+ */
+export function pickVoice(
+  available: readonly { language: string }[],
+  wanted: string,
+): string | null {
+  const tag = wanted.toLowerCase();
+  const base = tag.split('-')[0] ?? tag;
+  const have = available.map((voice) => (voice.language || '').toLowerCase());
+
+  if (have.includes(tag)) return wanted;
+  // Any variant of the same language: `te-IN` wanted, `te` or `te-in` or
+  // even `te_IN` present. The bare tag is what gets passed to the engine,
+  // which resolves it to whichever variant it has.
+  if (have.some((it) => it === base || it.replace('_', '-').split('-')[0] === base)) return base;
+  return null;
+}
+
+/**
+ * Whether the app is going to read announcements aloud itself.
+ *
+ * Set by the announcer once it has asked the engine what voices exist, and
+ * read by the notification handler in `alarms.ts`, which has to decide
+ * whether to let the clip play.
+ *
+ * It exists as a module flag rather than a prop because the two sides never
+ * meet: one is a React component, the other is a handler the notifications
+ * library calls from outside React with no context available. A wrong answer
+ * is a doubled announcement or a silent one, so the default is `false` —
+ * which is the clip, which is what shipped for months.
+ */
+let speaking = false;
+
+export function setJsAnnouncerActive(active: boolean): void {
+  speaking = active;
+}
+
+export function jsAnnouncerActive(): boolean {
+  return speaking;
 }

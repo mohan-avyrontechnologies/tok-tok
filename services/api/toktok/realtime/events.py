@@ -108,6 +108,25 @@ class MessageNewPayload(SocketPayload):
     # renders on arrival without a follow-up fetch.
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     voice: dict[str, Any] | None = None
+    # Stamped the instant before this goes onto the wire.
+    #
+    # Here to answer one question that was otherwise unanswerable from
+    # either end: a message that arrives fifteen seconds late is late
+    # somewhere, and "somewhere" is three places that look identical from
+    # the outside — the server holding it between commit and emit, the wire
+    # (Redis fan-out, then the transport), or the client not having a socket
+    # at the moment it was sent and picking the message up on a later
+    # refetch.
+    #
+    # `emitted_at - created_at` is two server clocks and is therefore exact.
+    # `received_at - emitted_at` crosses to the phone's clock and carries
+    # whatever skew that has, which is fine for the purpose: the skew is
+    # constant across messages, so it sets a baseline and a fifteen-second
+    # delay shows up as fifteen seconds above it.
+    #
+    # Optional because it is diagnostic. A client that has never heard of it
+    # is unaffected, and an emitter that does not set it is not wrong.
+    emitted_at: dt.datetime | None = None
 
 
 class MessageUpdatedPayload(SocketPayload):

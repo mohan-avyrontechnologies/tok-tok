@@ -139,6 +139,7 @@ export interface MessageNewPayload {
   body?: string | null;
   conversation_id: string;
   created_at: string;
+  emitted_at?: string | null;
   id: string;
   meta?: {
     [k: string]: unknown;

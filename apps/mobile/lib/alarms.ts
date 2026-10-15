@@ -72,6 +72,7 @@ import {
   type SeenOutcomes,
 } from "./alarm-ringer-state";
 
+import { jsAnnouncerActive } from "./announce";
 import { formatTime } from "./chat";
 import { ringDurationMs } from "./playback";
 import { playback } from "./playback-store";
@@ -774,12 +775,34 @@ export async function reportChannels(): Promise<void> {
  */
 export function presentEvenWhenOpen(): void {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async (notification) => {
+      const data = (notification.request.content.data ?? {}) as Record<string, unknown>;
+
+      // One sound per announcement, not two.
+      //
+      // An announcement arrives on a channel whose sound *is* the bundled
+      // clip, and with the app in the foreground the app reads the same line
+      // aloud — with the name in it, which is the half worth hearing. Both
+      // happening means the sentence twice over itself, a word apart.
+      //
+      // So the clip stands down, but only when something is certain to
+      // replace it: `jsAnnouncerActive` is true only once the engine has
+      // confirmed it has a voice for this person's language. No voice, no
+      // muting — the clip keeps the sound, and the app says nothing.
+      const announcement = data["announce"] === "1" || data["announce"] === 1;
+      const spokenHere = announcement && jsAnnouncerActive();
+
+      return {
+        shouldShowBanner: true,
+        shouldShowList: true,
+        // The default is to stay silent in the foreground, on the reasoning
+        // that the app can present the news itself. For a reminder that
+        // reasoning is wrong — the point is to interrupt — so this is true
+        // for everything except the one case the app is about to voice.
+        shouldPlaySound: !spokenHere,
+        shouldSetBadge: false,
+      };
+    },
   });
 }
 
