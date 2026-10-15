@@ -20,3 +20,24 @@ export interface SpeakerAvailability {
    */
   languages: string[];
 }
+
+/**
+ * What the system says about whether a sound can be made right now.
+ *
+ * Numbers rather than a verdict, because the same four readings answer three
+ * different questions — whether the clip plays, whether the service speaks,
+ * and what a settings screen should say — and a boolean would have to pick
+ * one. `announce-health.ts` turns these into sentences.
+ *
+ * `-1` means this Android version would not answer, which is not the same as
+ * zero and must not be reported as "off".
+ */
+export interface SpeakerSoundState {
+  /** 0 silences every announcement path at once. -1 is unknown. */
+  notificationVolume: number;
+  notificationVolumeMax: number;
+  /** `AudioManager.RINGER_MODE_*`: 0 silent, 1 vibrate, 2 normal. */
+  ringerMode: number;
+  /** `NotificationManager.INTERRUPTION_FILTER_*`: 1 is "anything may". */
+  interruptionFilter: number;
+}

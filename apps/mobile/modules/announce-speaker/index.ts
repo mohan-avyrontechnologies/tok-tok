@@ -26,12 +26,13 @@
 import { NativeModule, requireNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
-import type { SpeakerAvailability } from './src/AnnounceSpeaker.types';
+import type { SpeakerAvailability, SpeakerSoundState } from './src/AnnounceSpeaker.types';
 
 export * from './src/AnnounceSpeaker.types';
 
 declare class AnnounceSpeakerNativeModule extends NativeModule {
   getAvailability(): SpeakerAvailability;
+  getSoundState(): SpeakerSoundState;
   /** Mirror the person's choices in, for a process that cannot ask. */
   configure(enabled: boolean, rate: number): Promise<void>;
   /** Read a line now, for the settings screen's preview. */
@@ -65,6 +66,26 @@ export function getAvailability(): SpeakerAvailability {
 
 export function isAvailable(): boolean {
   return getAvailability().available;
+}
+
+/**
+ * The system conditions standing between an announcement and being heard.
+ *
+ * Null where this cannot be asked — another platform, or a build without the
+ * module — and a caller must treat that as "unknown" rather than "fine". The
+ * whole reason this exists is that the app used to have no way to tell the
+ * difference between a phone that refused to make a sound and a feature that
+ * was broken, and inventing an answer here would put that back.
+ */
+export function getSoundState(): SpeakerSoundState | null {
+  if (native === null) return null;
+  try {
+    return native.getSoundState();
+  } catch {
+    // An older build of the module, which has the module but not this
+    // function. Unknown, same as absent.
+    return null;
+  }
 }
 
 /**

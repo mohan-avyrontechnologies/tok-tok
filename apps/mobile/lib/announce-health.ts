@@ -27,15 +27,18 @@
  * channel exists, and whether the person has silenced that channel in
  * system settings — all readable through `expo-notifications`.
  *
- * **Cannot see**: the notification stream's volume. Android exposes it
- * through `AudioManager.getStreamVolume`, which needs a native module;
- * there is no JavaScript API for it in Expo. Adding one is a native change,
- * which means a new build rather than an over-the-air update.
+ * **Can now see, after a second report of total silence**: the notification
+ * stream's volume, the ringer mode and Do Not Disturb. All three needed a
+ * native module, which is why they were absent here for so long — and the
+ * announce-speaker module, built for an unrelated reason, already read all
+ * three to decide whether to speak. It now hands them back, and
+ * `soundProblems` below turns them into sentences.
  *
- * So the volume line is advice rather than a detected fault, and it says so
- * — "you will only hear these if…" rather than "your volume is off". An app
- * that claims to know something it cannot check is worse than one that
- * explains the thing to check.
+ * `VOLUME_CAVEAT` survives for builds without the module, where the volume
+ * genuinely cannot be read. It is worded as advice rather than a finding —
+ * "you will only hear these if…" rather than "your volume is off" — because
+ * an app that claims to know something it cannot check is worse than one
+ * that explains the thing to check.
  */
 
 /** What the system reports about the channel an announcement arrives on. */
@@ -119,3 +122,68 @@ export function announceProblemMessage(problem: AnnounceProblem): string {
  */
 export const VOLUME_CAVEAT =
   'You will only hear these if your phone’s notification volume is turned up. Media and alarm volumes are separate from it.';
+
+// --- what the system says, once a native module can be asked ---------------
+
+/**
+ * `AudioManager.RINGER_MODE_NORMAL`. Below it the phone is on vibrate or
+ * silent, and plays no notification sound whatever the volume says.
+ */
+export const RINGER_NORMAL = 2;
+
+/** `NotificationManager.INTERRUPTION_FILTER_ALL` — the only unfiltered value. */
+export const FILTER_ALL = 1;
+
+export type SoundProblem =
+  /** The notification stream is at zero. Silences every path at once. */
+  | 'volume-zero'
+  /** Silent or vibrate. A different switch from the volume, same outcome. */
+  | 'ringer-quiet'
+  /** Do Not Disturb, in any of its strengths. */
+  | 'dnd-on';
+
+/**
+ * Why this phone is about to stay silent, in its own words.
+ *
+ * The four readings come straight from the system; this is the only place
+ * that interprets them, and it interprets nothing it was not given. `-1`
+ * means the platform declined to answer and produces no complaint — the
+ * distinction between "off" and "not known" is the reason the native side
+ * reports numbers rather than booleans.
+ *
+ * Order matters. The volume is first because it is both the likeliest cause
+ * and the one nobody thinks to check: media and alarms have their own, and a
+ * phone that plays music and rings alarms can be at zero for this.
+ */
+export function soundProblems(
+  state: {
+    notificationVolume: number;
+    ringerMode: number;
+    interruptionFilter: number;
+  } | null,
+): SoundProblem[] {
+  // No module, another platform, or an older build of it. Unknown is not
+  // the same as fine, and the caller shows `VOLUME_CAVEAT` instead of
+  // guessing.
+  if (state === null) return [];
+
+  const problems: SoundProblem[] = [];
+  if (state.notificationVolume === 0) problems.push('volume-zero');
+  if (state.ringerMode >= 0 && state.ringerMode < RINGER_NORMAL) problems.push('ringer-quiet');
+  if (state.interruptionFilter > 0 && state.interruptionFilter !== FILTER_ALL) {
+    problems.push('dnd-on');
+  }
+  return problems;
+}
+
+/** What to tell somebody, for each system condition that will silence this. */
+export function soundProblemMessage(problem: SoundProblem): string {
+  switch (problem) {
+    case 'volume-zero':
+      return 'Your phone’s notification volume is at zero, so nothing can be announced. It is separate from the media and alarm volumes — turn it up with the volume keys, then pick Notification.';
+    case 'ringer-quiet':
+      return 'Your phone is on silent or vibrate, so announcements will not be spoken.';
+    case 'dnd-on':
+      return 'Do Not Disturb is on, so Tok-Tok will stay quiet until you turn it off.';
+  }
+}

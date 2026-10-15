@@ -1,6 +1,9 @@
 package com.toktok.announcespeaker
 
+import android.app.NotificationManager
 import android.content.Context
+import android.media.AudioManager
+import android.os.Build
 import android.speech.tts.TextToSpeech
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
@@ -16,6 +19,15 @@ import java.util.Locale
  * read `expo-secure-store`. The second is answering what this phone's engine
  * can actually do, which both the settings screen and the server need to
  * know — the server so it can stop sending a sound of its own.
+ *
+ * A third job was added after a report of total silence that nothing in the
+ * app could explain: reading back the four system conditions that decide
+ * whether an announcement is audible. `announce-health.ts` is explicit that
+ * it cannot see the notification volume, there being no JavaScript API for
+ * it — and on the phone that prompted all of this, a device log eventually
+ * showed `STREAM_NOTIFICATION muted: true, volume 0/15` while everything the
+ * app could check was correct. The app had nothing to apologise for and no
+ * way to say so. Now it does.
  */
 class AnnounceSpeakerModule : Module() {
   private val context: Context
@@ -36,6 +48,25 @@ class AnnounceSpeakerModule : Module() {
      * cost is a few milliseconds and it is why this is not called per frame.
      */
     Function("getAvailability") { availability() }
+
+    /**
+     * The four system conditions between an announcement and being heard.
+     *
+     * Read natively because none of them is reachable from JavaScript, and
+     * the one that matters most — the notification stream's volume — is the
+     * single likeliest reason somebody hears nothing. It is also invisible
+     * from inside the app and separate from the volume most people mean by
+     * "the volume": media and alarms have their own, and a phone can be loud
+     * for both while silent for this.
+     *
+     * Reported as numbers rather than as a verdict. The same four values
+     * decide whether the clip plays, whether the service speaks, and what the
+     * settings screen should say, and those are three different questions —
+     * `mayMakeSound` answers one of them and this answers none, deliberately.
+     *
+     * Synchronous: four local lookups, no engine, no I/O.
+     */
+    Function("getSoundState") { soundState() }
 
     AsyncFunction("configure") { enabled: Boolean, rate: Double ->
       SpeakerSettings.put(context, rate = rate.toFloat(), enabled = enabled)
@@ -110,6 +141,39 @@ class AnnounceSpeakerModule : Module() {
     } finally {
       runCatching { engine?.shutdown() }
     }
+  }
+
+  /**
+   * What the system says right now. No judgement, just the readings.
+   *
+   * `-1` for anything this Android version will not answer, so a caller can
+   * tell "off" from "not known" — reporting an unread value as zero would
+   * have the settings screen confidently blame a volume it never saw.
+   */
+  private fun soundState(): Map<String, Any> {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+
+    return mapOf(
+      // 0 is silent. The clip is a notification sound and the service speaks
+      // on the same stream, so this one number silences every path at once.
+      "notificationVolume" to
+        (audio?.let { runCatching { it.getStreamVolume(AudioManager.STREAM_NOTIFICATION) }.getOrNull() } ?: -1),
+      "notificationVolumeMax" to
+        (audio?.let { runCatching { it.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION) }.getOrNull() } ?: -1),
+      // RINGER_MODE_NORMAL is 2; silent and vibrate are 0 and 1. A separate
+      // question from the volume: a phone on vibrate reports its notification
+      // volume unchanged, and plays none of it.
+      "ringerMode" to (audio?.ringerMode ?: -1),
+      // INTERRUPTION_FILTER_ALL is 1. Anything else is Do Not Disturb in one
+      // of its three strengths, which is the person saying no to this.
+      "interruptionFilter" to
+        (if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          runCatching { manager.currentInterruptionFilter }.getOrDefault(-1)
+        } else {
+          -1
+        }),
+    )
   }
 
   private companion object {

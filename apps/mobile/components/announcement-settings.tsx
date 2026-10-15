@@ -22,9 +22,12 @@ import * as Notifications from 'expo-notifications';
 import { ANNOUNCING, categoryLabel, clipName, type Category } from '@toktok/contracts';
 
 import { Button } from '@/components/ui';
+import * as speaker from '@/modules/announce-speaker';
 import {
   announceProblemMessage,
   announceProblems,
+  soundProblemMessage,
+  soundProblems,
   VOLUME_CAVEAT,
   type ChannelState,
 } from '@/lib/announce-health';
@@ -117,6 +120,21 @@ export function AnnouncementSettings() {
   const problems =
     channel === undefined ? [] : announceProblems(enabled, permitted, channel);
 
+  // What the system itself says — the volume, the ringer, Do Not Disturb.
+  //
+  // Read on every mount rather than once, because all three change outside
+  // the app and change often: somebody presses the volume keys, or Do Not
+  // Disturb comes on with a calendar event. A cached answer would be a
+  // screen confidently reporting last week's phone.
+  //
+  // Null when the native module is absent, which is "unknown" and produces
+  // no complaint — `VOLUME_CAVEAT` covers that case, as it always has.
+  const [sound, setSound] = useState<ReturnType<typeof speaker.getSoundState>>(null);
+  useEffect(() => {
+    setSound(speaker.getSoundState());
+  }, []);
+  const systemProblems = enabled ? soundProblems(sound) : [];
+
   function toggle(category: Category) {
     setSaved(false);
     setChosen((current) => {
@@ -194,13 +212,33 @@ export function AnnouncementSettings() {
         </View>
       ))}
 
-      {/* Advice, not a detected fault. The notification stream's volume is
-          the likeliest reason nothing is heard and the app cannot read it —
-          `AudioManager.getStreamVolume` is native, and there is no Expo
-          binding — so this says what to check rather than claiming to know.
-          Phrased to be useful next to the warnings above without looking
-          like one of them. */}
-      {enabled && (
+      {/* The system's own readings, where this build can take them. Same
+          treatment as the warnings above because they are the same kind of
+          thing: a specific reason this will be silent, with a specific fix.
+          The volume one is first deliberately — it is the likeliest cause
+          and the one nobody thinks to check. */}
+      {systemProblems.map((problem) => (
+        <View
+          key={problem}
+          style={{
+            backgroundColor: theme.color.accentWash,
+            borderRadius: theme.radius.sm,
+            padding: theme.space[3],
+          }}
+        >
+          <Text style={[typeScale.caption, { color: theme.color.ink }]}>
+            {soundProblemMessage(problem)}
+          </Text>
+        </View>
+      ))}
+
+      {/* Advice rather than a finding, and only where the finding cannot be
+          had: a build without the native module genuinely cannot read the
+          notification volume, so this says what to check instead of claiming
+          to know. Suppressed once the readings are available, where keeping
+          it would mean telling somebody to check a volume the screen has
+          just reported on. */}
+      {enabled && sound === null && (
         <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{VOLUME_CAVEAT}</Text>
       )}
 
