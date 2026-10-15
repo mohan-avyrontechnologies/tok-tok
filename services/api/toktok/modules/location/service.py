@@ -244,6 +244,24 @@ class LocationService:
             truncated=truncated,
         )
 
+    async def track_by_message(self, *, message_id: str, user_id: str) -> ShareTrackOut:
+        """The same read, found by the message instead of the share.
+
+        Which is how every client actually arrives: a thread renders a
+        message of type `location` and has no share id, because the share is
+        a row hanging off the message rather than something the message
+        carries. Giving the bubble a lookup is cheaper than putting the whole
+        share — expiry, latest point and all — into every message payload,
+        where it would be fetched for every message in the thread and stale
+        the moment a live one moved.
+        """
+        share = await self.db.scalar(
+            select(LocationShare).where(LocationShare.message_id == message_id)
+        )
+        if share is None:
+            raise NotFoundError("That message has no location on it.")
+        return await self.track(share_id=share.id, user_id=user_id)
+
     # -- internals --------------------------------------------------------
     async def _owned(self, share_id: str, user_id: str) -> LocationShare:
         share = await self.db.scalar(select(LocationShare).where(LocationShare.id == share_id))

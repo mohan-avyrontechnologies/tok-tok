@@ -115,6 +115,23 @@ async def stop_share(
 
 
 @router.get(
+    "/messages/{message_id}/share",
+    response_model=ShareTrackOut,
+    summary="Read the location on a message",
+)
+async def read_share_for_message(
+    message_id: str, db: DbSession, user_id: CurrentUserId
+) -> ShareTrackOut:
+    """How a thread finds the share for a bubble it is rendering.
+
+    Declared before the share-id route so the two cannot be confused by the
+    path matcher, and kept separate from the message payload so a thread of
+    two hundred messages does not carry two hundred shares it will not draw.
+    """
+    return await LocationService(db).track_by_message(message_id=message_id, user_id=user_id)
+
+
+@router.get(
     "/shares/{share_id}",
     response_model=ShareTrackOut,
     summary="Read a share and the path so far",

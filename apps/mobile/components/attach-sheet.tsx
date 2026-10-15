@@ -51,9 +51,19 @@ export interface Chosen {
 export function AttachSheet({
   onClose,
   onChosen,
+  onLocation,
 }: {
   onClose: () => void;
   onChosen: (chosen: Chosen) => void;
+  /**
+   * Chosen "Location".
+   *
+   * Handed up rather than handled here, because a location is not a
+   * `Chosen`: there is no file, nothing is uploaded, and the flow that
+   * follows asks for a permission and may show two disclosure screens. The
+   * sheet's job is choosing; `LocationShareSheet` owns the rest.
+   */
+  onLocation?: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -175,6 +185,17 @@ export function AttachSheet({
                 onPress={() => void pick(PICKABLE_DOCUMENT_TYPES)}
                 disabled={picking}
               />
+              {onLocation && (
+                <Choice
+                  label="Location"
+                  detail="Send a pin, or share live"
+                  onPress={() => {
+                    onClose();
+                    onLocation();
+                  }}
+                  disabled={picking}
+                />
+              )}
               <Choice
                 label="Voice note"
                 detail="Record and send it as sound"

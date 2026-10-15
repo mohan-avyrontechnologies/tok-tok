@@ -28,6 +28,8 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 
 import { AttachSheet, type Chosen } from '@/components/attach-sheet';
+import { LocationBubble } from '@/components/location/location-bubble';
+import { LocationShareSheet } from '@/components/location/share-sheet';
 import { AttachmentView } from '@/components/attachments';
 import { Composer } from '@/components/composer';
 import { MessageLanguageActions } from '@/components/message-language';
@@ -85,6 +87,14 @@ export default function Thread() {
   const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
   /** Open attach sheet, upload in flight, and anything that went wrong with one. */
   const [attaching, setAttaching] = useState(false);
+  /**
+   * Whether the location sheet is up.
+   *
+   * Beside `attaching` rather than inside it: the two are different sheets
+   * with different lifetimes — the attach one closes the moment something is
+   * chosen, and this one stays while a permission is being asked for.
+   */
+  const [sharingLocation, setSharingLocation] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
@@ -761,6 +771,19 @@ export default function Thread() {
             setAttaching(false);
             void sendFile(chosen);
           }}
+          onLocation={() => setSharingLocation(true)}
+        />
+      )}
+
+      {/* Its own sheet rather than a branch inside the attach one: the
+          flow behind it asks for a permission and may put two
+          full-screen disclosures up, which is not something a sheet
+          about files should be able to do. */}
+      {sharingLocation && id && (
+        <LocationShareSheet
+          conversationId={id}
+          onClose={() => setSharingLocation(false)}
+          onShared={() => setSharingLocation(false)}
         />
       )}
     </Screen>
@@ -893,6 +916,14 @@ function Bubble({
               >
                 {deleted ? 'This message was deleted' : shown}
               </Text>
+            )}
+
+            {/* A shared location. Its own branch rather than an attachment,
+                because there is no file: the coordinates live in a share row
+                hanging off this message, and the bubble fetches them itself.
+                Hidden once deleted for the same reason the files are. */}
+            {!deleted && message.type === 'location' && (
+              <LocationBubble messageId={message.id} mine={mine} />
             )}
 
             {/* The files. Hidden once deleted: the server purges the bytes on

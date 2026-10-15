@@ -8315,6 +8315,54 @@
         ]
       }
     },
+    "/v1/location/messages/{message_id}/share": {
+      "get": {
+        "description": "How a thread finds the share for a bubble it is rendering.\n\nDeclared before the share-id route so the two cannot be confused by the\npath matcher, and kept separate from the message payload so a thread of\ntwo hundred messages does not carry two hundred shares it will not draw.",
+        "operationId": "read_share_for_message_v1_location_messages__message_id__share_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareTrackOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read the location on a message",
+        "tags": [
+          "location"
+        ]
+      }
+    },
     "/v1/location/shares": {
       "post": {
         "description": "Drop a pin, or start sharing live.\n\nCreates the message too, in the same transaction — see the service for\nwhy those cannot be separate requests. The ordinary `message:new` goes\nout through the message path, so a client that knows nothing about\nlocation still sees something arrive in the thread.",

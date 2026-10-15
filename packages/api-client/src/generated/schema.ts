@@ -1039,6 +1039,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/location/messages/{message_id}/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the location on a message
+         * @description How a thread finds the share for a bubble it is rendering.
+         *
+         *     Declared before the share-id route so the two cannot be confused by the
+         *     path matcher, and kept separate from the message payload so a thread of
+         *     two hundred messages does not carry two hundred shares it will not draw.
+         */
+        get: operations["read_share_for_message_v1_location_messages__message_id__share_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/location/shares": {
         parameters: {
             query?: never;
@@ -5789,6 +5813,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LanguageListResponse"];
+                };
+            };
+        };
+    };
+    read_share_for_message_v1_location_messages__message_id__share_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareTrackOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
