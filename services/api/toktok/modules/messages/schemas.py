@@ -10,7 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from toktok.modules.media.rules import MAX_VOICE_DURATION_MS, MAX_WAVEFORM_PEAKS
 from toktok.modules.media.schemas import AttachmentOut
 
-MessageType = Literal["text", "voice", "image", "file", "system"]
+# "location" is sendable but not through `POST /messages`: a share has to
+# create its row and its first point in the same transaction as the message,
+# so `modules/location` owns that path. It appears here because every client
+# has to be able to *read* one.
+MessageType = Literal["text", "voice", "image", "file", "system", "location"]
 
 
 class VoiceNoteOut(BaseModel):

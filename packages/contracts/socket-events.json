@@ -64,6 +64,83 @@
         "title": "ConversationJoinPayload",
         "type": "object"
       },
+      "LocationEndedPayload": {
+        "additionalProperties": false,
+        "description": "A live share stopped.\n\nSeparate from the update, because the recipient's map has to stop\nexpecting more. A share that simply goes quiet is indistinguishable from\none that broke, and the difference is the whole reason somebody watches\nit.\n\n``reason`` is carried because the four are not interchangeable on screen:\n\"sharing ended\" for a deliberate stop, an end time for an expiry, and\nsomething the *sender* needs telling about when permission was withdrawn.",
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "share_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "share_id",
+          "message_id",
+          "conversation_id",
+          "reason",
+          "ended_at"
+        ],
+        "title": "LocationEndedPayload",
+        "type": "object"
+      },
+      "LocationUpdatedPayload": {
+        "additionalProperties": false,
+        "description": "A live share moved.\n\nInto the conversation's room, because a share is visible to exactly the\npeople the conversation is — the message carries the permission and there\nis no second model for it.\n\nCarries the position and nothing else about the message. A client that\ndoes not have the thread open ignores it; one that does moves a marker.",
+        "properties": {
+          "accuracy_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "latitude": {
+            "type": "number"
+          },
+          "longitude": {
+            "type": "number"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "share_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "share_id",
+          "message_id",
+          "conversation_id",
+          "latitude",
+          "longitude",
+          "recorded_at"
+        ],
+        "title": "LocationUpdatedPayload",
+        "type": "object"
+      },
       "MessageAnnouncedPayload": {
         "additionalProperties": false,
         "description": "Said out loud to one person, in their own words.\n\nSent to a user room rather than a conversation room, which is the point:\nthe line has the recipient's name in it and is in their language, and in\na group only the people a message was actually aimed at should hear\nanything. Broadcasting it would both say the wrong name and tell the\nwhole room who was addressed.\n\nOnly reaches somebody with the app open. The same decision for a phone\nthat is not produces a push notification instead, carrying the same\nline — two transports for one announcement, because a tab can speak and\na closed app cannot.",
@@ -786,6 +863,12 @@
       "ConversationJoinPayload": {
         "$ref": "#/definitions/ConversationJoinPayload"
       },
+      "LocationEndedPayload": {
+        "$ref": "#/definitions/LocationEndedPayload"
+      },
+      "LocationUpdatedPayload": {
+        "$ref": "#/definitions/LocationUpdatedPayload"
+      },
       "MessageAnnouncedPayload": {
         "$ref": "#/definitions/MessageAnnouncedPayload"
       },
@@ -848,6 +931,8 @@
       "AttachmentRef",
       "ConversationCreatedPayload",
       "ConversationJoinPayload",
+      "LocationEndedPayload",
+      "LocationUpdatedPayload",
       "MessageAnnouncedPayload",
       "MessageClassifiedPayload",
       "MessageNewPayload",
@@ -873,6 +958,8 @@
   },
   "serverEvents": {
     "conversation:created": "ConversationCreatedPayload",
+    "location:ended": "LocationEndedPayload",
+    "location:updated": "LocationUpdatedPayload",
     "message:announced": "MessageAnnouncedPayload",
     "message:classified": "MessageClassifiedPayload",
     "message:new": "MessageNewPayload",

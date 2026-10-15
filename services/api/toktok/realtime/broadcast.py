@@ -16,9 +16,12 @@ import datetime as dt
 
 import socketio
 
+from toktok.modules.location.schemas import ShareOut
 from toktok.modules.messages.schemas import MessageOut
 from toktok.realtime.events import (
     ConversationCreatedPayload,
+    LocationEndedPayload,
+    LocationUpdatedPayload,
     MessageNewPayload,
     MessageUpdatedPayload,
     ObligationChangedPayload,
@@ -307,3 +310,57 @@ async def broadcast_obligation_changed(
     # somebody reassigned to themselves would otherwise be told twice.
     for user_id in dict.fromkeys(user_ids):
         await sio.emit(ServerEvent.OBLIGATION_CHANGED.value, body, room=user_room(user_id))
+
+
+async def broadcast_location_updated(sio: socketio.AsyncServer, share: ShareOut) -> None:
+    """A live share moved.
+
+    Into the conversation's room, because a share is visible to exactly the
+    people the conversation is — the message carries the permission and there
+    is no second model for it.
+
+    Silently does nothing for a share with no position yet, which is a share
+    that was created in the same breath and whose first point is still being
+    written. The next publish carries it.
+    """
+    if share.latest is None:
+        return
+
+    payload = LocationUpdatedPayload(
+        share_id=share.id,
+        message_id=share.message_id,
+        conversation_id=share.conversation_id,
+        latitude=share.latest.latitude,
+        longitude=share.latest.longitude,
+        accuracy_m=share.latest.accuracy_m,
+        recorded_at=share.latest.recorded_at,
+    )
+    await sio.emit(
+        ServerEvent.LOCATION_UPDATED.value,
+        payload.model_dump(mode="json"),
+        room=conversation_room(share.conversation_id),
+    )
+
+
+async def broadcast_location_ended(sio: socketio.AsyncServer, share: ShareOut) -> None:
+    """A live share stopped, expired, or lost its permission.
+
+    Sent rather than inferred, because a share that simply goes quiet is
+    indistinguishable from one that broke — and the difference is the whole
+    reason somebody is watching it.
+    """
+    if share.ended_at is None:
+        return
+
+    payload = LocationEndedPayload(
+        share_id=share.id,
+        message_id=share.message_id,
+        conversation_id=share.conversation_id,
+        reason=share.end_reason or "stopped",
+        ended_at=share.ended_at,
+    )
+    await sio.emit(
+        ServerEvent.LOCATION_ENDED.value,
+        payload.model_dump(mode="json"),
+        room=conversation_room(share.conversation_id),
+    )

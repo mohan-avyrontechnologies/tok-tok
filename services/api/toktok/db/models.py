@@ -28,6 +28,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -356,6 +357,14 @@ class Message(Base, TimestampMixin):
     type: Mapped[str] = mapped_column(String(16), nullable=False)
     body: Mapped[str | None] = mapped_column(Text)
     reply_to_id: Mapped[str | None] = mapped_column(String(ID_LENGTH))
+    # Optional, off by default, and gated by `tag_content_with_place`. A
+    # reference to a saved place rather than a coordinate: the label is the
+    # useful part — "sent from Office" rather than a pair of numbers — and it
+    # means no new stream of coordinates enters the system for a feature whose
+    # whole output is one small label.
+    place_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("places.id", ondelete="SET NULL")
+    )
     # The language `body` is written in, so every other reader can be shown it
     # in theirs. For a voice message it is what the recogniser heard, which
     # beats any setting — somebody reading Tok-Tok in English may still say a
@@ -792,6 +801,25 @@ class Reminder(Base, TimestampMixin):
     # Where due_at sat before a snooze, so "snooze" is visibly distinct from
     # "reschedule" in the record and a recurring reminder can return to its
     # rule rather than drifting by the snooze each cycle.
+    # --- a reminder that fires on arriving or leaving ---------------------
+    #
+    # Columns here rather than a table of their own, because a location
+    # reminder *is* a reminder: it completes, snoozes and lists exactly like a
+    # timed one, and every existing query, sweep and screen keeps working
+    # untouched. That is the requirement that time-based reminders are
+    # unchanged, met by not touching them.
+    #
+    # `due_at` keeps its meaning and its NOT NULL. A location reminder is
+    # given a far-future one so the time sweep never picks it up — the device
+    # fires it, which is also the only arrangement that works with no network.
+    #
+    # Both or neither, enforced in the database: a place with no trigger never
+    # fires and a trigger with no place cannot be evaluated, and either alone
+    # is a reminder that silently does nothing.
+    place_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("places.id", ondelete="CASCADE")
+    )
+    geofence_trigger: Mapped[str | None] = mapped_column(String(8))
     snoozed_from: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     last_fired_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     fire_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -1025,6 +1053,13 @@ class Recording(Base, TimestampMixin):
     # What the person called it. Defaulted to the date and renamed later:
     # nobody names a meeting before it happens.
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Where it was recorded, when the person has that turned on. A saved
+    # place rather than a coordinate, for the reason on `Message.place_id`:
+    # "recorded at Office" is the useful part, and nothing new is collected
+    # to produce it.
+    place_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("places.id", ondelete="SET NULL")
+    )
 
     # --- the audio ---
     storage_key: Mapped[str | None] = mapped_column(String(512))
@@ -1260,3 +1295,204 @@ class ObligationEvent(Base):
     )
 
     __table_args__ = (Index("ix_obligation_events_obligation", "obligation_id", "created_at"),)
+
+
+# ---------------------------------------------------------------------------
+# Location
+#
+# Nothing in this section is written for a person who has not turned the
+# feature on. `LocationSettings` has no row until somebody does, and the
+# absence *is* the off state — a default inside a row would be one more thing
+# that has to be read correctly before deciding whether to record somebody's
+# movements.
+#
+# The migration `f3a9d1c04e77` carries the longer argument, including why none
+# of these columns is encrypted at the application level and what is done
+# instead.
+# ---------------------------------------------------------------------------
+class LocationSettings(Base, TimestampMixin):
+    """What one person has turned on, and for how long it is kept.
+
+    Three consents, deliberately separate, because they are three different
+    questions: record my movements at all, let named people see that
+    recording, and tag what I send with where I was. Bundling any two is how
+    a product ends up keeping a history because somebody once shared a pin.
+
+    The operating system's own permission is *not* mirrored here. It is the
+    platform's to grant and revoke, it changes without the server hearing,
+    and a stale copy of it would be read as permission the app does not have.
+    """
+
+    __tablename__ = "location_settings"
+
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    history_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    share_history_with_contacts: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # 7, 30 or 90. The shortest is the default: a retention setting whose
+    # default is the longest option is a dark pattern.
+    retention_days: Mapped[int] = mapped_column(
+        Integer, default=7, server_default="7", nullable=False
+    )
+    tag_content_with_place: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("retention_days IN (7, 30, 90)", name="valid_retention_days"),
+    )
+
+
+class Place(Base, TimestampMixin):
+    """Somewhere worth naming — home, the office, anywhere else.
+
+    The radius is bounded in the database as well as in `geofence.ts`, because
+    a place is the input to a fence, and a fence with a five-metre radius is a
+    notification every time a phone on a desk moves between two GPS fixes.
+    """
+
+    __tablename__ = "places"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    label: Mapped[str] = mapped_column(String(64), nullable=False)
+    kind: Mapped[str] = mapped_column(
+        String(16), default="custom", server_default="custom", nullable=False
+    )
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    radius_m: Mapped[int] = mapped_column(
+        Integer, default=150, server_default="150", nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('home', 'office', 'custom')", name="valid_place_kind"),
+        CheckConstraint("radius_m BETWEEN 50 AND 2000", name="sane_radius"),
+        CheckConstraint("latitude BETWEEN -90 AND 90", name="sane_latitude"),
+        CheckConstraint("longitude BETWEEN -180 AND 180", name="sane_longitude"),
+    )
+
+
+class LocationShare(Base, TimestampMixin):
+    """A location put into a conversation, once or continuously.
+
+    One row per message, which is what makes a share addressable by everyone
+    who can already see that message: there is no second permission model
+    here, and a share is visible to exactly the people the conversation is.
+
+    ``expires_at`` is written once, at the start, and nothing counts down —
+    see `sharing.ts`. A live share whose instant has passed is over whether or
+    not any process was alive to notice, which is the only arrangement that
+    survives Android killing the app.
+    """
+
+    __tablename__ = "location_shares"
+
+    id: Mapped[str] = id_column()
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), unique=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(24))
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('pin', 'live')", name="valid_share_kind"),
+        CheckConstraint(
+            "end_reason IS NULL OR end_reason IN "
+            "('stopped', 'expired', 'permission_lost', 'signed_out')",
+            name="valid_end_reason",
+        ),
+        # A pin has no duration; a live share must have one. Stated in the
+        # database because an endless "live" share is the one failure this
+        # feature must not have.
+        CheckConstraint(
+            "(kind = 'pin' AND expires_at IS NULL) OR (kind = 'live' AND expires_at IS NOT NULL)",
+            name="live_shares_end",
+        ),
+        Index(
+            "ix_location_shares_open",
+            "expires_at",
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+
+class LocationPoint(Base):
+    """One coordinate, belonging either to a share or to somebody's history.
+
+    The only table here that grows with time rather than with people, which is
+    why it carries the one index that matters — ``(user_id, recorded_at)`` —
+    and why both the timeline read and the retention delete are shaped as
+    range scans over it.
+
+    ``recorded_at`` is when the fix was taken, not when it arrived. Queued
+    fixes turn up late and out of order on a phone that has been in a tunnel,
+    and a timeline ordered by arrival shows somebody teleporting.
+    """
+
+    __tablename__ = "location_points"
+
+    id: Mapped[str] = id_column()
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # Null for a history point. One table rather than two because they are the
+    # same shape and the retention sweep should not have to know which kind it
+    # is deleting.
+    share_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("location_shares.id", ondelete="CASCADE"), index=True
+    )
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    accuracy_m: Mapped[float | None] = mapped_column(Float)
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90", name="sane_point_latitude"),
+        CheckConstraint("longitude BETWEEN -180 AND 180", name="sane_point_longitude"),
+        Index("ix_location_points_user_time", "user_id", "recorded_at"),
+    )
+
+
+class LocationHistoryGrant(Base):
+    """One person allowed to see another's history.
+
+    A row per pair, uniquely, so revoking is a delete and cannot leave a
+    second row behind still granting it. Separate from
+    ``share_history_with_contacts``, which is the master switch: turning that
+    off hides the history from everyone without forgetting who was named.
+    """
+
+    __tablename__ = "location_history_grants"
+
+    id: Mapped[str] = id_column()
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    viewer_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("owner_id", "viewer_id", name="one_grant_per_pair"),
+        CheckConstraint("owner_id <> viewer_id", name="no_self_grant"),
+    )

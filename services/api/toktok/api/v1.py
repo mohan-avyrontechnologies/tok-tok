@@ -18,6 +18,7 @@ from toktok.modules.contacts.router import router as contacts_router
 from toktok.modules.conversations.group_router import router as groups_router
 from toktok.modules.conversations.router import router as conversations_router
 from toktok.modules.documents.router import router as documents_router
+from toktok.modules.location.router import router as location_router
 from toktok.modules.media.router import router as media_router
 from toktok.modules.messages.router import router as messages_router
 from toktok.modules.notifications.router import router as notifications_router
@@ -41,6 +42,7 @@ for module_router in (
     media_router,
     speech_router,
     ai_router,
+    location_router,
     reminders_router,
     obligations_router,
     documents_router,

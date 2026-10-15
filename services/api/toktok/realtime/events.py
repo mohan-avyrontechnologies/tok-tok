@@ -53,6 +53,19 @@ class ServerEvent(StrEnum):
     # An obligation moved — somebody completed it, the sweep made it overdue,
     # it was reassigned. Any list showing it is stale.
     OBLIGATION_CHANGED = "obligation:changed"
+    # A live location share moved. Into the conversation's room, because a
+    # share is visible to exactly the people the conversation is — there is no
+    # second permission model for it.
+    #
+    # Its own event rather than a `message:updated`: that one carries the
+    # body and every client applies it, so sending a position through it
+    # would blank the message on every open thread. The same mistake
+    # `message:classified` exists to avoid.
+    LOCATION_UPDATED = "location:updated"
+    # A live share stopped, expired, or lost permission. Separate from the
+    # update because the map has to stop expecting more — a share that simply
+    # goes quiet is indistinguishable from one that broke.
+    LOCATION_ENDED = "location:ended"
 
 
 class ClientEvent(StrEnum):
@@ -369,8 +382,53 @@ class ObligationChangedPayload(SocketPayload):
 
 
 # Consumed by the client generator. Keep in sync with the event enums above.
+class LocationUpdatedPayload(SocketPayload):
+    """A live share moved.
+
+    Into the conversation's room, because a share is visible to exactly the
+    people the conversation is — the message carries the permission and there
+    is no second model for it.
+
+    Carries the position and nothing else about the message. A client that
+    does not have the thread open ignores it; one that does moves a marker.
+    """
+
+    share_id: str
+    message_id: str
+    conversation_id: str
+    latitude: float
+    longitude: float
+    accuracy_m: float | None = None
+    # When the fix was taken, not when it was sent. Out-of-order delivery is
+    # normal for a phone coming out of a tunnel, and a map that trusts arrival
+    # order draws the track going backwards.
+    recorded_at: dt.datetime
+
+
+class LocationEndedPayload(SocketPayload):
+    """A live share stopped.
+
+    Separate from the update, because the recipient's map has to stop
+    expecting more. A share that simply goes quiet is indistinguishable from
+    one that broke, and the difference is the whole reason somebody watches
+    it.
+
+    ``reason`` is carried because the four are not interchangeable on screen:
+    "sharing ended" for a deliberate stop, an end time for an expiry, and
+    something the *sender* needs telling about when permission was withdrawn.
+    """
+
+    share_id: str
+    message_id: str
+    conversation_id: str
+    reason: str
+    ended_at: dt.datetime
+
+
 SERVER_EVENT_PAYLOADS: dict[ServerEvent, type[BaseModel]] = {
     ServerEvent.MESSAGE_NEW: MessageNewPayload,
+    ServerEvent.LOCATION_UPDATED: LocationUpdatedPayload,
+    ServerEvent.LOCATION_ENDED: LocationEndedPayload,
     ServerEvent.MESSAGE_UPDATED: MessageUpdatedPayload,
     ServerEvent.MESSAGE_CLASSIFIED: MessageClassifiedPayload,
     ServerEvent.MESSAGE_ANNOUNCED: MessageAnnouncedPayload,

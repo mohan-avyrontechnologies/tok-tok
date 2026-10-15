@@ -1777,6 +1777,42 @@
         "title": "LanguageOut",
         "type": "object"
       },
+      "LocationPointOut": {
+        "properties": {
+          "accuracy_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy M"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "latitude",
+          "longitude",
+          "accuracy_m",
+          "recorded_at"
+        ],
+        "title": "LocationPointOut",
+        "type": "object"
+      },
       "LoginRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2022,7 +2058,8 @@
               "voice",
               "image",
               "file",
-              "system"
+              "system",
+              "location"
             ],
             "title": "Type",
             "type": "string"
@@ -2876,6 +2913,47 @@
           "preferred_language"
         ],
         "title": "PublicProfile",
+        "type": "object"
+      },
+      "PublishPointRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy_m": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy M"
+          },
+          "latitude": {
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Longitude",
+            "type": "number"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "latitude",
+          "longitude",
+          "recorded_at"
+        ],
+        "title": "PublishPointRequest",
         "type": "object"
       },
       "ReadyCheck": {
@@ -4014,6 +4092,129 @@
         "title": "SendMessageRequest",
         "type": "object"
       },
+      "ShareOut": {
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stopped",
+                  "expired",
+                  "permission_lost",
+                  "signed_out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Reason"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_live": {
+            "title": "Is Live",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "pin",
+              "live"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocationPointOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message_id",
+          "conversation_id",
+          "user_id",
+          "kind",
+          "expires_at",
+          "ended_at",
+          "end_reason",
+          "is_live",
+          "latest"
+        ],
+        "title": "ShareOut",
+        "type": "object"
+      },
+      "ShareTrackOut": {
+        "description": "The path so far, oldest first.\n\nCapped, and the cap is visible: a share that has been running for eight\nhours has thousands of points and no map needs them all. The client draws\nwhat it is given.",
+        "properties": {
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/LocationPointOut"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "share": {
+            "$ref": "#/components/schemas/ShareOut"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "share",
+          "points",
+          "truncated"
+        ],
+        "title": "ShareTrackOut",
+        "type": "object"
+      },
       "SnoozeReminderRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4216,6 +4417,99 @@
           "expires_in"
         ],
         "title": "StartRecordingResponse",
+        "type": "object"
+      },
+      "StartShareRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy_m": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy M"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "pin",
+              "live"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "latitude": {
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Longitude",
+            "type": "number"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "enum": [
+                  15,
+                  60,
+                  480
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "kind",
+          "latitude",
+          "longitude"
+        ],
+        "title": "StartShareRequest",
+        "type": "object"
+      },
+      "StopShareRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "default": "stopped",
+            "enum": [
+              "stopped",
+              "permission_lost",
+              "signed_out"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "title": "StopShareRequest",
         "type": "object"
       },
       "TemporaryPassword": {
@@ -8018,6 +8312,217 @@
         "summary": "Languages this deployment supports",
         "tags": [
           "speech"
+        ]
+      }
+    },
+    "/v1/location/shares": {
+      "post": {
+        "description": "Drop a pin, or start sharing live.\n\nCreates the message too, in the same transaction — see the service for\nwhy those cannot be separate requests. The ordinary `message:new` goes\nout through the message path, so a client that knows nothing about\nlocation still sees something arrive in the thread.",
+        "operationId": "start_share_v1_location_shares_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Share a location into a conversation",
+        "tags": [
+          "location"
+        ]
+      }
+    },
+    "/v1/location/shares/{share_id}": {
+      "get": {
+        "description": "What to draw.\n\nReadable by anyone in the conversation rather than only by the owner —\nthe whole point is that other people watch it — and gated by the same\nmembership check the thread itself uses.",
+        "operationId": "read_share_v1_location_shares__share_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "title": "Share Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareTrackOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a share and the path so far",
+        "tags": [
+          "location"
+        ]
+      }
+    },
+    "/v1/location/shares/{share_id}/points": {
+      "post": {
+        "description": "Move the marker.\n\nCalled by the phone that is sharing, on its own throttle — see\n`shouldPublish` in `sharing.ts`. The server does not rate-limit these\nbeyond the share's own lifetime: a client publishing too often is a bug\nworth seeing rather than one worth hiding, and the share ends on its own\neither way.",
+        "operationId": "publish_point_v1_location_shares__share_id__points_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "title": "Share Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPointRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Add a position to a live share",
+        "tags": [
+          "location"
+        ]
+      }
+    },
+    "/v1/location/shares/{share_id}/stop": {
+      "post": {
+        "description": "End it now.\n\nIdempotent, because the stop button and an expiry can land in either\norder and a second stop is the same answer arriving twice.",
+        "operationId": "stop_share_v1_location_shares__share_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "title": "Share Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stop a live share",
+        "tags": [
+          "location"
         ]
       }
     },

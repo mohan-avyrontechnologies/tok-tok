@@ -9,6 +9,8 @@ export interface SocketPayloadRegistry {
   AttachmentRef: AttachmentRef;
   ConversationCreatedPayload: ConversationCreatedPayload;
   ConversationJoinPayload: ConversationJoinPayload;
+  LocationEndedPayload: LocationEndedPayload;
+  LocationUpdatedPayload: LocationUpdatedPayload;
   MessageAnnouncedPayload: MessageAnnouncedPayload;
   MessageClassifiedPayload: MessageClassifiedPayload;
   MessageNewPayload: MessageNewPayload;
@@ -53,6 +55,44 @@ export interface ConversationCreatedPayload {
 }
 export interface ConversationJoinPayload {
   conversation_id: string;
+}
+/**
+ * A live share stopped.
+ *
+ * Separate from the update, because the recipient's map has to stop
+ * expecting more. A share that simply goes quiet is indistinguishable from
+ * one that broke, and the difference is the whole reason somebody watches
+ * it.
+ *
+ * ``reason`` is carried because the four are not interchangeable on screen:
+ * "sharing ended" for a deliberate stop, an end time for an expiry, and
+ * something the *sender* needs telling about when permission was withdrawn.
+ */
+export interface LocationEndedPayload {
+  conversation_id: string;
+  ended_at: string;
+  message_id: string;
+  reason: string;
+  share_id: string;
+}
+/**
+ * A live share moved.
+ *
+ * Into the conversation's room, because a share is visible to exactly the
+ * people the conversation is — the message carries the permission and there
+ * is no second model for it.
+ *
+ * Carries the position and nothing else about the message. A client that
+ * does not have the thread open ignores it; one that does moves a marker.
+ */
+export interface LocationUpdatedPayload {
+  accuracy_m?: number | null;
+  conversation_id: string;
+  latitude: number;
+  longitude: number;
+  message_id: string;
+  recorded_at: string;
+  share_id: string;
 }
 /**
  * Said out loud to one person, in their own words.
@@ -286,6 +326,8 @@ export interface VoiceTranscribedPayload {
 /** Events the server emits, mapped to their payload type. */
 export interface ServerEvents {
   'conversation:created': ConversationCreatedPayload;
+  'location:ended': LocationEndedPayload;
+  'location:updated': LocationUpdatedPayload;
   'message:announced': MessageAnnouncedPayload;
   'message:classified': MessageClassifiedPayload;
   'message:new': MessageNewPayload;
@@ -313,6 +355,8 @@ export interface ClientEvents {
 
 export const SERVER_EVENTS = [
   "conversation:created",
+  "location:ended",
+  "location:updated",
   "message:announced",
   "message:classified",
   "message:new",

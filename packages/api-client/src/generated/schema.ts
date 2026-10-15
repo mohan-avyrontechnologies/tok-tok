@@ -1039,6 +1039,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/location/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Share a location into a conversation
+         * @description Drop a pin, or start sharing live.
+         *
+         *     Creates the message too, in the same transaction — see the service for
+         *     why those cannot be separate requests. The ordinary `message:new` goes
+         *     out through the message path, so a client that knows nothing about
+         *     location still sees something arrive in the thread.
+         */
+        post: operations["start_share_v1_location_shares_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/location/shares/{share_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a share and the path so far
+         * @description What to draw.
+         *
+         *     Readable by anyone in the conversation rather than only by the owner —
+         *     the whole point is that other people watch it — and gated by the same
+         *     membership check the thread itself uses.
+         */
+        get: operations["read_share_v1_location_shares__share_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/location/shares/{share_id}/points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a position to a live share
+         * @description Move the marker.
+         *
+         *     Called by the phone that is sharing, on its own throttle — see
+         *     `shouldPublish` in `sharing.ts`. The server does not rate-limit these
+         *     beyond the share's own lifetime: a client publishing too often is a bug
+         *     worth seeing rather than one worth hiding, and the share ends on its own
+         *     either way.
+         */
+        post: operations["publish_point_v1_location_shares__share_id__points_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/location/shares/{share_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a live share
+         * @description End it now.
+         *
+         *     Idempotent, because the stop button and an expiry can land in either
+         *     order and a second stop is the same answer arriving twice.
+         */
+        post: operations["stop_share_v1_location_shares__share_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/media/attachments/{attachment_id}/url": {
         parameters: {
             query?: never;
@@ -2486,6 +2584,20 @@ export interface components {
             /** Tag */
             tag: string;
         };
+        /** LocationPointOut */
+        LocationPointOut: {
+            /** Accuracy M */
+            accuracy_m: number | null;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+        };
         /** LoginRequest */
         LoginRequest: {
             /**
@@ -2568,7 +2680,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "text" | "voice" | "image" | "file" | "system";
+            type: "text" | "voice" | "image" | "file" | "system" | "location";
             voice?: components["schemas"]["VoiceNoteOut"] | null;
         };
         /** MessagePage */
@@ -2919,6 +3031,20 @@ export interface components {
             preferred_language: string;
             /** Status Text */
             status_text: string | null;
+        };
+        /** PublishPointRequest */
+        PublishPointRequest: {
+            /** Accuracy M */
+            accuracy_m?: number | null;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
         };
         /** ReadyCheck */
         ReadyCheck: {
@@ -3374,6 +3500,46 @@ export interface components {
             type: "text" | "image" | "file" | "voice";
             voice?: components["schemas"]["VoiceNoteInput"] | null;
         };
+        /** ShareOut */
+        ShareOut: {
+            /** Conversation Id */
+            conversation_id: string;
+            /** End Reason */
+            end_reason: ("stopped" | "expired" | "permission_lost" | "signed_out") | null;
+            /** Ended At */
+            ended_at: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Id */
+            id: string;
+            /** Is Live */
+            is_live: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pin" | "live";
+            latest: components["schemas"]["LocationPointOut"] | null;
+            /** Message Id */
+            message_id: string;
+            /** User Id */
+            user_id: string;
+        };
+        /**
+         * ShareTrackOut
+         * @description The path so far, oldest first.
+         *
+         *     Capped, and the cap is visible: a share that has been running for eight
+         *     hours has thousands of points and no map needs them all. The client draws
+         *     what it is given.
+         */
+        ShareTrackOut: {
+            /** Points */
+            points: components["schemas"]["LocationPointOut"][];
+            share: components["schemas"]["ShareOut"];
+            /** Truncated */
+            truncated: boolean;
+        };
         /** SnoozeReminderRequest */
         SnoozeReminderRequest: {
             /**
@@ -3457,6 +3623,35 @@ export interface components {
             storage_key: string;
             /** Upload Url */
             upload_url: string;
+        };
+        /** StartShareRequest */
+        StartShareRequest: {
+            /** Accuracy M */
+            accuracy_m?: number | null;
+            /** Conversation Id */
+            conversation_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pin" | "live";
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /** Message Id */
+            message_id?: string | null;
+            /** Minutes */
+            minutes?: (15 | 60 | 480) | null;
+        };
+        /** StopShareRequest */
+        StopShareRequest: {
+            /**
+             * Reason
+             * @default stopped
+             * @enum {string}
+             */
+            reason: "stopped" | "permission_lost" | "signed_out";
         };
         /**
          * TemporaryPassword
@@ -5594,6 +5789,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LanguageListResponse"];
+                };
+            };
+        };
+    };
+    start_share_v1_location_shares_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartShareRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_share_v1_location_shares__share_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareTrackOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publish_point_v1_location_shares__share_id__points_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishPointRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_share_v1_location_shares__share_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopShareRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
