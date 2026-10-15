@@ -48,6 +48,7 @@ import {
   type ConversationSummary,
   type PendingMessage,
 } from '@/lib/chat';
+import { useAppForeground } from '@/lib/foreground';
 import { canRevise } from '@/lib/message-revision';
 import { sameLanguage } from '@toktok/contracts';
 
@@ -161,6 +162,21 @@ export default function Thread() {
   useEffect(() => {
     void load();
   }, [load, epoch]);
+
+  // And again whenever the app comes back, without waiting for the socket.
+  //
+  // This is the fifteen seconds. Delivery itself is fast — measured at 260 to
+  // 520ms from a POST on one account to `message:new` on another's socket,
+  // against production — but a thread that only re-fetched on `epoch` could
+  // not show anything until the socket had reconnected, and the socket is cut
+  // on purpose when the app is backgrounded. So somebody who read the push
+  // notification and opened the app sat in front of an empty thread for as
+  // long as the reconnect took, which against a cold free instance is
+  // seconds. Indistinguishable, from the other side of the screen, from a
+  // message still in transit.
+  useAppForeground(() => {
+    void load();
+  });
 
   // Joining is only needed for a conversation created after this socket
   // connected; the server joins the rest at connect time. Harmless otherwise.
