@@ -65,7 +65,13 @@ export function deniedMessage(canAskAgain: boolean): string {
 export async function takePhoto(): Promise<CaptureResult> {
   let permission: ImagePicker.PermissionResponse;
   try {
-    permission = await ImagePicker.requestCameraPermissionsAsync();
+    // Wrapped, and this one is easy to miss: the *launch* below was
+    // wrapped first and this was not, so the camera still locked the app on
+    // its very first use — the run where the permission dialog appears.
+    permission = await aroundSystemUi(
+      () => ImagePicker.requestCameraPermissionsAsync(),
+      'camera-permission',
+    );
   } catch {
     return { kind: 'unavailable', message: 'The camera could not be opened on this device.' };
   }
@@ -84,7 +90,8 @@ export async function takePhoto(): Promise<CaptureResult> {
   try {
     // The camera is a separate activity, so the app leaves `active` for as
     // long as somebody takes to frame a photo. See `system-ui.ts`.
-    const result = await aroundSystemUi(() =>
+    const result = await aroundSystemUi(
+      () =>
       ImagePicker.launchCameraAsync({
       mediaTypes: ['images'],
       // Off on purpose. The system crop screen is a different gesture from
@@ -94,6 +101,7 @@ export async function takePhoto(): Promise<CaptureResult> {
       quality: CAPTURE_QUALITY,
       exif: false,
       }),
+      'camera-launch',
     );
 
     if (result.canceled || !result.assets?.length) return { kind: 'cancelled' };

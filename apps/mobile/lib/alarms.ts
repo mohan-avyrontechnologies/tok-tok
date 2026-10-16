@@ -668,7 +668,10 @@ export function prepare(): Promise<boolean> {
     // returns the refusal, so this is cheap rather than annoying.
     const granted =
       existing.granted ||
-      (await aroundSystemUi(() => Notifications.requestPermissionsAsync())).granted;
+      (await aroundSystemUi(
+        () => Notifications.requestPermissionsAsync(),
+        'notification-permission',
+      )).granted;
     return granted;
   })();
   return ready;

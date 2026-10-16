@@ -22,7 +22,10 @@ export async function askForMicrophone(): Promise<MicrophoneOutcome> {
     if (before.granted) return { ok: true };
     // Wrapped so the app lock does not treat Android's own permission
     // dialog as the person leaving Tok-Tok. See `system-ui.ts`.
-    const after = await aroundSystemUi(() => AudioModule.requestRecordingPermissionsAsync());
+    const after = await aroundSystemUi(
+      () => AudioModule.requestRecordingPermissionsAsync(),
+      'microphone-permission',
+    );
     return microphoneOutcome(before, after);
   } catch {
     // The module itself failed. Not a denial, and not something Settings

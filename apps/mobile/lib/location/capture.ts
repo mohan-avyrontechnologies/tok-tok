@@ -172,7 +172,10 @@ export async function servicesEnabled(): Promise<boolean> {
 export async function requestForeground(): Promise<LocationGrant> {
   // The system dialog is Android's window. Without this the app lock reads
   // the person answering it as the person leaving. See `system-ui.ts`.
-  const result = await aroundSystemUi(() => Location.requestForegroundPermissionsAsync());
+  const result = await aroundSystemUi(
+    () => Location.requestForegroundPermissionsAsync(),
+    'location-foreground-permission',
+  );
   return toGrant(result.status, null);
 }
 
@@ -191,7 +194,10 @@ export async function requestBackground(): Promise<LocationGrant> {
   // for as long as somebody takes to find the right radio button — exactly
   // the case the short tail in `system-ui.ts` cannot cover and the flag being
   // held across the await can.
-  const result = await aroundSystemUi(() => Location.requestBackgroundPermissionsAsync());
+  const result = await aroundSystemUi(
+    () => Location.requestBackgroundPermissionsAsync(),
+    'location-background-permission',
+  );
   return toGrant(foreground.status, result.status);
 }
 

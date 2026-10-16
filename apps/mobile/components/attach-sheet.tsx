@@ -79,13 +79,15 @@ export function AttachSheet({
     setPicking(true);
     try {
       // Android's window, not ours — see `system-ui.ts`.
-      const picked = await aroundSystemUi(() =>
+      const picked = await aroundSystemUi(
+        () =>
         DocumentPicker.getDocumentAsync({
           type: [...types],
           // Copied, because a content:// URI handed straight to the uploader
           // can be revoked the moment the picker closes.
           copyToCacheDirectory: true,
         }),
+        'attach-picker',
       );
       if (picked.canceled || !picked.assets?.length) return;
 

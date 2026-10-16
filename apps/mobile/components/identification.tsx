@@ -18,6 +18,7 @@ import { Linking, Pressable, Text, View } from 'react-native';
 import type { components } from '@toktok/api-client';
 
 import { useTheme, type as typeScale } from '@/lib/theme';
+import { aroundSystemUi } from '@/lib/system-ui';
 
 type Product = components['schemas']['ProductOut'];
 type Source = components['schemas']['Source'];
@@ -142,7 +143,9 @@ export function Sources({ sources }: { sources: Source[] }) {
       {sources.map((source) => (
         <Pressable
           key={source.uri}
-          onPress={() => void Linking.openURL(source.uri)}
+          onPress={() =>
+            void aroundSystemUi(() => Linking.openURL(source.uri), 'open-source')
+          }
           accessibilityRole="link"
           hitSlop={4}
         >

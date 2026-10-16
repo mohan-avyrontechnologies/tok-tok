@@ -183,13 +183,16 @@ export async function saveSettings(settings: AppLockSettings): Promise<void> {
 export async function openSecuritySettings(): Promise<void> {
   try {
     if (Platform.OS === 'android') {
-      await aroundSystemUi(() => Linking.sendIntent('android.settings.SECURITY_SETTINGS'));
+      await aroundSystemUi(
+        () => Linking.sendIntent('android.settings.SECURITY_SETTINGS'),
+        'security-settings',
+      );
       return;
     }
-    await Linking.openSettings();
+    await aroundSystemUi(() => Linking.openSettings(), 'app-settings');
   } catch {
     try {
-      await Linking.openSettings();
+      await aroundSystemUi(() => Linking.openSettings(), 'app-settings');
     } catch {
       // Nothing left to try. The explanation on screen still names what to
       // go and do.

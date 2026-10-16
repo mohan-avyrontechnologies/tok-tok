@@ -168,14 +168,21 @@ export function AppLockGate({
         // take effect without a restart.
         recheck();
         const at = Date.now();
-        if (
-          locksOnReturn({
-            settings,
-            leftAt: leftAt.current,
-            now: at,
-            systemUi: expectingSystemUi(at),
-          })
-        ) {
+        const ours = expectingSystemUi(at);
+        const away = leftAt.current === null ? null : at - leftAt.current;
+        if (locksOnReturn({ settings, leftAt: leftAt.current, now: at, systemUi: ours })) {
+          // Said out loud, because "which launch is not wrapped" was a
+          // question that cost a report, a grep and a guess the first time.
+          // Paired with the `[system-ui] → label` lines, this names the
+          // culprit: the last arrow before a lock is the launch that was
+          // missed.
+          //
+          //     adb logcat -s ReactNativeJS | grep -E "\[system-ui\]|\[app-lock\]"
+          //
+          // eslint-disable-next-line no-console
+          console.log(
+            `[app-lock] locking: away=${away === null ? 'cold start' : `${away}ms`} ours=${ours}`,
+          );
           setUnlocked(false);
         } else {
           // Came back from our own dialog, or inside the grace. Forget the

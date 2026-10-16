@@ -63,12 +63,27 @@ export const TAIL_MS = 2_000;
  * whole point — a launch that throws must still release the flag, and a
  * forgotten release is a lock that never engages again until the app restarts.
  */
-export async function aroundSystemUi<T>(launch: () => Promise<T>): Promise<T> {
+export async function aroundSystemUi<T>(
+  launch: () => Promise<T>,
+  /**
+   * What this launch is, for the log.
+   *
+   * Optional, and worth passing. The first round of this fix wrapped the
+   * camera *launch* and missed the camera *permission*, so the camera still
+   * locked the app on its first use — and finding that out took a report, a
+   * grep and a guess. A labelled launch says so in the log instead.
+   */
+  label = 'system-ui',
+): Promise<T> {
   enterSystemUi();
+  // eslint-disable-next-line no-console
+  console.log(`[system-ui] → ${label}`);
   try {
     return await launch();
   } finally {
     leaveSystemUi();
+    // eslint-disable-next-line no-console
+    console.log(`[system-ui] ← ${label}`);
   }
 }
 

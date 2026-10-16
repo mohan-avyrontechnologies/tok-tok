@@ -29,6 +29,7 @@ import { bucketPeaks, formatBytes } from '@/lib/attachments';
 import { attachmentUrl } from '@/lib/upload';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { formatDuration } from '@/lib/voice';
+import { aroundSystemUi } from '@/lib/system-ui';
 
 type Attachment = components['schemas']['AttachmentOut'];
 type VoiceNote = components['schemas']['VoiceNoteOut'];
@@ -131,7 +132,15 @@ function ImageAttachment({ attachment }: { attachment: Attachment }) {
     // image viewer in this app, and the gallery already does pinch, rotate and
     // share better than one written here would.
     const supported = await Linking.canOpenURL(url).catch(() => false);
-    if (supported) await Linking.openURL(url).catch(() => undefined);
+    // Handing a file to the gallery or a PDF viewer leaves Tok-Tok for as
+    // long as somebody looks at it, which is a real departure — but it is one
+    // *we* started from a tap inside the app, so coming back to a lock screen
+    // is the same surprise as the picker was.
+    if (supported) {
+      await aroundSystemUi(() => Linking.openURL(url), 'open-attachment').catch(
+        () => undefined,
+      );
+    }
   }
 
   if (failed) {
@@ -195,7 +204,11 @@ function DocumentCard({ attachment }: { attachment: Attachment }) {
     setBusy(false);
     if (!url) return;
     const supported = await Linking.canOpenURL(url).catch(() => false);
-    if (supported) await Linking.openURL(url).catch(() => undefined);
+    if (supported) {
+      await aroundSystemUi(() => Linking.openURL(url), 'open-attachment').catch(
+        () => undefined,
+      );
+    }
   }
 
   return (

@@ -159,11 +159,13 @@ export function useDocuments() {
     setError(null);
 
     // The picker is Android's window, not ours. See `system-ui.ts`.
-    const picked = await aroundSystemUi(() =>
+    const picked = await aroundSystemUi(
+      () =>
       DocumentPicker.getDocumentAsync({
         type: ACCEPTED,
         copyToCacheDirectory: true,
       }),
+      'document-picker',
     );
     if (picked.canceled || !picked.assets?.length) return null;
 
