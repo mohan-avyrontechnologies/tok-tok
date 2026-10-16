@@ -36,6 +36,13 @@ class ActionItem(BaseModel):
     # 'normal' | 'important' | 'medical'. Defaulted rather than required, so a
     # model that omits it produces a quiet task rather than no task.
     importance: str = "normal"
+    # Whether the transcript asked *this* person to do it, including by name.
+    #
+    # Here as well as in the extraction schema because the recording screen
+    # lists every action item from the meeting, and which ones are yours is
+    # the first thing somebody wants to know when three people took something
+    # on. Defaulted false: an item nobody attributed is not the reader's.
+    for_me: bool = False
 
 
 class RecordingOut(BaseModel):

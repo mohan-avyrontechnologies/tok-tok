@@ -2110,6 +2110,11 @@ export interface components {
             /** Due At */
             due_at?: string | null;
             /**
+             * For Me
+             * @default false
+             */
+            for_me: boolean;
+            /**
              * Importance
              * @default normal
              */

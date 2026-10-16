@@ -25,6 +25,11 @@
             ],
             "title": "Due At"
           },
+          "for_me": {
+            "default": false,
+            "title": "For Me",
+            "type": "boolean"
+          },
           "importance": {
             "default": "normal",
             "title": "Importance",
