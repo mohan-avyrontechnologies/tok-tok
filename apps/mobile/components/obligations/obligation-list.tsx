@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 
+import { RemindWhere } from '@/components/obligations/remind-where';
 import {
   deadlineLabel,
   partyLabel,
@@ -109,6 +110,7 @@ export function ObligationList({ flow }: { flow: ObligationFlow }) {
             <ObligationRow
               key={`${item.source}:${item.id}`}
               item={item}
+              flow={flow}
               onAct={(action) => flow.act(item, action)}
               loadDetail={flow.detail}
             />
@@ -121,10 +123,12 @@ export function ObligationList({ flow }: { flow: ObligationFlow }) {
 
 function ObligationRow({
   item,
+  flow,
   onAct,
   loadDetail,
 }: {
   item: ViewItem;
+  flow: ObligationFlow;
   onAct: (action: ObligationAction) => Promise<void>;
   loadDetail: (id: string) => Promise<ObligationDetail | null>;
 }) {
@@ -171,6 +175,11 @@ function ObligationRow({
       )}
 
       {open && <History id={item.id} load={loadDetail} />}
+
+      {/* Above the actions, and only for a live obligation. A reminder
+          somebody set themselves already has its own time, and a finished
+          task has nowhere left to be reminded about. */}
+      {!finished && item.source === 'obligation' && <RemindWhere item={item} flow={flow} />}
 
       {!finished && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>

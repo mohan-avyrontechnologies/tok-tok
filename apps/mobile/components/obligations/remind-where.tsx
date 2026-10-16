@@ -1,0 +1,182 @@
+/**
+ * Changing when a live task reminds you, from the row it is on.
+ *
+ * ## Why this exists
+ *
+ * A task confirmed with the wrong trigger — or with none, which is what
+ * happens when the suggestion card loses its state to a remount between
+ * picking and confirming — could not be changed. The row offered Done,
+ * Snooze and Cancel, and the trigger picker lived only on the suggestion
+ * card, which the task had already left. The only way back was to cancel it
+ * and record the conversation again, which is not a way back.
+ *
+ * So the same `PATCH` the suggestion card's corrections go through is
+ * reachable here too. One endpoint, two entry points, and the second one is
+ * the one that makes the first one's mistakes cheap.
+ *
+ * ## Collapsed, and quiet about it
+ *
+ * Shown as one line that states the current arrangement — "Reminds you when
+ * you leave Home", or nothing at all when there is no trigger and no place
+ * saved. Most tasks have no trigger and want none, so this must not look like
+ * something that needs attention: it is the answer to "can I make this one
+ * remind me", asked by somebody who has already decided it should.
+ */
+import { useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
+
+import type { ObligationFlow, ViewItem } from '@/lib/obligations';
+import { usePlaces } from '@/lib/places';
+import {
+  TRIGGERS,
+  canOffer,
+  needsPlace,
+  readyToConfirm,
+  triggerLabel,
+  triggerOf,
+  type Trigger,
+} from '@/lib/task-triggers';
+import { useTheme, type as typeScale } from '@/lib/theme';
+
+export function RemindWhere({ item, flow }: { item: ViewItem; flow: ObligationFlow }) {
+  const theme = useTheme();
+  const places = usePlaces();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  // A trigger chosen but not yet sent, because it needs a place and there is
+  // more than one to choose from. Held so the next tap picks the place rather
+  // than sending something the server would refuse.
+  const [pending, setPending] = useState<Trigger | null>(null);
+
+  const current = triggerOf(item.trigger);
+  const currentPlace = places.places.find((place) => place.id === item.place_id) ?? null;
+
+  // Nothing to offer and nothing set: say nothing. A row that advertises a
+  // feature which cannot work yet is a row with a dead end on it.
+  if (current === 'none' && places.places.length === 0) return null;
+
+  const hasDeadline = item.deadline_at !== null && item.deadline_at !== undefined;
+  const offered = TRIGGERS.filter((option) =>
+    canOffer(option, { placeCount: places.places.length, hasDeadline }),
+  );
+
+  async function choose(option: Trigger) {
+    // One place is not a choice, as on the suggestion card.
+    const place =
+      needsPlace(option) && places.places.length === 1 ? places.places[0]!.id : null;
+
+    if (needsPlace(option) && places.places.length > 1) {
+      // Needs a place and there is more than one. Left open so the place
+      // list below is what gets tapped next, rather than sending something
+      // the server would refuse.
+      setPending(option);
+      return;
+    }
+
+    if (!readyToConfirm(option, { placeId: place, hasDeadline })) {
+      setRefused('Choose a place for that reminder.');
+      return;
+    }
+
+    await send(option, place);
+  }
+
+  async function send(option: Trigger, place: string | null) {
+    setBusy(true);
+    setRefused(null);
+    const why = await flow.retrigger(item, {
+      trigger: option,
+      place_id: needsPlace(option) ? place : null,
+    });
+    setRefused(why);
+    setBusy(false);
+    if (why === null) {
+      setOpen(false);
+      setPending(null);
+    }
+  }
+
+  return (
+    <View style={{ gap: theme.space[2] }}>
+      <Pressable
+        onPress={() => setOpen((shown) => !shown)}
+        disabled={busy}
+        accessibilityRole="button"
+        accessibilityLabel={`Reminder: ${triggerLabel(current, currentPlace?.label ?? null)}. Tap to change.`}
+        hitSlop={6}
+      >
+        <Text style={[typeScale.caption, { color: theme.color.accent }]}>
+          {current === 'none'
+            ? 'Remind me somewhere…'
+            : `Reminds you · ${triggerLabel(current, currentPlace?.label ?? null)}`}
+        </Text>
+      </Pressable>
+
+      {open && (
+        <View style={{ gap: theme.space[2] }}>
+          {(pending === null ? offered : []).map((option) => (
+            <Pressable
+              key={option}
+              onPress={() => void choose(option)}
+              disabled={busy}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: option === current }}
+              style={{
+                minHeight: 44,
+                justifyContent: 'center',
+                paddingHorizontal: theme.space[3],
+                borderRadius: theme.radius.sm,
+                borderWidth: 1.5,
+                borderColor: option === current ? theme.color.accent : theme.color.rule,
+              }}
+            >
+              <Text
+                style={[
+                  typeScale.body,
+                  { color: option === current ? theme.color.accent : theme.color.ink },
+                ]}
+              >
+                {triggerLabel(option, null)}
+              </Text>
+            </Pressable>
+          ))}
+
+          {/* Which place, when the chosen trigger needs one and there is more
+              than one to choose from. */}
+          {pending !== null &&
+            places.places.map((place) => (
+              <Pressable
+                key={place.id}
+                onPress={() => void send(pending, place.id)}
+                disabled={busy}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: place.id === item.place_id }}
+                style={{
+                  minHeight: 44,
+                  justifyContent: 'center',
+                  paddingHorizontal: theme.space[3],
+                  borderRadius: theme.radius.sm,
+                  borderWidth: 1.5,
+                  borderColor: theme.color.rule,
+                }}
+              >
+                <Text style={[typeScale.body, { color: theme.color.ink }]}>
+                  {`${triggerLabel(pending, place.label)}`}
+                </Text>
+              </Pressable>
+            ))}
+        </View>
+      )}
+
+      {refused && (
+        <Text
+          accessibilityRole="alert"
+          style={[typeScale.caption, { color: theme.color.danger }]}
+        >
+          {refused}
+        </Text>
+      )}
+    </View>
+  );
+}

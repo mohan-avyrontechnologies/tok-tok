@@ -79,6 +79,11 @@ export interface ObligationFlow {
    * cards: the screen-level message cannot say which card it is about, and
    * the card that was tapped is the only place the message belongs.
    */
+  /** Change when a confirmed task reminds you. See the implementation. */
+  retrigger: (
+    item: ViewItem,
+    fields: { trigger: string; place_id: string | null },
+  ) => Promise<string | null>;
   confirmTask: (
     item: ViewItem,
     fields?: { importance?: string; trigger?: string; place_id?: string | null },
@@ -217,6 +222,53 @@ export function useObligations(): ObligationFlow {
   );
 
   /**
+   * Change when a confirmed task reminds you.
+   *
+   * The same `PATCH` the suggestion card's corrections go through, reachable
+   * from a row that is already live. It exists because the alternative was
+   * unrecoverable: a task confirmed with no trigger could never become a
+   * place reminder, and the only way back was to cancel it and record the
+   * conversation again.
+   *
+   * Returns the reason it failed, or null, like `confirmTask` — and for the
+   * same reason: a list has one error slot and many rows.
+   */
+  const retrigger = useCallback(
+    async (
+      item: ViewItem,
+      fields: { trigger: string; place_id: string | null },
+    ): Promise<string | null> => {
+      if (item.source === 'reminder') {
+        return 'A reminder you set yourself cannot be tied to a place yet.';
+      }
+      setError(null);
+      try {
+        const { error } = await api.PATCH('/v1/obligations/{obligation_id}', {
+          params: { path: { obligation_id: item.id } },
+          body: fields,
+        });
+        if (error) {
+          // eslint-disable-next-line no-console
+          console.warn(`[tasks] retrigger refused: ${JSON.stringify(error)}`);
+          const why = serverSaid(error, 'That could not be changed.');
+          setError(why);
+          return why;
+        }
+      } catch {
+        const why = 'Could not reach Tok-Tok. Check your connection.';
+        setError(why);
+        return why;
+      }
+      await refresh();
+      // The set of fences has almost certainly just changed — that is the
+      // whole point of this call.
+      void syncFences();
+      return null;
+    },
+    [refresh],
+  );
+
+  /**
    * One obligation with its event log, fetched when a row is opened.
    *
    * Not part of the list: fifty rows do not want fifty event logs attached
@@ -234,7 +286,7 @@ export function useObligations(): ObligationFlow {
     }
   }, []);
 
-  return { views, loading, error, refresh, act, confirmTask, detail };
+  return { views, loading, error, refresh, act, confirmTask, retrigger, detail };
 }
 
 /**

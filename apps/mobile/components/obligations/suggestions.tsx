@@ -112,6 +112,14 @@ function SuggestionRow({
   const [trigger, setTrigger] = useState<Trigger>(() => triggerOf(item.trigger));
   const [placeId, setPlaceId] = useState<string | null>(item.place_id ?? null);
   const [choosingWhen, setChoosingWhen] = useState(false);
+  // Whether the person actually chose a trigger on this card.
+  //
+  // Without this, Confirm sent `trigger: 'none'` whether or not anybody had
+  // opened the picker — so an untouched card overwrote whatever the
+  // extraction had proposed with the default, and a card that lost its state
+  // to a remount silently confirmed the wrong thing. A key that was not
+  // touched is not sent.
+  const [chose, setChose] = useState(false);
   // Why the last attempt failed, on this card.
   //
   // Per card rather than per screen. Four suggestions out of one meeting is
@@ -164,6 +172,7 @@ function SuggestionRow({
               <Pressable
                 key={option}
                 onPress={() => {
+                  setChose(true);
                   setTrigger(option);
                   // One saved place is not a choice. Picking it for them is
                   // the difference between two taps and four, and being
@@ -373,12 +382,19 @@ function SuggestionRow({
             void flow
               .confirmTask(item, {
                 importance,
-                trigger,
-                // Sent explicitly as null when there is no place, so
-                // switching from "when I reach Home" back to "no reminder"
-                // clears the place rather than leaving it attached to a
-                // trigger that ignores it.
-                place_id: needsPlace(trigger) ? placeId : null,
+                // Only when it was chosen here. An untouched card must not
+                // overwrite what the extraction proposed with this card's
+                // default — see `chose`.
+                ...(chose
+                  ? {
+                      trigger,
+                      // Explicitly null when there is no place, so switching
+                      // from "when I reach Home" back to "no reminder"
+                      // clears the place rather than leaving it attached to
+                      // a trigger that ignores it.
+                      place_id: needsPlace(trigger) ? placeId : null,
+                    }
+                  : {}),
               })
               .then(setRefused)
               .finally(() => setBusy(false));
