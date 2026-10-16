@@ -1082,6 +1082,20 @@ class Recording(Base, TimestampMixin):
     # language anybody spoke. A meeting held in Telugu can be explained in
     # English, and that is the point of asking.
     language: Mapped[str] = mapped_column(String(16), default="en-IN", nullable=False)
+    # What was actually spoken, judged from the transcript rather than taken
+    # from the chip above.
+    #
+    # Two fields because they answer two questions and the product kept
+    # confusing them: `language` is what the reader asked to read, this is
+    # what the microphone heard. Conflating them meant a Telugu conversation
+    # recorded with the English chip selected had an English summary over a
+    # transcript of romanised Telugu, and nothing on the screen would
+    # translate it — the row said English, the chip said English, so there
+    # was by definition nothing to do.
+    #
+    # Null for every recording read before this existed. Null means unknown,
+    # not "the same as `language`", and the reader treats it that way.
+    spoken_language: Mapped[str | None] = mapped_column(String(16))
     # The same reading, in other languages, keyed by BCP-47 tag:
     # {"hi-IN": {"summary": ..., "key_points": [...], "action_items": [...]}}.
     #
@@ -1089,9 +1103,11 @@ class Recording(Base, TimestampMixin):
     # model call, and somebody switching between two languages to compare them
     # should pay for each once rather than once per glance.
     #
-    # Only the short parts are here. The transcript is deliberately absent: it
-    # is the record of what was actually said, in the words it was said in,
-    # and a translated transcript is a different document under the same name.
+    # The transcript is here too, under `segments`, which reverses the
+    # original decision. A translated transcript *is* a different document —
+    # but somebody who cannot read Telugu gets nothing at all from the Telugu
+    # one, so the choice was never "the real words or a translation", it was
+    # "a translation or an unreadable page". The real words stay one tap away.
     translations: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     # --- what was read out of it ---
@@ -1421,7 +1437,8 @@ class LocationSettings(Base, TimestampMixin):
 class Place(Base, TimestampMixin):
     """Somewhere worth naming — home, the office, anywhere else.
 
-    The radius is bounded in the database as well as in `geofence.ts`, because
+    The radius is bounded in the database, and it is the only copy of that
+    rule left — the phone sends `DEFAULT_RADIUS_M` and nothing else, because
     a place is the input to a fence, and a fence with a five-metre radius is a
     notification every time a phone on a desk moves between two GPS fixes.
     """

@@ -491,7 +491,8 @@
               "unacknowledged",
               "confirmed",
               "dismissed",
-              "triggered"
+              "triggered",
+              "deleted"
             ],
             "type": "string"
           },

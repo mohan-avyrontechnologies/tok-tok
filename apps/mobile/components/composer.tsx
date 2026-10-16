@@ -3,10 +3,15 @@
  *
  * Three things this has to get right, in the order people notice them:
  *
- *   1. It must sit above the keyboard, always. The thread's
- *      KeyboardAvoidingView handles the lift; this keeps its own bottom
- *      padding tied to the safe-area inset so it clears the gesture bar when
- *      the keyboard is *down* too.
+ *   1. It must sit above the keyboard, always, and it now does that itself.
+ *      The thread screen used to own the lift with a KeyboardAvoidingView,
+ *      which on Android was passed no behavior at all and therefore avoided
+ *      nothing once edge-to-edge stopped the window being resized — the
+ *      composer sat behind the keys with its top edge showing. The thing
+ *      that must clear the keyboard is the right thing to own the clearing,
+ *      so the bottom padding is `max(keyboard, safe area)` here: the gesture
+ *      bar when the keyboard is down, the keyboard when it is up, and never
+ *      both added together. See `lib/keyboard.ts`.
  *   2. It must grow with the text and then stop. An input that grows without
  *      limit eventually hides the conversation it belongs to.
  *   3. The send and microphone controls swap in place rather than sitting side
@@ -24,6 +29,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { bottomInset, useKeyboardHeight } from '@/lib/keyboard';
 import Animated, { FadeIn, ZoomIn } from 'react-native-reanimated';
 
 import { Waveform } from '@/components/brand';
@@ -76,6 +82,7 @@ export function Composer({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
   const [value, setValue] = useState('');
   const [height, setHeight] = useState(0);
   const lastPing = useRef(0);
@@ -176,7 +183,8 @@ export function Composer({
           gap: theme.space[2],
           paddingHorizontal: theme.space[3],
           paddingTop: theme.space[3],
-          paddingBottom: insets.bottom + theme.space[3],
+          paddingBottom:
+            bottomInset({ keyboard, safeArea: insets.bottom }) + theme.space[3],
         }}
       >
         {/* Hidden while editing: an edit changes words that were already sent,

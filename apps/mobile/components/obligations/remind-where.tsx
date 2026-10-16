@@ -17,16 +17,21 @@
  * ## Collapsed, and quiet about it
  *
  * Shown as one line that states the current arrangement — "Reminds you when
- * you leave Home", or nothing at all when there is no trigger and no place
- * saved. Most tasks have no trigger and want none, so this must not look like
- * something that needs attention: it is the answer to "can I make this one
- * remind me", asked by somebody who has already decided it should.
+ * you leave Home" — or an invitation when there is none: "Remind me
+ * somewhere…". Most tasks have no trigger and want none, so this must not
+ * look like something that needs attention: it is the answer to "can I make
+ * this one remind me", asked by somebody who has already decided it should.
+ *
+ * It is on every live task, including when no place has been saved yet. It
+ * used to hide itself in that case, which made the feature invisible to
+ * precisely the people who had never used it — tapping it now says what to
+ * do first instead of there being nothing to tap.
  */
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import type { ObligationFlow, ViewItem } from '@/lib/obligations';
-import { usePlaces } from '@/lib/places';
+import type { PlacesFlow } from '@/lib/places';
 import {
   TRIGGERS,
   canOffer,
@@ -38,9 +43,25 @@ import {
 } from '@/lib/task-triggers';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
-export function RemindWhere({ item, flow }: { item: ViewItem; flow: ObligationFlow }) {
+export function RemindWhere({
+  item,
+  flow,
+  places,
+}: {
+  item: ViewItem;
+  flow: ObligationFlow;
+  /**
+   * The saved places, fetched once by the list.
+   *
+   * Passed in rather than read with `usePlaces()` here, which is what this
+   * did: a hook per row meant one `GET /v1/places` per task on screen —
+   * eight rows, eight identical requests — and a row whose request happened
+   * to fail silently hid its own reminder line while its neighbours kept
+   * theirs.
+   */
+  places: PlacesFlow;
+}) {
   const theme = useTheme();
-  const places = usePlaces();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
@@ -51,10 +72,8 @@ export function RemindWhere({ item, flow }: { item: ViewItem; flow: ObligationFl
 
   const current = triggerOf(item.trigger);
   const currentPlace = places.places.find((place) => place.id === item.place_id) ?? null;
-
-  // Nothing to offer and nothing set: say nothing. A row that advertises a
-  // feature which cannot work yet is a row with a dead end on it.
-  if (current === 'none' && places.places.length === 0) return null;
+  // Nothing saved to fire at. The line is still shown — see below.
+  const nowhereYet = places.places.length === 0;
 
   const hasDeadline = item.deadline_at !== null && item.deadline_at !== undefined;
   const offered = TRIGGERS.filter((option) =>
@@ -112,6 +131,20 @@ export function RemindWhere({ item, flow }: { item: ViewItem; flow: ObligationFl
             : `Reminds you · ${triggerLabel(current, currentPlace?.label ?? null)}`}
         </Text>
       </Pressable>
+
+      {open && nowhereYet && !hasDeadline && (
+        /* Opened with nothing to offer.
+         *
+         * This used to render nothing at all — the line was hidden whenever
+         * no place was saved, so the one feature that needed a place was
+         * invisible to exactly the people who had not saved one. A reminder
+         * that cannot be set yet is worth a sentence saying what it needs;
+         * silence reads as "this app cannot do that". */
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          Save a place in Profile → Places first, and this can remind you when
+          you arrive there or leave.
+        </Text>
+      )}
 
       {open && (
         <View style={{ gap: theme.space[2] }}>

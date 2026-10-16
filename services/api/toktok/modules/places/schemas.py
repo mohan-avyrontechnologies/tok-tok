@@ -1,7 +1,7 @@
 """Somewhere worth naming.
 
 A place is the input to a geofence, so the bounds here are the bounds in
-`geofence.ts` and in the `places` table — three copies of the same two
+the phone's `DEFAULT_RADIUS_M` and in the `places` table — copies of the same two
 numbers, which is three chances to disagree and is still the right
 arrangement: the client needs them to disable a slider, the server needs them
 to refuse a request, and the table needs them so no path at all can write a
@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 #: "recorded at a place you saved".
 PlaceKind = Literal["home", "office", "custom"]
 
-#: The same numbers as `clampRadius` in `geofence.ts` and the `sane_radius`
+#: The same numbers as the `sane_radius`
 #: constraint on the table.
 #:
 #: Fifty metres is about the accuracy of a good urban fix, so anything tighter

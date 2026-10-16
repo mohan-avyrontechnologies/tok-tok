@@ -30,6 +30,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { bottomInset, useKeyboardHeight } from '@/lib/keyboard';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
 import { ObligationList } from '@/components/obligations/obligation-list';
@@ -51,6 +53,7 @@ function formatDuration(ms: number): string {
 export default function RemindersScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
   const flow = useReminders();
   const [category, setCategory] = useState<Category>('today');
 
@@ -115,7 +118,10 @@ export default function RemindersScreen() {
       <ScrollView
         contentContainerStyle={{
           padding: theme.space[5],
-          paddingBottom: insets.bottom + theme.space[8],
+          // Room for the keyboard when it is up, so a focused input near the
+          // bottom can be scrolled above it. Edge-to-edge means the window is
+          // no longer resized for us; see `lib/keyboard.ts`.
+          paddingBottom: bottomInset({ keyboard, safeArea: insets.bottom }) + theme.space[8],
           gap: theme.space[5],
         }}
         keyboardShouldPersistTaps="handled"

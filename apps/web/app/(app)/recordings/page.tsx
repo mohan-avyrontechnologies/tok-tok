@@ -25,6 +25,7 @@ import type { components } from '@toktok/api-client';
 
 import {
   LANGUAGES as LANGUAGE_CHOICES,
+  languageLabel,
   normaliseLanguage,
   sameLanguage,
 } from '@toktok/contracts';
@@ -305,13 +306,26 @@ function Detail({
   const chooseLanguage = useCallback(
     async (tag: string) => {
       setShown(tag);
-      // Already have it, or it is the original — nothing to fetch.
-      if (tag === recording.language || recording.translations?.[tag]) return;
+      if (recording.translations?.[tag]) return;
+
+      // Asking for the language the summary is already in is usually nothing
+      // to do — unless the conversation was not in that language. Somebody
+      // can hold a Telugu conversation with the English chip selected, and
+      // the transcript then needs translating even though the summary does
+      // not. `spoken_language` is null for anything read before the question
+      // was asked, and null means unknown rather than "the same": unknown
+      // spends no model call, and re-reading the recording is how to find
+      // out.
+      const spoken = recording.spoken_language;
+      if (sameLanguage(tag, recording.language) && (!spoken || sameLanguage(spoken, tag))) {
+        return;
+      }
+
       setTranslating(true);
       await flow.translate(recording.id, tag);
       setTranslating(false);
     },
-    [flow, recording.id, recording.language, recording.translations],
+    [flow, recording.id, recording.language, recording.spoken_language, recording.translations],
   );
 
   /**
@@ -342,10 +356,15 @@ function Detail({
   useEffect(() => {
     if (followedProfile.current) return;
     const mine = normaliseLanguage(user?.default_recording_language ?? user?.preferred_language);
-    if (sameLanguage(mine, recording.language)) return;
+    if (
+      sameLanguage(mine, recording.language) &&
+      (!recording.spoken_language || sameLanguage(recording.spoken_language, mine))
+    ) {
+      return;
+    }
     followedProfile.current = true;
     void chooseLanguage(mine);
-  }, [chooseLanguage, recording.language, user]);
+  }, [chooseLanguage, recording.language, recording.spoken_language, user]);
 
   /**
    * Read it aloud, using the voices the browser already has.
@@ -630,7 +649,13 @@ function Detail({
                 onClick={() => setSpokenTranscript((value) => !value)}
                 className="text-xs text-[var(--ink-soft)] underline-offset-2 hover:underline"
               >
-                {spokenTranscript ? 'Show translation' : 'Show original'}
+                {spokenTranscript
+                  ? `Show in ${languageLabel(shown)}`
+                  : `Show what was said${
+                      recording.spoken_language
+                        ? ` in ${languageLabel(recording.spoken_language)}`
+                        : ''
+                    }`}
               </button>
             )}
           </div>

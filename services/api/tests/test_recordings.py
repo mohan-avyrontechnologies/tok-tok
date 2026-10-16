@@ -12,7 +12,7 @@ no summary is still worth having.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -699,3 +699,181 @@ class TestSplittingATranscript:
         assert len(segments) == 1
         assert segments[0]["speaker"] == ""
         assert segments[0]["text"] == "An aside with no speaker or time at all."
+
+
+class TestTheTranscriptFollowsTheChip:
+    """A Telugu conversation recorded with the English chip selected.
+
+    The case from the field, in full. The chip decides what the summary is
+    *written* in; it says nothing about what anybody said. Asking for English
+    used to be a no-op here — the row already said `en-IN`, so `translate`
+    returned early — which left the transcript as the one thing on the screen
+    the reader could not read and nothing would translate.
+    """
+
+    SPOKEN_TELUGU: ClassVar[dict[str, Any]] = {
+        **A_SUMMARY,
+        "spoken_language": "te-IN",
+    }
+
+    async def test_the_spoken_language_is_recorded_separately(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client, email="chip@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+
+        await transcribe(recording["id"], FakeLlm(summary=self.SPOKEN_TELUGU))
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        body = detail.json()
+        # What was asked for, and what was heard. Two fields because they are
+        # two answers.
+        assert body["language"] == "en-IN"
+        assert body["spoken_language"] == "te-IN"
+
+    async def test_english_translates_the_transcript_even_though_the_summary_is_english(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client, email="chip2@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(recording["id"], FakeLlm(summary=self.SPOKEN_TELUGU))
+
+        # The translated turns the model returns. One per turn, which is the
+        # alignment `_translate_segments` refuses to proceed without.
+        turns = ["Where are we with the migration?", "Blocked on the index.", "Send the deck."]
+        async with session_scope() as db:
+            service = RecordingService(
+                db, get_storage_provider(), FakeLlm(summary={"segments": turns})
+            )
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        english = detail.json()["translations"]["en-IN"]
+        assert [turn["text"] for turn in english["segments"]] == turns
+        # The summary is copied, not translated into the language it is
+        # already in — a second judgement of the same meeting would quietly
+        # disagree with the first.
+        assert english["summary"] == A_SUMMARY["summary"]
+        assert english["key_points"] == A_SUMMARY["key_points"]
+
+    async def test_a_recording_in_the_language_it_is_read_in_costs_nothing(
+        self, client: AsyncClient
+    ) -> None:
+        """The common case stays free.
+
+        An English conversation read in English has nothing to translate, and
+        must not spend a model call discovering that.
+        """
+        session = await register(client, email="chip3@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(
+            recording["id"], FakeLlm(summary={**A_SUMMARY, "spoken_language": "en-IN"})
+        )
+
+        async with session_scope() as db:
+            service = RecordingService(db, get_storage_provider(), _RefusingLlm())
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        assert detail.json()["translations"] == {}
+
+    async def test_an_unknown_spoken_language_does_not_block_the_transcript(
+        self, client: AsyncClient
+    ) -> None:
+        """Null means nobody asked, so the door stays open.
+
+        Every recording read before `spoken_language` existed has null. The
+        server will translate the transcript if asked; what it will not do is
+        assume null means "the same", which is the assumption that produced
+        the bug.
+        """
+        session = await register(client, email="chip4@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(recording["id"], FakeLlm())  # no spoken_language in the summary
+
+        async with session_scope() as db:
+            row = await db.get(Recording, recording["id"])
+            assert row is not None
+            # Stays null. Defaulting to the chip would write down the
+            # assumption this field exists to stop making, and would mean the
+            # column is never null for anybody to notice.
+            assert row.spoken_language is None
+
+        # And the transcript can still be translated on request, because
+        # unknown is not agreement.
+        turns = ["one", "two", "three"]
+        async with session_scope() as db:
+            service = RecordingService(
+                db, get_storage_provider(), FakeLlm(summary={"segments": turns})
+            )
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        assert [t["text"] for t in detail.json()["translations"]["en-IN"]["segments"]] == turns
+
+
+class TestReadingItAgainReplacesTheTranscript:
+    async def test_it_clears_the_translations_of_the_old_transcript(
+        self, client: AsyncClient
+    ) -> None:
+        """Otherwise the bad reading outlives its replacement.
+
+        The clients prefer a translated transcript to the original, so a
+        cached translation of a transcript that is being replaced would stay
+        on screen for ever — with the fresh, correct transcript underneath it,
+        unseen.
+        """
+        session = await register(client, email="again@example.com", display_name="Again")
+        recording = await a_recording(client, session)
+        await transcribe(recording["id"], FakeLlm())
+        async with session_scope() as db:
+            service = RecordingService(
+                db, get_storage_provider(), FakeLlm(summary={"segments": ["a", "b", "c"]})
+            )
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="te-IN"
+            )
+
+        retried = await client.post(
+            f"/v1/recordings/{recording['id']}/retry", headers=auth_headers(session)
+        )
+
+        assert retried.status_code == 200, retried.text
+        async with session_scope() as db:
+            row = await db.get(Recording, recording["id"])
+            assert row is not None
+            assert row.translations == {}
+            assert row.spoken_language is None
+            assert row.status == "transcribing"
+
+
+class _RefusingLlm:
+    """Fails if anything calls it. For proving a path costs no model call."""
+
+    name = "refusing"
+
+    async def extract(self, **_: Any) -> StructuredResult:
+        raise AssertionError("nothing should be translated here")
+
+    async def read_audio(self, *args: Any, **kwargs: Any) -> str:
+        raise AssertionError("nothing should be transcribed here")
+
+    async def embed(self, *args: Any, **kwargs: Any) -> list[list[float]]:
+        raise AssertionError("no")
+
+    async def read_file(self, *args: Any, **kwargs: Any) -> str:
+        raise AssertionError("no")

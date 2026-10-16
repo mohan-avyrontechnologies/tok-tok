@@ -52,6 +52,13 @@ class RecordingOut(BaseModel):
     status: RecordingStatus
     error: str | None
     language: str
+    #: What was actually spoken, when it is known.
+    #:
+    #: Null for anything read before the question was asked, and null means
+    #: unknown rather than "the same as `language`" — the clients must not
+    #: assume the two agree, because the bug this field exists for was
+    #: exactly that assumption. See the column.
+    spoken_language: str | None = None
     duration_ms: int | None
     size_bytes: int | None
     created_at: dt.datetime

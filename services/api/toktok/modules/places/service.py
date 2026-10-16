@@ -1,7 +1,7 @@
 """Saving, listing and forgetting places.
 
 Small on purpose. The interesting rules about a place live elsewhere — the
-radius bounds are a constraint on the table and a clamp in `geofence.ts`, and
+radius bounds are a constraint on the table, and
 what a place *does* is decided by `task_triggers.py` — so this is the part
 that owns rows.
 

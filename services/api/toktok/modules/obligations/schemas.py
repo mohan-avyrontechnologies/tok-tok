@@ -402,7 +402,8 @@ class CrossingRequest(BaseModel):
     """A place boundary the phone has already decided was crossed.
 
     Deliberately not a position. The phone holds the hysteresis, the accuracy
-    gating and the dwell — see `geofence.ts` — and sends the conclusion, so
+    gating and the dwell, in Android's own geofencing — and sends the
+    conclusion rather than the position, so
     coordinates never leave the device for this feature. A server deciding
     arrivals for itself would need a stream of positions to decide from, which
     is the thing location history is opt-in for.

@@ -18,6 +18,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { RemindWhere } from '@/components/obligations/remind-where';
+import { usePlaces, type PlacesFlow } from '@/lib/places';
 import {
   deadlineLabel,
   partyLabel,
@@ -32,6 +33,9 @@ import { useTheme, type as typeScale } from '@/lib/theme';
 export function ObligationList({ flow }: { flow: ObligationFlow }) {
   const theme = useTheme();
   const [view, setView] = useState<ViewKey>('today');
+  // Once for the whole list. Every row can offer a place reminder, and
+  // reading this per row meant one `GET /v1/places` per task on screen.
+  const places = usePlaces();
 
   const current = VIEWS.find((option) => option.key === view) ?? VIEWS[0];
   const items = flow.views[view] ?? [];
@@ -111,6 +115,7 @@ export function ObligationList({ flow }: { flow: ObligationFlow }) {
               key={`${item.source}:${item.id}`}
               item={item}
               flow={flow}
+              places={places}
               onAct={(action) => flow.act(item, action)}
               loadDetail={flow.detail}
             />
@@ -130,11 +135,13 @@ export function ObligationList({ flow }: { flow: ObligationFlow }) {
 function ObligationRow({
   item,
   flow,
+  places,
   onAct,
   loadDetail,
 }: {
   item: ViewItem;
   flow: ObligationFlow;
+  places: PlacesFlow;
   onAct: (action: ObligationAction) => Promise<void>;
   loadDetail: (id: string) => Promise<ObligationDetail | null>;
 }) {
@@ -185,7 +192,13 @@ function ObligationRow({
       {/* Above the actions, and only for a live obligation. A reminder
           somebody set themselves already has its own time, and a finished
           task has nowhere left to be reminded about. */}
-      {!finished && item.source === 'obligation' && <RemindWhere item={item} flow={flow} />}
+      {/* On every live task, and that is the fix: this line was the only way
+          to set or correct a place reminder, and it was hidden whenever no
+          place had been saved yet — so the feature was invisible to exactly
+          the people who had not used it. */}
+      {!finished && item.source === 'obligation' && (
+        <RemindWhere item={item} flow={flow} places={places} />
+      )}
 
       {/* Delete is on every row, finished or not, and is the only action a
           finished one gets. Done/Snooze/Cancel on something already over are

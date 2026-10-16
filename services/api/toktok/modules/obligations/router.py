@@ -228,6 +228,114 @@ async def obligation_views(
     )
 
 
+# --- the literal paths, all of them, before anything parameterised -------
+#
+# FastAPI matches in declaration order, so `GET /{obligation_id}` declared
+# above this point swallows every sibling whose path is one segment:
+# "fences" becomes an obligation id, the lookup fails, and the phone gets
+# `404 That no longer exists` for a list it asked for correctly.
+#
+# That is not hypothetical. `/fences` was declared below it and 404'd in
+# production for two days, which is why place reminders never fired: the
+# phone asked what to watch, was told the thing it asked about did not
+# exist, and watched nothing. The docstring claimed the ordering was right.
+#
+# So they are grouped here, with the comment that makes the rule visible
+# instead of relying on each new endpoint being added in the right place —
+# and `test_obligation_views.py::TestTheRoutesDoNotCollide` walks the
+# routing table and fails if any literal ends up shadowed again.
+@router.get(
+    "/fences",
+    response_model=FenceListResponse,
+    summary="Places this phone should watch",
+)
+async def list_fences(service: ServiceDep, user_id: CurrentUserId) -> FenceListResponse:
+    """The boundaries worth handing to Android's geofencing.
+
+    Declared before `/{obligation_id}` so the matcher cannot read "fences" as
+    an obligation id.
+
+    Computed on the server rather than assembled on the phone, because the
+    join is tasks-to-places and the phone has the tasks in five separate
+    lists. It would have to filter on state, filter on trigger, group by
+    place, and then look each place up — four chances to disagree with the
+    server about which fences exist, on the one decision where disagreeing
+    means a reminder that never fires.
+
+    An empty list is a normal answer and means "watch nothing": every place
+    reminder has been done, or none was ever set.
+    """
+    return FenceListResponse(fences=await service.fences(user_id=user_id))
+
+
+@router.post(
+    "/crossings",
+    response_model=CrossingResponse,
+    summary="This phone arrived somewhere, or left",
+)
+async def report_crossing(
+    body: CrossingRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> CrossingResponse:
+    """Start chasing whatever was waiting for this door.
+
+    Declared before `/{obligation_id}/...` so the path matcher cannot read
+    "crossings" as an obligation id.
+
+    The phone reports a conclusion, not a position. It already decided that a
+    boundary was crossed — Android's own geofencing decided it, and
+    `place-fence-task.ts` reported it — and this decides what that means for the person's tasks.
+    No coordinate is sent, which is what keeps place reminders outside the
+    consent that location history needs.
+
+    Idempotent in the way that matters: a phone that reports the same arrival
+    twice finds the task already `nagging` the second time, and `triggered`
+    from `nagging` restarts the episode rather than stacking a second one.
+    """
+    started = await service.crossed(
+        user_id=user_id, place_id=body.place_id, crossing=body.crossing
+    )
+    names = await service.names_for({user_id})
+    for obligation in started:
+        await _changed(sio, obligation, "triggered", actor_id=None)
+    return CrossingResponse(
+        started=[
+            service.to_item(obligation, user_id=user_id, names=names)
+            for obligation in started
+        ]
+    )
+
+
+@router.post(
+    "/clear-done",
+    response_model=ClearedResponse,
+    summary="Clear everything finished",
+)
+async def clear_done(
+    service: ServiceDep,
+    reminders: RemindersDep,
+    user_id: CurrentUserId,
+    timezone: str | None = None,
+) -> ClearedResponse:
+    """Delete every finished task and reminder the Done view is showing.
+
+    Declared before `/{obligation_id}/...` so the matcher cannot read
+    "clear-done" as an obligation id.
+
+    Both kinds, because Done is one list of both and a button that cleared
+    half of it would be worse than no button. Scoped to the same window the
+    view uses: clearing rows older than that would delete things nobody can
+    see, which is the one way a "clear what is on screen" button becomes
+    alarming.
+    """
+    since = dt.datetime.now(dt.UTC) - DONE_WINDOW
+    tasks = await service.delete_finished(user_id=user_id, since=since)
+    reminded = await reminders.delete_finished(user_id=user_id, since=since)
+    return ClearedResponse(cleared=tasks + reminded)
+
+
 @router.get(
     "/{obligation_id}",
     response_model=ObligationOut,
@@ -285,70 +393,6 @@ async def update_obligation(
     )
     await _changed(sio, obligation, "updated", actor_id=user_id)
     return _out(obligation)
-
-
-@router.get(
-    "/fences",
-    response_model=FenceListResponse,
-    summary="Places this phone should watch",
-)
-async def list_fences(service: ServiceDep, user_id: CurrentUserId) -> FenceListResponse:
-    """The boundaries worth handing to Android's geofencing.
-
-    Declared before `/{obligation_id}` so the matcher cannot read "fences" as
-    an obligation id.
-
-    Computed on the server rather than assembled on the phone, because the
-    join is tasks-to-places and the phone has the tasks in five separate
-    lists. It would have to filter on state, filter on trigger, group by
-    place, and then look each place up — four chances to disagree with the
-    server about which fences exist, on the one decision where disagreeing
-    means a reminder that never fires.
-
-    An empty list is a normal answer and means "watch nothing": every place
-    reminder has been done, or none was ever set.
-    """
-    return FenceListResponse(fences=await service.fences(user_id=user_id))
-
-
-@router.post(
-    "/crossings",
-    response_model=CrossingResponse,
-    summary="This phone arrived somewhere, or left",
-)
-async def report_crossing(
-    body: CrossingRequest,
-    service: ServiceDep,
-    sio: SioDep,
-    user_id: CurrentUserId,
-) -> CrossingResponse:
-    """Start chasing whatever was waiting for this door.
-
-    Declared before `/{obligation_id}/...` so the path matcher cannot read
-    "crossings" as an obligation id.
-
-    The phone reports a conclusion, not a position. It already decided that a
-    boundary was crossed — with the accuracy gating, hysteresis and dwell in
-    `geofence.ts` — and this decides what that means for the person's tasks.
-    No coordinate is sent, which is what keeps place reminders outside the
-    consent that location history needs.
-
-    Idempotent in the way that matters: a phone that reports the same arrival
-    twice finds the task already `nagging` the second time, and `triggered`
-    from `nagging` restarts the episode rather than stacking a second one.
-    """
-    started = await service.crossed(
-        user_id=user_id, place_id=body.place_id, crossing=body.crossing
-    )
-    names = await service.names_for({user_id})
-    for obligation in started:
-        await _changed(sio, obligation, "triggered", actor_id=None)
-    return CrossingResponse(
-        started=[
-            service.to_item(obligation, user_id=user_id, names=names)
-            for obligation in started
-        ]
-    )
 
 
 @router.post(
@@ -431,34 +475,6 @@ async def delete_obligation(
     obligation = await service.delete(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "deleted", actor_id=user_id)
     return _out(obligation)
-
-
-@router.post(
-    "/clear-done",
-    response_model=ClearedResponse,
-    summary="Clear everything finished",
-)
-async def clear_done(
-    service: ServiceDep,
-    reminders: RemindersDep,
-    user_id: CurrentUserId,
-    timezone: str | None = None,
-) -> ClearedResponse:
-    """Delete every finished task and reminder the Done view is showing.
-
-    Declared before `/{obligation_id}/...` so the matcher cannot read
-    "clear-done" as an obligation id.
-
-    Both kinds, because Done is one list of both and a button that cleared
-    half of it would be worse than no button. Scoped to the same window the
-    view uses: clearing rows older than that would delete things nobody can
-    see, which is the one way a "clear what is on screen" button becomes
-    alarming.
-    """
-    since = dt.datetime.now(dt.UTC) - DONE_WINDOW
-    tasks = await service.delete_finished(user_id=user_id, since=since)
-    reminded = await reminders.delete_finished(user_id=user_id, since=since)
-    return ClearedResponse(cleared=tasks + reminded)
 
 
 @router.post("/{obligation_id}/complete", response_model=ObligationOut, summary="It is done")

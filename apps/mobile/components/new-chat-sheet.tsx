@@ -11,8 +11,10 @@
  * a whole route for that costs a back navigation to undo.
  */
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { bottomInset, useKeyboardHeight } from '@/lib/keyboard';
 import Animated, { FadeIn, SlideInDown, SlideOutDown } from 'react-native-reanimated';
 
 import { Button, Field } from '@/components/ui';
@@ -38,6 +40,7 @@ export function NewChatSheet({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
 
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +83,12 @@ export function NewChatSheet({
         />
       </Animated.View>
 
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {/* The sheet clears the keyboard by padding its own bottom — the same
+          `max(keyboard, safe area)` the composer uses, for the same reason
+          the thread screen needed it: a `KeyboardAvoidingView` with no
+          behavior on Android avoids nothing, and edge-to-edge took away the
+          resizing window it had been relying on. */}
+      <View>
         <Animated.View
           entering={SlideInDown.springify().damping(34).stiffness(320)}
           exiting={SlideOutDown.duration(180)}
@@ -90,7 +98,8 @@ export function NewChatSheet({
               borderTopLeftRadius: theme.radius.xl,
               borderTopRightRadius: theme.radius.xl,
               padding: theme.space[6],
-              paddingBottom: insets.bottom + theme.space[6],
+              paddingBottom:
+                bottomInset({ keyboard, safeArea: insets.bottom }) + theme.space[6],
               gap: theme.space[5],
             },
             theme.shadow.sheet,
@@ -152,7 +161,7 @@ export function NewChatSheet({
             </Pressable>
           )}
         </Animated.View>
-      </KeyboardAvoidingView>
+      </View>
     </View>
   );
 }

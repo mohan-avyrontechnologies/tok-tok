@@ -24,6 +24,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { bottomInset, useKeyboardHeight } from '@/lib/keyboard';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
 import { Identification, Sources } from '@/components/identification';
@@ -35,6 +37,7 @@ import { useTheme, type as typeScale } from '@/lib/theme';
 export default function DocumentsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
   const { documents, loading, busy, error, refresh, upload, sendPhoto, remove } =
     useDocuments();
 
@@ -78,7 +81,8 @@ export default function DocumentsScreen() {
           contentContainerStyle={{
             padding: theme.space[4],
             paddingTop: insets.top + theme.space[3],
-            paddingBottom: theme.space[6],
+            // Room for the keyboard: this view holds the question box.
+            paddingBottom: bottomInset({ keyboard, safeArea: theme.space[6] }),
             gap: theme.space[4],
           }}
           keyboardShouldPersistTaps="handled"
@@ -275,7 +279,7 @@ export default function DocumentsScreen() {
         contentContainerStyle={{
           padding: theme.space[4],
           paddingTop: insets.top + theme.space[3],
-          paddingBottom: theme.space[6],
+          paddingBottom: bottomInset({ keyboard, safeArea: theme.space[6] }),
           gap: theme.space[3],
         }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}

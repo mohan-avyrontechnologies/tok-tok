@@ -68,6 +68,7 @@ def _out(recording: Recording, *, full: bool) -> RecordingOut:
         status=recording.status,
         error=recording.error,
         language=recording.language,
+        spoken_language=recording.spoken_language,
         duration_ms=recording.duration_ms,
         size_bytes=recording.size_bytes,
         created_at=recording.created_at,

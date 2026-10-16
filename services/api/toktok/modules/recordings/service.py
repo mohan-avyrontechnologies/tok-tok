@@ -207,6 +207,17 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                 "took on — but a request with no deadline is still a request."
             ),
         },
+        "spoken_language": {
+            "type": "string",
+            "description": (
+                "The BCP-47 tag of the language actually spoken in the "
+                "recording — 'te-IN' for Telugu, 'hi-IN' for Hindi, 'en-IN' "
+                "for English. What you heard, not what the summary is being "
+                "written in. When two languages are mixed, name the one most "
+                "of the talking was in. Judge the language, not the script: "
+                "Telugu written in Latin letters is still Telugu."
+            ),
+        },
     },
     "required": ["summary", "key_points", "action_items"],
 }
@@ -413,6 +424,17 @@ class RecordingService:
         # The old sentence described a run that is no longer the current one.
         # Leaving it would put a stale failure beside a fresh attempt.
         recording.error = None
+        # And the cached translations go, because they are translations of the
+        # transcript that is about to be replaced.
+        #
+        # Without this, re-reading a recording whose transcript came back
+        # wrong leaves the old translated transcript on the row — and the
+        # clients prefer the translation to the original, so the screen would
+        # show the words from the bad reading for ever, with a fresh correct
+        # transcript sitting underneath it unseen. Paid for once per re-read,
+        # which somebody asked for.
+        recording.translations = {}
+        recording.spoken_language = None
         await self.db.flush()
         log.info("recordings.retry", recording_id=recording.id, kind=recording.kind)
         return recording
@@ -491,6 +513,24 @@ class RecordingService:
         recording.action_items = [
             item for item in (data.get("action_items") or []) if isinstance(item, dict)
         ]
+        # What was actually spoken, which is not the same question as which
+        # language the reading is in.
+        #
+        # `recording.language` is the chip the person picked before they
+        # started talking, and it decides what the summary is *written* in.
+        # It is not a claim about the audio, and treating it as one is what
+        # produced the bug this field exists for: a Telugu conversation
+        # recorded with the English chip came back with an English summary
+        # above a transcript of romanised Telugu, and nothing would translate
+        # it, because as far as the row was concerned the recording was
+        # already in English. Asked separately, the answer is "te-IN" and the
+        # transcript can follow the chip like everything else.
+        # Left null when the model did not answer, or answered with prose
+        # rather than a tag. Null means "nobody knows", and that is the
+        # honest value: defaulting to `recording.language` here would write
+        # down the exact assumption this field exists to stop making, and the
+        # column would never be null for anyone to notice.
+        recording.spoken_language = _language_tag(data.get("spoken_language"))
         recording.status = "ready"
         recording.error = None
         log.info(
@@ -498,6 +538,8 @@ class RecordingService:
             recording_id=recording.id,
             points=len(recording.key_points),
             actions=len(recording.action_items),
+            spoken=recording.spoken_language,
+            read_in=recording.language,
         )
         return recording
 
@@ -594,9 +636,49 @@ class RecordingService:
         if recording.status != "ready" or not recording.summary:
             raise ValidationError("That recording has not been read yet.")
 
-        # Asking for the language it is already in is not an error, and not a
-        # model call either.
-        if language == recording.language or language in recording.translations:
+        # Cached, per language. A person flipping between two to compare them
+        # pays for each once rather than once per glance.
+        if language in recording.translations:
+            return recording
+
+        # Asked for the language the reading is already written in.
+        #
+        # Usually nothing to do. But the summary being in English says
+        # nothing about the transcript: the chip decides what the summary is
+        # written in, and somebody can hold a Telugu conversation with the
+        # English chip selected — which is exactly what happened. The summary
+        # came back in English, the transcript came back as the Telugu that
+        # was spoken, and this method returned early because the two
+        # languages "matched". The transcript could not be read and nothing
+        # on the screen could reach it.
+        #
+        # So when the spoken language differs, the transcript still needs
+        # translating even though the summary does not. One call instead of
+        # two, and the summary is copied across rather than translated into
+        # the language it is already in — which would be a second judgement
+        # of the same meeting, quietly disagreeing with the first.
+        if language == recording.language:
+            if _same_language(recording.spoken_language, language):
+                return recording
+            segments = await self._translate_segments(recording, language)
+            if segments is None:
+                return recording
+            recording.translations = {
+                **recording.translations,
+                language: {
+                    "summary": recording.summary or "",
+                    "key_points": list(recording.key_points or []),
+                    "action_items": list(recording.action_items or []),
+                    "segments": segments,
+                },
+            }
+            await self.db.flush()
+            log.info(
+                "recordings.transcript_translated",
+                recording_id=recording.id,
+                language=language,
+                spoken=recording.spoken_language,
+            )
             return recording
 
         payload = {
@@ -693,6 +775,41 @@ def _default_title(kind: str) -> str:
     """What to call it before anybody has. Nobody names a meeting first."""
     what = "Call" if kind == "call" else "Meeting"
     return f"{what} · {dt.datetime.now(dt.UTC).strftime('%d %b, %I:%M %p').lstrip('0')}"
+
+
+def _same_language(left: str | None, right: str | None) -> bool:
+    """Whether two tags name the same language, ignoring the region.
+
+    `te` and `te-IN` are the same language, and a transcript must not be
+    translated from Telugu into Telugu because the tags are spelled
+    differently. `None` on either side means unknown, which is not a match:
+    for a recording read before the spoken language was asked about, "we do
+    not know" has to leave the door open rather than assert they agree.
+    """
+    if not left or not right:
+        return False
+    return left.split("-")[0].lower() == right.split("-")[0].lower()
+
+
+def _language_tag(raw: object) -> str | None:
+    """A BCP-47-ish tag from a model, or None if it is not one.
+
+    Narrow on purpose. This value decides whether the transcript gets
+    translated, so "Telugu" or "the speakers used Telugu mostly" must not be
+    stored as if it were a tag — it would never match any chip and the
+    transcript would be translated on every open, once per request, for ever.
+    """
+    if not isinstance(raw, str):
+        return None
+    tag = raw.strip()
+    if not (2 <= len(tag) <= 16):
+        return None
+    head, _, tail = tag.partition("-")
+    if not head.isalpha() or not 2 <= len(head) <= 3:
+        return None
+    if tail and not tail.replace("-", "").isalnum():
+        return None
+    return tag
 
 
 def _as_segments(transcript: str) -> list[dict[str, str]]:

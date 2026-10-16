@@ -27,6 +27,7 @@ import * as Speech from 'expo-speech';
 
 import {
   LANGUAGES as LANGUAGE_CHOICES,
+  languageLabel,
   normaliseLanguage,
   sameLanguage,
 } from '@toktok/contracts';
@@ -526,12 +527,34 @@ function Detail({
   const chooseLanguage = useCallback(
     async (tag: string) => {
       setShown(tag);
-      if (tag === recording.language || recording.translations?.[tag]) return;
+      if (recording.translations?.[tag]) return;
+
+      // Asking for the language the summary is already written in is usually
+      // nothing to do — unless the conversation was not in that language.
+      //
+      // Which happens, and is the bug this handles: somebody records a
+      // Telugu conversation with the English chip selected. The summary comes
+      // back in English because that is what the chip asked for, the
+      // transcript comes back in Telugu because that is what was said, and
+      // this used to return early on `tag === recording.language` — so the
+      // one thing on the screen the reader could not read was the one thing
+      // nothing would translate.
+      //
+      // `spoken_language` is null for recordings read before it was asked
+      // about, and null means unknown rather than "the same". Unknown does
+      // not spend a model call on a transcript that is probably already
+      // right; re-reading the recording is the way to find out, and the
+      // button for that is below.
+      const spoken = recording.spoken_language;
+      if (sameLanguage(tag, recording.language) && (!spoken || sameLanguage(spoken, tag))) {
+        return;
+      }
+
       setTranslating(true);
       await flow.translate(recording.id, tag);
       setTranslating(false);
     },
-    [flow, recording.id, recording.language, recording.translations],
+    [flow, recording.id, recording.language, recording.spoken_language, recording.translations],
   );
 
   /**
@@ -562,10 +585,18 @@ function Detail({
   useEffect(() => {
     if (followedProfile.current) return;
     const mine = normaliseLanguage(user?.default_recording_language ?? user?.preferred_language);
-    if (sameLanguage(mine, recording.language)) return;
+    // Nothing to fetch when the reading is already in their language *and*
+    // the conversation was too. The second half is the addition: a reading
+    // in English over a Telugu transcript still needs the transcript.
+    if (
+      sameLanguage(mine, recording.language) &&
+      (!recording.spoken_language || sameLanguage(recording.spoken_language, mine))
+    ) {
+      return;
+    }
     followedProfile.current = true;
     void chooseLanguage(mine);
-  }, [chooseLanguage, recording.language, user]);
+  }, [chooseLanguage, recording.language, recording.spoken_language, user]);
 
 
   /**
@@ -808,7 +839,17 @@ function Detail({
             {transcriptIsTranslated && (
               <Pressable onPress={() => setSpokenTranscript((value) => !value)} hitSlop={8}>
                 <Text style={[typeScale.caption, { color: theme.color.accent }]}>
-                  {spokenTranscript ? 'Show translation' : 'Show original'}
+                  {spokenTranscript
+                    ? `Show in ${languageLabel(shown)}`
+                    : /* Named, not just "original". Somebody looking at an
+                         English rendering of a Telugu conversation wants to
+                         know that the other version is the Telugu, rather
+                         than guessing what "original" means here. */
+                      `Show what was said${
+                        recording.spoken_language
+                          ? ` in ${languageLabel(recording.spoken_language)}`
+                          : ''
+                      }`}
                 </Text>
               </Pressable>
             )}
@@ -829,6 +870,31 @@ function Detail({
             ))}
           </Section>
         ) : null}
+
+        {/* Read it again, for a recording that came back wrong rather than
+            failed.
+      
+            The transcript is an unrepeatable artefact of one model call, and
+            that call can be poor in ways nothing downstream can repair: the
+            romanised Telugu that started this was a transcription the
+            instructions no longer permit, sitting in a row that was
+            otherwise perfectly `ready`. Re-reading is the only way to get a
+            better one, and the audio is still in storage.
+      
+            It also clears the cached translations, which belong to the
+            transcript being replaced — see `retry` on the server. */}
+        <Button
+          label={retrying ? 'Reading again…' : 'Read it again'}
+          variant="ghost"
+          disabled={retrying}
+          onPress={() => {
+            setRetrying(true);
+            void flow.retry(recording.id).then((ok) => {
+              setRetrying(false);
+              if (ok) onReload();
+            });
+          }}
+        />
 
         <Button
           label="Delete recording"

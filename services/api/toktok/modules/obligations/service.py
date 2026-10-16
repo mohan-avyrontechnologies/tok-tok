@@ -60,18 +60,28 @@ def task_key(task: str) -> str:
     return hashlib.blake2s(tidy.encode(), digest_size=8).hexdigest()
 
 
-def _require_place_for_trigger(obligation: Obligation) -> None:
-    """A trigger that fires at a place needs one, or it never fires.
+def _require_what_the_trigger_needs(obligation: Obligation) -> None:
+    """A trigger missing what it fires on never fires. Say so instead.
 
     A function because two callers need it, and both need it *after*
     everything else has been applied: `trigger` and `place_id` can arrive in
     the same request, and checking either as it lands would reject a legal
-    pair. The table carries the same constraint — this exists so the answer is
-    a sentence rather than an integrity error.
+    pair. The table carries the place constraint — this exists so the answer
+    is a sentence rather than an integrity error.
+
+    Both halves are the same rule. A place trigger with no place and a time
+    trigger with no deadline are both a reminder that is set and silent, and
+    being told "that is set" when nothing will ever happen is worse than
+    being refused.
     """
-    if triggers.needs_place(triggers.trigger_of(obligation.trigger)) and not obligation.place_id:
+    trigger = triggers.trigger_of(obligation.trigger)
+    if triggers.needs_place(trigger) and not obligation.place_id:
         raise ValidationError(
             "Choose a place for a reminder that fires on arriving or leaving."
+        )
+    if triggers.needs_deadline(trigger) and obligation.deadline_at is None:
+        raise ValidationError(
+            "Give this a time first, then it can remind you at the deadline."
         )
 
 
@@ -435,7 +445,14 @@ class ObligationService:
             obligation.importance = machine.importance_of(fields["importance"])
             changed.append("importance")
         if "trigger" in fields:
-            obligation.trigger = triggers.trigger_of(fields["trigger"])
+            # Refused, not coerced. `trigger_of` turns anything unrecognised
+            # into `none`, which is right for reading a column written by an
+            # older version and wrong for a client request: it would answer
+            # "saved" and then never fire. See `trigger_from_client`.
+            chosen = triggers.trigger_from_client(fields["trigger"])
+            if chosen is None:
+                raise ValidationError("That is not a kind of reminder Tok-Tok knows.")
+            obligation.trigger = chosen
             changed.append("trigger")
         if "place_id" in fields:
             obligation.place_id = cast(str | None, fields["place_id"])
@@ -448,7 +465,7 @@ class ObligationService:
         # in the same request and either order of individual checks would
         # reject a legal pair. The table has the same constraint; this is here
         # so the answer is a sentence rather than an integrity error.
-        _require_place_for_trigger(obligation)
+        _require_what_the_trigger_needs(obligation)
 
         if not changed:
             return obligation
@@ -549,7 +566,7 @@ class ObligationService:
             # one place. It refuses terminal rows and `suggested` is not one.
             await self.update(user_id=user_id, obligation_id=obligation_id, fields=fields)
 
-        _require_place_for_trigger(obligation)
+        _require_what_the_trigger_needs(obligation)
 
         return await self.apply(obligation, "confirmed", actor="person", actor_id=user_id)
 
@@ -685,8 +702,8 @@ class ObligationService:
         what it means. That split is not an accident of layering: coordinates
         are never sent unless somebody shares them, so a server that worked
         out arrivals for itself would need a stream of positions to work them
-        out from. `geofence.ts` holds the hysteresis and the dwell; this holds
-        the task rules.
+        out from. `place-fences.ts` hands the boundaries to Android, which does the
+        detecting; this holds the task rules.
 
         Returns the obligations that started chasing, so the caller can tell
         the phone what to say. An empty list is the common answer: most

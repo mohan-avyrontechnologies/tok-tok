@@ -17,8 +17,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   Text,
   View,
@@ -685,10 +683,18 @@ export default function Thread() {
 
       <ConnectionBanner state={state} />
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      {/* A plain column. The composer clears the keyboard itself now — see
+          `lib/keyboard.ts` — and it shrinks this list as it grows, which is
+          what the resizing window used to do before edge-to-edge made it stop.
+
+          This was a `KeyboardAvoidingView` passed `undefined` on Android,
+          which avoids nothing: RN renders a plain `View` when there is no
+          behavior. It worked for as long as the window was being resized
+          underneath it, and when that stopped, the composer went behind the
+          keys. Removed rather than given a behavior, because two things
+          applying the same keyboard height is the same bug with twice the
+          padding. */}
+      <View style={{ flex: 1 }}>
         {loading ? (
           <BubbleSkeletons />
         ) : (
@@ -758,7 +764,7 @@ export default function Thread() {
           onAttach={() => setAttaching(true)}
           uploading={uploading}
         />
-      </KeyboardAvoidingView>
+      </View>
 
       {/* Voice routing addresses its own message, so it is not scoped to
           this conversation — it may well end up somewhere else. The

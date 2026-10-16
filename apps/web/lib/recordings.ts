@@ -37,7 +37,13 @@ export interface Recording {
   title: string;
   status: 'pending' | 'transcribing' | 'ready' | 'failed';
   error: string | null;
+  /** What the summary is written in: the chip the person picked. */
   language: string;
+  /**
+   * What was actually spoken, when it is known. Null means nobody asked —
+   * not "the same as `language`". See the server's column.
+   */
+  spoken_language?: string | null;
   duration_ms: number | null;
   size_bytes: number | null;
   created_at: string;

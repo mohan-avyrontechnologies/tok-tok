@@ -1473,7 +1473,7 @@
       },
       "CrossingRequest": {
         "additionalProperties": false,
-        "description": "A place boundary the phone has already decided was crossed.\n\nDeliberately not a position. The phone holds the hysteresis, the accuracy\ngating and the dwell — see `geofence.ts` — and sends the conclusion, so\ncoordinates never leave the device for this feature. A server deciding\narrivals for itself would need a stream of positions to decide from, which\nis the thing location history is opt-in for.",
+        "description": "A place boundary the phone has already decided was crossed.\n\nDeliberately not a position. The phone holds the hysteresis, the accuracy\ngating and the dwell, in Android's own geofencing — and sends the\nconclusion rather than the position, so\ncoordinates never leave the device for this feature. A server deciding\narrivals for itself would need a stream of positions to decide from, which\nis the thing location history is opt-in for.",
         "properties": {
           "crossing": {
             "enum": [
@@ -3457,6 +3457,17 @@
               }
             ],
             "title": "Size Bytes"
+          },
+          "spoken_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spoken Language"
           },
           "status": {
             "enum": [
@@ -9636,7 +9647,7 @@
     },
     "/v1/obligations/crossings": {
       "post": {
-        "description": "Start chasing whatever was waiting for this door.\n\nDeclared before `/{obligation_id}/...` so the path matcher cannot read\n\"crossings\" as an obligation id.\n\nThe phone reports a conclusion, not a position. It already decided that a\nboundary was crossed — with the accuracy gating, hysteresis and dwell in\n`geofence.ts` — and this decides what that means for the person's tasks.\nNo coordinate is sent, which is what keeps place reminders outside the\nconsent that location history needs.\n\nIdempotent in the way that matters: a phone that reports the same arrival\ntwice finds the task already `nagging` the second time, and `triggered`\nfrom `nagging` restarts the episode rather than stacking a second one.",
+        "description": "Start chasing whatever was waiting for this door.\n\nDeclared before `/{obligation_id}/...` so the path matcher cannot read\n\"crossings\" as an obligation id.\n\nThe phone reports a conclusion, not a position. It already decided that a\nboundary was crossed — Android's own geofencing decided it, and\n`place-fence-task.ts` reported it — and this decides what that means for the person's tasks.\nNo coordinate is sent, which is what keeps place reminders outside the\nconsent that location history needs.\n\nIdempotent in the way that matters: a phone that reports the same arrival\ntwice finds the task already `nagging` the second time, and `triggered`\nfrom `nagging` restarts the episode rather than stacking a second one.",
         "operationId": "report_crossing_v1_obligations_crossings_post",
         "requestBody": {
           "content": {

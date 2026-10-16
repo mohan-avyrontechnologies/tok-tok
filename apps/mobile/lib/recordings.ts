@@ -81,7 +81,20 @@ export interface Recording {
   title: string;
   status: 'pending' | 'transcribing' | 'ready' | 'failed';
   error: string | null;
+  /** What the summary is written in: the chip the person picked. */
   language: string;
+  /**
+   * What was actually spoken, when it is known.
+   *
+   * Not the same question as `language`, which is why both exist. Somebody
+   * can hold a Telugu conversation with the English chip selected, and the
+   * screen then has an English summary over a Telugu transcript — so the
+   * transcript needs translating even though the summary does not.
+   *
+   * Null for recordings read before the question was asked, and null means
+   * *unknown*, not "same as `language`". Reading it as "same" is the bug.
+   */
+  spoken_language?: string | null;
   duration_ms: number | null;
   size_bytes: number | null;
   created_at: string;

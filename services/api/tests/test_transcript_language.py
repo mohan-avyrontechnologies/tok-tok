@@ -87,8 +87,26 @@ class TestWhenItCannotBeDone:
 
 
 class TestTheCostIsBounded:
-    def test_nothing_is_translated_into_the_language_it_is_in(self) -> None:
-        assert "if language == recording.language or language in recording.translations:" in SERVICE
+    def test_a_language_already_translated_is_never_translated_twice(self) -> None:
+        assert "if language in recording.translations:" in SERVICE
+
+    def test_nothing_is_translated_into_the_language_it_was_spoken_in(self) -> None:
+        """The cost bound, and it had to be narrowed to be correct.
+
+        It used to read `if language == recording.language`, which skipped
+        the work whenever the *summary* was already in the asked-for
+        language. That is not the same question: `recording.language` is the
+        chip somebody picked before they started talking, and a Telugu
+        conversation recorded with the English chip has an English summary
+        over a Telugu transcript. Asking for English did nothing, so the one
+        unreadable thing on the screen was the one thing nothing would
+        translate.
+
+        The bound now comes off `spoken_language`, which is the field that
+        actually answers "is this already in that language".
+        """
+        translate = SERVICE.split("async def translate")[1]
+        assert "_same_language(recording.spoken_language, language)" in translate
 
     def test_the_result_is_cached_on_the_row(self) -> None:
         # Per language, not per viewer: nine people reading one meeting in
@@ -113,4 +131,9 @@ class TestTheOldArgumentIsAnswered:
         ]:
             source = path.read_text(encoding="utf-8")
             assert "transcriptIsTranslated" in source, f"{path.name} shows no way back"
-            assert "Show original" in source, f"{path.name} has no control for it"
+            # The control, by what it does rather than by its exact words:
+            # the toggle flips `spokenTranscript`, and that is what puts the
+            # spoken turns back on screen. Pinning the label meant this test
+            # failed when the label was improved to name the language — which
+            # is a test complaining about the wrong thing.
+            assert "setSpokenTranscript" in source, f"{path.name} has no control for it"

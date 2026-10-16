@@ -1627,8 +1627,8 @@ export interface paths {
          *     "crossings" as an obligation id.
          *
          *     The phone reports a conclusion, not a position. It already decided that a
-         *     boundary was crossed — with the accuracy gating, hysteresis and dwell in
-         *     `geofence.ts` — and this decides what that means for the person's tasks.
+         *     boundary was crossed — Android's own geofencing decided it, and
+         *     `place-fence-task.ts` reported it — and this decides what that means for the person's tasks.
          *     No coordinate is sent, which is what keeps place reminders outside the
          *     consent that location history needs.
          *
@@ -2767,7 +2767,8 @@ export interface components {
          * @description A place boundary the phone has already decided was crossed.
          *
          *     Deliberately not a position. The phone holds the hysteresis, the accuracy
-         *     gating and the dwell — see `geofence.ts` — and sends the conclusion, so
+         *     gating and the dwell, in Android's own geofencing — and sends the
+         *     conclusion rather than the position, so
          *     coordinates never leave the device for this feature. A server deciding
          *     arrivals for itself would need a stream of positions to decide from, which
          *     is the thing location history is opt-in for.
@@ -3591,6 +3592,8 @@ export interface components {
             segments: components["schemas"]["Segment"][];
             /** Size Bytes */
             size_bytes: number | null;
+            /** Spoken Language */
+            spoken_language?: string | null;
             /**
              * Status
              * @enum {string}

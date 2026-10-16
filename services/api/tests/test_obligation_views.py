@@ -476,6 +476,48 @@ class TestTheRoutesDoNotCollide:
         # first because it is the one view that asks something of the reader.
         assert set(response.json()) == {"suggested", "today", "mine", "theirs", "done"}
 
+    def test_no_literal_path_is_shadowed_by_a_parameter(self) -> None:
+        """The general rule, checked against the routing table itself.
+
+        One test per endpoint is how `/fences` went unnoticed. It was declared
+        *below* `GET /{obligation_id}`, so every call to it was a lookup for
+        an obligation whose id is the word "fences" — a `404` saying "that no
+        longer exists" for a list the phone had asked for correctly. Place
+        reminders could not work for two days and the only symptom was
+        silence: the phone was told to watch nothing, so it watched nothing.
+        A docstring on the endpoint claimed the ordering was right.
+
+        So this walks every route the app has and asks Starlette's own matcher
+        which one a literal path reaches first. Nothing to keep in step, and
+        it covers endpoints that do not exist yet.
+        """
+        from toktok.config import get_settings
+        from toktok.main import create_app, sio
+
+        app = create_app(settings=get_settings(), sio=sio)
+        routes = [r for r in app.routes if getattr(r, "path", "").startswith("/v1/")]
+
+        shadowed: list[tuple[str, str, str]] = []
+        for route in routes:
+            path = route.path
+            if "{" in path:
+                continue
+            for method in sorted(route.methods or set()):
+                if method in ("HEAD", "OPTIONS"):
+                    continue
+                scope = {"type": "http", "path": path, "method": method}
+                first = next(
+                    (r for r in routes if r.matches(scope)[0].value == 2),
+                    None,
+                )
+                if first is not None and first.path != path:
+                    shadowed.append((method, path, first.path))
+
+        assert shadowed == [], (
+            "these literal paths are matched by a parameterised route declared "
+            f"above them, and will never be reached: {shadowed}"
+        )
+
 
 @pytest.mark.integration
 class TestTheFlagReachesTheClient:

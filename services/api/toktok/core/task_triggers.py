@@ -10,8 +10,9 @@ Pure, and on the server, for two different reasons that happen to agree.
 
 The time trigger has to be evaluated server-side: the sweep is the only thing
 that runs when the phone is asleep. The place triggers have to be evaluated
-*on the phone* — `geofence.ts` does it, because coordinates are not sent
-anywhere unless the person shares them, and a server that decided arrivals
+*off* the server — Android's own geofencing does it, registered by
+`place-fences.ts`, because coordinates are not sent anywhere unless the
+person shares them, and a server that decided arrivals
 would need a stream of positions to decide from. So the phone reports a
 crossing it has already detected, and this module decides whether that
 crossing means anything for this task.
@@ -58,7 +59,40 @@ def needs_place(trigger: Trigger) -> bool:
     return trigger in PLACE_TRIGGERS
 
 
-#: What the phone reports having detected. `geofence.ts` produces these.
+def needs_deadline(trigger: Trigger) -> bool:
+    """Whether this trigger is meaningless without a time to fire at.
+
+    The same argument as `needs_place`, for the other trigger. "Remind me at
+    the deadline" on a task with no deadline is a reminder that can never
+    fire, and accepting it quietly is the failure this feature keeps having:
+    the person is told it is set, and nothing ever happens.
+    """
+    return trigger == "time"
+
+
+def trigger_from_client(raw: object) -> Trigger | None:
+    """A trigger a client sent, or `None` if it is not one we know.
+
+    Separate from `trigger_of`, and the difference is the whole point.
+
+    `trigger_of` reads *stored* data and coerces anything unrecognised to
+    `none`, which is the right robustness for a column: a row written by an
+    older version must not break a list.
+
+    Input is the opposite case. Coercing an unknown trigger to `none` tells
+    somebody their reminder is set and then never fires it — so this returns
+    `None` and the caller answers with a sentence. Silence is the one failure
+    mode this whole feature cannot afford.
+    """
+    # mypy narrows this itself: `raw in TRIGGERS` on a `frozenset[Trigger]`
+    # is enough for it to know what `raw` is, so a cast here is redundant.
+    if isinstance(raw, str) and raw in TRIGGERS:
+        return raw
+    return None
+
+
+#: What the phone reports having detected. `place-fence-task.ts` produces
+#: these, from the events Android's geofencing delivers.
 Crossing = Literal["arrive", "leave"]
 
 

@@ -243,7 +243,8 @@ export interface ObligationChangedPayload {
     | 'unacknowledged'
     | 'confirmed'
     | 'dismissed'
-    | 'triggered';
+    | 'triggered'
+    | 'deleted';
   obligation_id: string;
   state: string;
 }
