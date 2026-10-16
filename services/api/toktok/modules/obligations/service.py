@@ -60,6 +60,21 @@ def task_key(task: str) -> str:
     return hashlib.blake2s(tidy.encode(), digest_size=8).hexdigest()
 
 
+def _require_place_for_trigger(obligation: Obligation) -> None:
+    """A trigger that fires at a place needs one, or it never fires.
+
+    A function because two callers need it, and both need it *after*
+    everything else has been applied: `trigger` and `place_id` can arrive in
+    the same request, and checking either as it lands would reject a legal
+    pair. The table carries the same constraint — this exists so the answer is
+    a sentence rather than an integrity error.
+    """
+    if triggers.needs_place(triggers.trigger_of(obligation.trigger)) and not obligation.place_id:
+        raise ValidationError(
+            "Choose a place for a reminder that fires on arriving or leaving."
+        )
+
+
 class ObligationService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -413,6 +428,27 @@ class ObligationService:
         if "deadline_text" in fields:
             obligation.deadline_text = cast(str | None, fields["deadline_text"])
             changed.append("deadline_text")
+        if "importance" in fields:
+            # Coerced, not trusted. This arrives from a client, and a value
+            # outside the three would fail a check constraint on flush —
+            # which is a 500 for what should be a corrected field.
+            obligation.importance = machine.importance_of(fields["importance"])
+            changed.append("importance")
+        if "trigger" in fields:
+            obligation.trigger = triggers.trigger_of(fields["trigger"])
+            changed.append("trigger")
+        if "place_id" in fields:
+            obligation.place_id = cast(str | None, fields["place_id"])
+            changed.append("place_id")
+        if "place_text" in fields:
+            obligation.place_text = cast(str | None, fields["place_text"])
+            changed.append("place_text")
+
+        # Checked after all four, because `trigger` and `place_id` can arrive
+        # in the same request and either order of individual checks would
+        # reject a legal pair. The table has the same constraint; this is here
+        # so the answer is a sentence rather than an integrity error.
+        _require_place_for_trigger(obligation)
 
         if not changed:
             return obligation
@@ -454,17 +490,80 @@ class ObligationService:
         if obligation.state in machine.TERMINAL:
             raise ValidationError("That is already finished.")
         now = dt.datetime.now(dt.UTC)
+        was = obligation.state
         obligation.next_reminder_at = now + dt.timedelta(minutes=minutes)
+        # The one field both triggers consult. Without it a snoozed task
+        # would be re-triggered by the next doorway it passed, because the
+        # geofence path does not look at `next_reminder_at` — it asks whether
+        # the task is asleep.
+        obligation.snoozed_until = obligation.next_reminder_at
+
+        # Snoozing a chase ends the chase. Otherwise it is not a transition:
+        # nothing about the obligation has changed and somebody simply cannot
+        # deal with it now.
+        if was == "nagging":
+            obligation.state = machine.next_state("nagging", "snoozed")
+            obligation.nag_count = 0
+            obligation.last_nag_at = None
+
         await self.db.flush()
         await self._log(
             obligation,
             event="snoozed",
-            from_state=obligation.state,
+            from_state=was,
             to_state=obligation.state,
             actor="person",
             actor_id=user_id,
         )
         return obligation
+
+    # -- the confirmation gate --------------------------------------------
+
+
+    async def confirm(
+        self,
+        *,
+        user_id: str,
+        obligation_id: str,
+        fields: dict[str, object] | None = None,
+    ) -> Obligation:
+        """Agree to a suggestion, optionally correcting it on the way through.
+
+        One call rather than an edit followed by a confirm, because "yes, and
+        remind me when I get home" is one decision from the person's side and
+        two requests would leave a window where a confirmed task has a trigger
+        nobody has set yet.
+
+        Only the owner may confirm. A suggestion raised from somebody else's
+        recording is theirs to accept or throw away — the person whose meeting
+        it was does not get to commit them to it.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.state != "suggested":
+            raise ValidationError("That is not waiting to be confirmed.")
+        if obligation.owner_id != user_id:
+            raise PermissionDeniedError("Only the person who owes this can confirm it.")
+
+        if fields:
+            # Through `update`, so the editable set and its validation live in
+            # one place. It refuses terminal rows and `suggested` is not one.
+            await self.update(user_id=user_id, obligation_id=obligation_id, fields=fields)
+
+        _require_place_for_trigger(obligation)
+
+        return await self.apply(obligation, "confirmed", actor="person", actor_id=user_id)
+
+    async def dismiss(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """Throw a suggestion away. Not a completion, and never counted as one.
+
+        Its own state rather than `cancelled`, so that "what did I finish"
+        and "what did the agent get wrong" stay different questions. See
+        `machine.DONE`.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.state != "suggested":
+            raise ValidationError("That is not a suggestion.")
+        return await self.apply(obligation, "dismissed", actor="person", actor_id=user_id)
 
     async def reassign(self, *, user_id: str, obligation_id: str, new_owner_id: str) -> Obligation:
         """Close this one and open its replacement.
@@ -649,6 +748,9 @@ class ObligationService:
             source_kind=obligation.source_kind,
             source_ref=obligation.source_id,
             conversation_id=obligation.conversation_id,
+            importance=obligation.importance,
+            trigger=obligation.trigger,
+            place_text=obligation.place_text,
         )
 
     async def views(
@@ -686,6 +788,7 @@ class ObligationService:
             {o.owner_id for o in obligations} | {o.assigner_id or "" for o in obligations}
         )
 
+        suggested: list[ViewItem] = []
         today: list[ViewItem] = []
         mine: list[ViewItem] = []
         theirs: list[ViewItem] = []
@@ -695,6 +798,22 @@ class ObligationService:
             item = self.to_item(obligation, user_id=user_id, names=names)
             state = obligation.state
             deadline = obligation.deadline_at
+
+            # Suggestions go in their own list and nowhere else.
+            #
+            # Deliberately not in Mine: Mine is what somebody is on the hook
+            # for, and the whole point of the gate is that nobody is on the
+            # hook for a suggestion yet. Mixing them would make the one list
+            # a person uses to know their commitments include things a model
+            # guessed at.
+            if state == "suggested":
+                # And only to the person who would owe it. A suggestion
+                # raised from somebody else's recording is theirs to decide
+                # about; it must not appear in the other party's list as
+                # though they had something to do.
+                if item.role == "mine":
+                    suggested.append(item)
+                continue
 
             # Finished work goes to Done, or nowhere once it is old enough.
             # `continue` rather than falling through, because falling through
@@ -724,7 +843,13 @@ class ObligationService:
             ):
                 today.append(item)
 
-        return {"today": today, "mine": mine, "theirs": theirs, "done": done}
+        return {
+            "suggested": suggested,
+            "today": today,
+            "mine": mine,
+            "theirs": theirs,
+            "done": done,
+        }
 
     async def events_for(self, obligation_id: str) -> list[ObligationEvent]:
         rows = await self.db.scalars(

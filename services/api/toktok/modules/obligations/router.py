@@ -25,6 +25,7 @@ from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
 from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
+    ConfirmTaskRequest,
     ObligationEventOut,
     ObligationListResponse,
     ObligationOut,
@@ -201,6 +202,11 @@ async def obligation_views(
             views["today"].append(item)
 
     return ObligationViewsResponse(
+        # Newest first, which is the opposite of every other view here and is
+        # right for this one: a suggestion is about a conversation that just
+        # happened, and the thing somebody wants to decide about is the
+        # meeting they have only just left.
+        suggested=list(reversed(views["suggested"])),
         today=_by_deadline(views["today"]),
         mine=_by_deadline(views["mine"]),
         theirs=_by_deadline(views["theirs"]),
@@ -266,6 +272,61 @@ async def update_obligation(
         fields=body.model_dump(exclude_unset=True),
     )
     await _changed(sio, obligation, "updated", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post(
+    "/{obligation_id}/confirm",
+    response_model=ObligationOut,
+    summary="Yes, this is a real task",
+)
+async def confirm_task(
+    obligation_id: str,
+    body: ConfirmTaskRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> ObligationOut:
+    """Turn a suggestion into something that can remind you.
+
+    This is the gate. Everything the agent finds in a recording arrives as a
+    suggestion and nothing happens to it until this is called — see
+    `core/obligations.py` for why `suggested` is neither live nor terminal.
+
+    Corrections ride along in the same request. "Yes, and remind me when I
+    get home" is one decision, and splitting it into an edit and a
+    confirmation would leave a window in which a confirmed task has a trigger
+    nobody set yet.
+
+    Confirming does not start the reminding. It makes the task real; the
+    trigger decides when it speaks up.
+    """
+    obligation = await service.confirm(
+        user_id=user_id,
+        obligation_id=obligation_id,
+        fields=body.model_dump(exclude_unset=True),
+    )
+    await _changed(sio, obligation, "confirmed", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post(
+    "/{obligation_id}/dismiss",
+    response_model=ObligationOut,
+    summary="No, this was not a task",
+)
+async def dismiss_task(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """Throw away a suggestion the agent should not have made.
+
+    Not a cancellation and never a completion. The distinction is in the
+    state, so "what did I finish" and "what did the agent get wrong" remain
+    different questions — and so a dismissed suggestion can never inflate
+    somebody's own record of what they got done.
+    """
+    obligation = await service.dismiss(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "dismissed", actor_id=user_id)
     return _out(obligation)
 
 

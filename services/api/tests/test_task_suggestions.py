@@ -167,3 +167,45 @@ class TestTheExtractionSchemaAsksForWhatTheTaskNeeds:
         ]["description"]
         assert "quiet hours" in described
         assert "medication" in described
+
+
+class TestTheSuggestionsViewIsSeparate:
+    """Where a suggestion appears, and where it must not.
+
+    The view split is the part a person actually experiences: `mine` is the
+    list they use to know what they are on the hook for, and a model's guesses
+    in it would make that list untrustworthy for the one job it has.
+    """
+
+    def test_the_response_carries_a_fifth_list(self) -> None:
+        from toktok.modules.obligations.schemas import ObligationViewsResponse
+
+        fields = ObligationViewsResponse.model_fields
+        assert "suggested" in fields
+        # Defaulted, so a client reading an older server does not fail to
+        # parse a four-key response.
+        assert fields["suggested"].default == []
+
+    def test_a_row_carries_what_a_decision_needs(self) -> None:
+        """Confirming happens from the list, not from a detail screen.
+
+        Four action items out of one meeting is four taps, and making each
+        one open a row first would make it four round trips.
+        """
+        from toktok.modules.obligations.schemas import ViewItem
+
+        fields = ViewItem.model_fields
+        for needed in ("importance", "trigger", "place_text", "asked_by_text"):
+            assert needed in fields, needed
+
+    def test_the_four_tab_views_are_still_four(self) -> None:
+        """Stated as a test because the fifth list is deliberately not a tab.
+
+        Four fit across a phone without scrolling. A fifth would spend that
+        on a view which is empty for most people most of the time, so
+        suggestions get a section above the tabs instead.
+        """
+        from toktok.modules.obligations.schemas import ObligationViewsResponse
+
+        tabbed = set(ObligationViewsResponse.model_fields) - {"suggested"}
+        assert tabbed == {"today", "mine", "theirs", "done"}

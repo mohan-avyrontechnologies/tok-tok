@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
 import { ObligationList } from '@/components/obligations/obligation-list';
+import { Suggestions } from '@/components/obligations/suggestions';
 import { Button } from '@/components/ui';
 import { CATEGORIES, select, type Category } from '@/lib/note-categories';
 import { useObligations, useObligationsUi } from '@/lib/obligations';
@@ -171,6 +172,14 @@ export default function RemindersScreen() {
 
         {flow.error && (
           <Text style={[typeScale.label, { color: theme.color.danger }]}>{flow.error}</Text>
+        )}
+
+        {/* Above the views, and only when there is something to decide.
+            Gated on the same flag as the list below it: the two are one
+            screen, and a suggestions section floating over the old
+            seven-category list would be the new feature half-landed. */}
+        {flow.stage !== 'confirming' && flow.stage !== 'choosing' && fourViews === true && (
+          <Suggestions flow={obligations} />
         )}
 
         {flow.stage !== 'confirming' &&

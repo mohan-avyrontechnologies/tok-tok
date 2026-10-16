@@ -22,11 +22,11 @@ import type { ViewKey } from './obligation-views';
 export type ViewItem = components['schemas']['ViewItem'];
 export type ObligationDetail = components['schemas']['ObligationOut'];
 
-export type ObligationAction = 'complete' | 'cancel' | 'snooze';
+export type ObligationAction = 'complete' | 'cancel' | 'snooze' | 'confirm' | 'dismiss';
 
 type Views = Record<ViewKey, ViewItem[]>;
 
-const EMPTY: Views = { today: [], mine: [], theirs: [], done: [] };
+const EMPTY: Views = { suggested: [], today: [], mine: [], theirs: [], done: [] };
 
 /** The phone's own zone. The server must not guess this. */
 function deviceZone(): string {
@@ -63,7 +63,11 @@ export function useObligations(): ObligationFlow {
         setLoading(false);
         return;
       }
-      setViews(result.data as Views);
+      // Spread over the empty shape rather than cast onto it. A server one
+      // version behind — mid-deploy, or a phone talking to a stale instance
+      // — sends four keys, and `flow.views.suggested` would then be
+      // undefined on a screen that iterates it.
+      setViews({ ...EMPTY, ...(result.data as Partial<Views>) });
       setError(null);
     } catch {
       setError('Could not reach Tok-Tok. Check your connection.');
@@ -80,6 +84,12 @@ export function useObligations(): ObligationFlow {
       setError(null);
       try {
         if (item.source === 'reminder') {
+          // A reminder somebody set themselves is never a suggestion, so
+          // these two cannot reach the branch below. Refused rather than
+          // mapped onto something: silently completing a reminder because a
+          // confirm button was wired to the wrong row would be worse.
+          if (action === 'confirm' || action === 'dismiss') return;
+
           // Still the reminders API: this row came from that table and the
           // old path still owns it. Snooze is not offered on these rows, so
           // only two actions can arrive here.
@@ -91,7 +101,18 @@ export function useObligations(): ObligationFlow {
           }
         } else {
           const target = { params: { path: { obligation_id: item.id } } };
-          if (action === 'complete') {
+          if (action === 'confirm') {
+            // No body. Confirming with corrections attached is one request
+            // by design, but the corrections come from an editor that is
+            // stage 3 — a bare confirmation is the common case and is all
+            // the list offers.
+            await api.POST('/v1/obligations/{obligation_id}/confirm', {
+              ...target,
+              body: {},
+            });
+          } else if (action === 'dismiss') {
+            await api.POST('/v1/obligations/{obligation_id}/dismiss', target);
+          } else if (action === 'complete') {
             await api.POST('/v1/obligations/{obligation_id}/complete', target);
           } else if (action === 'cancel') {
             await api.POST('/v1/obligations/{obligation_id}/cancel', target);

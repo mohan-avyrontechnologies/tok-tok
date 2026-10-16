@@ -29,7 +29,13 @@ import { VIEWS, type ViewKey } from "@/lib/obligation-views";
 type Item = components["schemas"]["ViewItem"];
 type Views = components["schemas"]["ObligationViewsResponse"];
 
-const EMPTY: Views = { today: [], mine: [], theirs: [], done: [] };
+// `suggested` is in the response and not yet drawn here. Confirming a task
+// is a phone decision — it happens in the minutes after a recording, with the
+// phone already in hand — so the web client carries the key and ignores it
+// rather than offering a half of the flow. The mobile section is
+// `apps/mobile/components/obligations/suggestions.tsx`; this is the file to
+// mirror it into when the web side gets its turn.
+const EMPTY: Views = { suggested: [], today: [], mine: [], theirs: [], done: [] };
 
 /** The zone the browser is actually in, which the server must not guess. */
 function browserZone(): string {

@@ -1420,6 +1420,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Yes, this is a real task
+         * @description Turn a suggestion into something that can remind you.
+         *
+         *     This is the gate. Everything the agent finds in a recording arrives as a
+         *     suggestion and nothing happens to it until this is called — see
+         *     `core/obligations.py` for why `suggested` is neither live nor terminal.
+         *
+         *     Corrections ride along in the same request. "Yes, and remind me when I
+         *     get home" is one decision, and splitting it into an edit and a
+         *     confirmation would leave a window in which a confirmed task has a trigger
+         *     nobody set yet.
+         *
+         *     Confirming does not start the reminding. It makes the task real; the
+         *     trigger decides when it speaks up.
+         */
+        post: operations["confirm_task_v1_obligations__obligation_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/{obligation_id}/decline": {
         parameters: {
             query?: never;
@@ -1439,6 +1471,31 @@ export interface paths {
          *     know. Collapsing the two would lose it.
          */
         post: operations["decline_obligation_v1_obligations__obligation_id__decline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * No, this was not a task
+         * @description Throw away a suggestion the agent should not have made.
+         *
+         *     Not a cancellation and never a completion. The distinction is in the
+         *     state, so "what did I finish" and "what did the agent get wrong" remain
+         *     different questions — and so a dismissed suggestion can never inflate
+         *     somebody's own record of what they got done.
+         */
+        post: operations["dismiss_task_v1_obligations__obligation_id__dismiss_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1922,8 +1979,15 @@ export interface components {
             due?: string | null;
             /** Due At */
             due_at?: string | null;
+            /**
+             * Importance
+             * @default normal
+             */
+            importance: string;
             /** What */
             what: string;
+            /** Where */
+            where?: string | null;
             /** Who */
             who?: string | null;
         };
@@ -2315,6 +2379,31 @@ export interface components {
             message_body?: string | null;
             /** Target Ids */
             target_ids: string[];
+        };
+        /**
+         * ConfirmTaskRequest
+         * @description Agreeing to a suggestion, with the corrections in the same breath.
+         *
+         *     Every field optional and the whole body optional at the call site, because
+         *     the common confirmation is a tap with nothing attached. The fields are
+         *     here for the other common one — "yes, and remind me when I get home" —
+         *     which is one decision and should not be two requests.
+         */
+        ConfirmTaskRequest: {
+            /** Deadline At */
+            deadline_at?: string | null;
+            /** Deadline Text */
+            deadline_text?: string | null;
+            /** Importance */
+            importance?: string | null;
+            /** Place Id */
+            place_id?: string | null;
+            /** Place Text */
+            place_text?: string | null;
+            /** Task */
+            task?: string | null;
+            /** Trigger */
+            trigger?: string | null;
         };
         /** ContactListResponse */
         ContactListResponse: {
@@ -2796,6 +2885,11 @@ export interface components {
             evidence: string | null;
             /** Id */
             id: string;
+            /**
+             * Importance
+             * @default normal
+             */
+            importance: string;
             /** Kind */
             kind: string;
             /** Next Reminder At */
@@ -2804,8 +2898,14 @@ export interface components {
             owner_id: string;
             /** Owner Name */
             owner_name?: string | null;
+            /** Place Id */
+            place_id?: string | null;
+            /** Place Text */
+            place_text?: string | null;
             /** Reminder Count */
             reminder_count: number;
+            /** Snoozed Until */
+            snoozed_until?: string | null;
             /** Source Id */
             source_id: string;
             /** Source Kind */
@@ -2819,21 +2919,36 @@ export interface components {
             state_label: string;
             /** Task */
             task: string;
+            /**
+             * Trigger
+             * @default none
+             */
+            trigger: string;
         };
         /**
          * ObligationViewsResponse
-         * @description Four lists, not seven.
+         * @description Five lists, not seven, and the fifth is new rather than restored.
          *
          *     Server-computed because `today` is a fact about the reader's timezone, and
          *     two clients deciding it independently is two chances to disagree about
          *     which day an 11:30 PM deadline belongs to. The reminders API already
          *     splits its buckets here for exactly that reason.
+         *
+         *     `suggested` is kept apart from `mine` on purpose. Mine is what somebody is
+         *     on the hook for; a suggestion is something a model proposed and nobody has
+         *     agreed to. Folding them together would make the one list a person uses to
+         *     know their own commitments include a model's guesses.
          */
         ObligationViewsResponse: {
             /** Done */
             done: components["schemas"]["ViewItem"][];
             /** Mine */
             mine: components["schemas"]["ViewItem"][];
+            /**
+             * Suggested
+             * @default []
+             */
+            suggested: components["schemas"]["ViewItem"][];
             /** Theirs */
             theirs: components["schemas"]["ViewItem"][];
             /** Today */
@@ -3796,8 +3911,16 @@ export interface components {
             deadline_at?: string | null;
             /** Deadline Text */
             deadline_text?: string | null;
+            /** Importance */
+            importance?: string | null;
+            /** Place Id */
+            place_id?: string | null;
+            /** Place Text */
+            place_text?: string | null;
             /** Task */
             task?: string | null;
+            /** Trigger */
+            trigger?: string | null;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -3925,7 +4048,7 @@ export interface components {
         };
         /**
          * ViewItem
-         * @description One row in one of the four views.
+         * @description One row in one of the five views.
          *
          *     Obligations and self-set reminders both become this. A person does not
          *     care which table a thing came from — "call the bank at 4" and "B owes me
@@ -3937,18 +4060,27 @@ export interface components {
          *     obligation has an event log, and only a reminder can be paused.
          */
         ViewItem: {
+            /** Asked By Text */
+            asked_by_text?: string | null;
             /** Conversation Id */
             conversation_id?: string | null;
             /** Deadline At */
             deadline_at: string | null;
             /** Id */
             id: string;
+            /**
+             * Importance
+             * @default normal
+             */
+            importance: string;
             /** Kind */
             kind?: string | null;
             /** Other Party Id */
             other_party_id?: string | null;
             /** Other Party Name */
             other_party_name?: string | null;
+            /** Place Text */
+            place_text?: string | null;
             /**
              * Role
              * @enum {string}
@@ -3969,6 +4101,11 @@ export interface components {
             state_label: string;
             /** Title */
             title: string;
+            /**
+             * Trigger
+             * @default none
+             */
+            trigger: string;
         };
         /** VoiceNoteInput */
         VoiceNoteInput: {
@@ -6441,7 +6578,73 @@ export interface operations {
             };
         };
     };
+    confirm_task_v1_obligations__obligation_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     decline_obligation_v1_obligations__obligation_id__decline_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_task_v1_obligations__obligation_id__dismiss_post: {
         parameters: {
             query?: never;
             header?: never;

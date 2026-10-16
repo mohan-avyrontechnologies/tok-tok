@@ -25,9 +25,25 @@
             ],
             "title": "Due At"
           },
+          "importance": {
+            "default": "normal",
+            "title": "Importance",
+            "type": "string"
+          },
           "what": {
             "title": "What",
             "type": "string"
+          },
+          "where": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Where"
           },
           "who": {
             "anyOf": [
@@ -961,6 +977,96 @@
           "target_ids"
         ],
         "title": "ConfirmRoutingRequest",
+        "type": "object"
+      },
+      "ConfirmTaskRequest": {
+        "additionalProperties": false,
+        "description": "Agreeing to a suggestion, with the corrections in the same breath.\n\nEvery field optional and the whole body optional at the call site, because\nthe common confirmation is a tap with nothing attached. The fields are\nhere for the other common one — \"yes, and remind me when I get home\" —\nwhich is one decision and should not be two requests.",
+        "properties": {
+          "deadline_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          },
+          "deadline_text": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Text"
+          },
+          "importance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance"
+          },
+          "place_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Id"
+          },
+          "place_text": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Text"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          }
+        },
+        "title": "ConfirmTaskRequest",
         "type": "object"
       },
       "ContactListResponse": {
@@ -2384,6 +2490,11 @@
             "title": "Id",
             "type": "string"
           },
+          "importance": {
+            "default": "normal",
+            "title": "Importance",
+            "type": "string"
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -2415,9 +2526,43 @@
             ],
             "title": "Owner Name"
           },
+          "place_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Id"
+          },
+          "place_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Text"
+          },
           "reminder_count": {
             "title": "Reminder Count",
             "type": "integer"
+          },
+          "snoozed_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snoozed Until"
           },
           "source_id": {
             "title": "Source Id",
@@ -2438,6 +2583,11 @@
           },
           "task": {
             "title": "Task",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "none",
+            "title": "Trigger",
             "type": "string"
           }
         },
@@ -2465,7 +2615,7 @@
         "type": "object"
       },
       "ObligationViewsResponse": {
-        "description": "Four lists, not seven.\n\nServer-computed because `today` is a fact about the reader's timezone, and\ntwo clients deciding it independently is two chances to disagree about\nwhich day an 11:30 PM deadline belongs to. The reminders API already\nsplits its buckets here for exactly that reason.",
+        "description": "Five lists, not seven, and the fifth is new rather than restored.\n\nServer-computed because `today` is a fact about the reader's timezone, and\ntwo clients deciding it independently is two chances to disagree about\nwhich day an 11:30 PM deadline belongs to. The reminders API already\nsplits its buckets here for exactly that reason.\n\n`suggested` is kept apart from `mine` on purpose. Mine is what somebody is\non the hook for; a suggestion is something a model proposed and nobody has\nagreed to. Folding them together would make the one list a person uses to\nknow their own commitments include a model's guesses.",
         "properties": {
           "done": {
             "items": {
@@ -2479,6 +2629,14 @@
               "$ref": "#/components/schemas/ViewItem"
             },
             "title": "Mine",
+            "type": "array"
+          },
+          "suggested": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ViewItem"
+            },
+            "title": "Suggested",
             "type": "array"
           },
           "theirs": {
@@ -4736,6 +4894,40 @@
             ],
             "title": "Deadline Text"
           },
+          "importance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance"
+          },
+          "place_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Id"
+          },
+          "place_text": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Text"
+          },
           "task": {
             "anyOf": [
               {
@@ -4748,6 +4940,17 @@
               }
             ],
             "title": "Task"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
           }
         },
         "title": "UpdateObligationRequest",
@@ -5239,8 +5442,19 @@
         "type": "object"
       },
       "ViewItem": {
-        "description": "One row in one of the four views.\n\nObligations and self-set reminders both become this. A person does not\ncare which table a thing came from — \"call the bank at 4\" and \"B owes me\nthe deck\" belong in the same list, sorted by when they matter — and\nmaking the clients merge two differently-shaped collections is how you\nget two clients that merge them differently.\n\n`source` survives for the things that genuinely differ: only an\nobligation has an event log, and only a reminder can be paused.",
+        "description": "One row in one of the five views.\n\nObligations and self-set reminders both become this. A person does not\ncare which table a thing came from — \"call the bank at 4\" and \"B owes me\nthe deck\" belong in the same list, sorted by when they matter — and\nmaking the clients merge two differently-shaped collections is how you\nget two clients that merge them differently.\n\n`source` survives for the things that genuinely differ: only an\nobligation has an event log, and only a reminder can be paused.",
         "properties": {
+          "asked_by_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asked By Text"
+          },
           "conversation_id": {
             "anyOf": [
               {
@@ -5266,6 +5480,11 @@
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "importance": {
+            "default": "normal",
+            "title": "Importance",
             "type": "string"
           },
           "kind": {
@@ -5300,6 +5519,17 @@
               }
             ],
             "title": "Other Party Name"
+          },
+          "place_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Text"
           },
           "role": {
             "enum": [
@@ -5350,6 +5580,11 @@
           },
           "title": {
             "title": "Title",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "none",
+            "title": "Trigger",
             "type": "string"
           }
         },
@@ -9373,6 +9608,64 @@
         ]
       }
     },
+    "/v1/obligations/{obligation_id}/confirm": {
+      "post": {
+        "description": "Turn a suggestion into something that can remind you.\n\nThis is the gate. Everything the agent finds in a recording arrives as a\nsuggestion and nothing happens to it until this is called — see\n`core/obligations.py` for why `suggested` is neither live nor terminal.\n\nCorrections ride along in the same request. \"Yes, and remind me when I\nget home\" is one decision, and splitting it into an edit and a\nconfirmation would leave a window in which a confirmed task has a trigger\nnobody set yet.\n\nConfirming does not start the reminding. It makes the task real; the\ntrigger decides when it speaks up.",
+        "operationId": "confirm_task_v1_obligations__obligation_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Yes, this is a real task",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
     "/v1/obligations/{obligation_id}/decline": {
       "post": {
         "description": "Terminal, and deliberately not the same as cancelling.\n\nCancelled means the reason for the task stopped existing. Declined means\nsomebody was asked and said no — the work is still undone and nobody is\ndoing it, which is the one thing the person waiting actually needs to\nknow. Collapsing the two would lose it.",
@@ -9416,6 +9709,54 @@
           }
         ],
         "summary": "No, I am not going to do this",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/dismiss": {
+      "post": {
+        "description": "Throw away a suggestion the agent should not have made.\n\nNot a cancellation and never a completion. The distinction is in the\nstate, so \"what did I finish\" and \"what did the agent get wrong\" remain\ndifferent questions — and so a dismissed suggestion can never inflate\nsomebody's own record of what they got done.",
+        "operationId": "dismiss_task_v1_obligations__obligation_id__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "No, this was not a task",
         "tags": [
           "obligations"
         ]

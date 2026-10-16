@@ -217,6 +217,17 @@ class ObligationOut(BaseModel):
     reminder_count: int
     evidence: str | None
     confidence: float
+    # How much it may insist, and where and when it starts.
+    importance: str = "normal"
+    trigger: str = "none"
+    place_id: str | None = None
+    #: Where it applies in the words that were used, even when no saved place
+    #: matches. What makes a suggestion recognisable before anybody has
+    #: chosen a place for it.
+    place_text: str | None = None
+    #: Null unless somebody snoozed it. Shown so a quiet task does not read
+    #: as a broken one.
+    snoozed_until: dt.datetime | None = None
     created_at: dt.datetime
     # Only on the detail view: a list of fifty obligations does not want fifty
     # event logs attached to it.
@@ -231,7 +242,7 @@ class ObligationListResponse(BaseModel):
 
 
 class ViewItem(BaseModel):
-    """One row in one of the four views.
+    """One row in one of the five views.
 
     Obligations and self-set reminders both become this. A person does not
     care which table a thing came from — "call the bank at 4" and "B owes me
@@ -261,17 +272,39 @@ class ViewItem(BaseModel):
     source_kind: str | None = None
     source_ref: str | None = None
     conversation_id: str | None = None
+    #: How insistent it is, and where and when it starts chasing. On the row
+    #: rather than only on the detail view because a suggestion is decided
+    #: from the list — "bring tiffin, at home" is the whole of what somebody
+    #: needs to say yes to, and making them open it first would make
+    #: confirming four items from a meeting four round trips.
+    importance: str = "normal"
+    trigger: str = "none"
+    #: In the words that were used, which is what makes it recognisable
+    #: before any saved place has been matched to it.
+    place_text: str | None = None
+    #: Who asked, as the transcript named them, when it was nobody we could
+    #: resolve to an account. `other_party_name` covers the resolvable case;
+    #: this is what keeps "asked by Amma" from becoming "asked by nobody".
+    asked_by_text: str | None = None
 
 
 class ObligationViewsResponse(BaseModel):
-    """Four lists, not seven.
+    """Five lists, not seven, and the fifth is new rather than restored.
 
     Server-computed because `today` is a fact about the reader's timezone, and
     two clients deciding it independently is two chances to disagree about
     which day an 11:30 PM deadline belongs to. The reminders API already
     splits its buckets here for exactly that reason.
+
+    `suggested` is kept apart from `mine` on purpose. Mine is what somebody is
+    on the hook for; a suggestion is something a model proposed and nobody has
+    agreed to. Folding them together would make the one list a person uses to
+    know their own commitments include a model's guesses.
     """
 
+    #: Waiting for somebody to confirm or dismiss. Empty for everybody who
+    #: has never made a recording, which is most people most of the time.
+    suggested: list[ViewItem] = []
     today: list[ViewItem]
     mine: list[ViewItem]
     theirs: list[ViewItem]
@@ -292,6 +325,34 @@ class UpdateObligationRequest(BaseModel):
     task: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
     deadline_at: dt.datetime | None = None
     deadline_text: Annotated[str, Field(max_length=500)] | None = None
+    # Not typed as a Literal, deliberately. An out-of-range value is coerced
+    # to the quiet default by `importance_of` rather than rejected: a client
+    # one version ahead sending a word this server has not heard of should get
+    # a normal task, not a 422 in the middle of confirming one.
+    importance: str | None = None
+    trigger: str | None = None
+    place_id: str | None = None
+    place_text: Annotated[str, Field(max_length=200)] | None = None
+
+
+class ConfirmTaskRequest(BaseModel):
+    """Agreeing to a suggestion, with the corrections in the same breath.
+
+    Every field optional and the whole body optional at the call site, because
+    the common confirmation is a tap with nothing attached. The fields are
+    here for the other common one — "yes, and remind me when I get home" —
+    which is one decision and should not be two requests.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
+    deadline_at: dt.datetime | None = None
+    deadline_text: Annotated[str, Field(max_length=500)] | None = None
+    importance: str | None = None
+    trigger: str | None = None
+    place_id: str | None = None
+    place_text: Annotated[str, Field(max_length=200)] | None = None
 
 
 class SnoozeRequest(BaseModel):
