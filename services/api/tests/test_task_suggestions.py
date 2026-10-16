@@ -426,3 +426,124 @@ class TestEveryChangeTheAppEmitsCanBeBroadcast:
 
     def test_the_three_that_broke_are_among_them(self) -> None:
         assert {"confirmed", "dismissed", "triggered"} <= set(self.EMITTED)
+
+
+class TestACommitmentNeedsNoDeadline:
+    """The rule that lost an eleven-second Telugu recording.
+
+    One person asked another to bring tiffin. The summary was correct —
+    "Speaker 1 asked Dinesh to bring tiffin when he comes" — and the action
+    item list came back *empty*, with the model explaining that "no concrete
+    commitments with deadlines were made".
+
+    It had read the instructions as written. "Only things somebody actually
+    agreed to do" alongside a **required** `due` field reads as "a commitment
+    is a thing with a time on it", and most of what this product exists to
+    catch has no time on it at all. The deadline was the missing part; the
+    commitment was not.
+    """
+
+    def test_due_is_not_required_of_an_action_item(self) -> None:
+        from toktok.modules.recordings.service import SUMMARY_SCHEMA
+
+        required = SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
+        assert "due" not in required
+        assert "due_at" not in required
+        # What is still required: something to do, and who for.
+        assert set(required) == {"what", "who"}
+
+    def test_the_prompt_says_a_deadline_is_optional(self) -> None:
+        from toktok.modules.recordings.service import _summary_system
+
+        said = _summary_system("en-IN")
+        assert "NOT required" in said
+        # And gives the example, because the abstract rule was already there
+        # in spirit and did not survive contact with a real recording.
+        assert "Bring tiffin when you come" in said
+
+    def test_the_prompt_forbids_inventing_a_time_instead(self) -> None:
+        """The failure mode the fix could have introduced.
+
+        Telling a model that items without deadlines are welcome, without
+        also telling it not to make one up, trades an empty list for a
+        reminder at a time nobody agreed to.
+        """
+        said = _summary_system_for_test()
+        assert "do not invent a time" in said
+        assert "null" in said
+
+
+def _summary_system_for_test() -> str:
+    from toktok.modules.recordings.service import _summary_system
+
+    return _summary_system("en-IN")
+
+
+class TestWhoTheTaskIsFor:
+    def test_the_reader_is_named_in_the_prompt(self) -> None:
+        """So a request by name is recognisable as the reader's own.
+
+        `_known_to` lists the people somebody shares a conversation with,
+        which never includes themselves — so the reader's own name resolves
+        to nobody and falls through to the unresolved-speaker branch. That
+        branch happens to assign the right owner, for the wrong reason and
+        with a log line saying it failed.
+        """
+        from toktok.modules.recordings.service import _summary_system
+
+        said = _summary_system("en-IN", reader="Dinesh")
+        assert "Dinesh" in said
+        assert "for_me" in said
+        # Named rather than addressed: the transcript says "Dinesh", not "you".
+        assert "named rather than addressed" in said
+
+    def test_the_schema_has_somewhere_to_put_the_answer(self) -> None:
+        from toktok.modules.recordings.service import SUMMARY_SCHEMA
+
+        properties = SUMMARY_SCHEMA["properties"]["action_items"]["items"]["properties"]
+        assert properties["for_me"]["type"] == "boolean"
+
+    def test_somebody_elses_task_is_still_listed(self) -> None:
+        """With `for_me` false, rather than dropped.
+
+        A meeting where three people take things on is three items; only one
+        of them is the reader's, and the other two are still what happened.
+        """
+        from toktok.modules.recordings.service import _summary_system
+
+        assert "with `for_me` false" in _summary_system("en-IN", reader="Dinesh")
+
+
+class TestTheTranscriptKeepsItsScript:
+    """A Telugu recording came back in Latin letters mixed with English.
+
+    The instruction said nothing about script, and a transliteration is what
+    a model produces when left to choose. It is unreadable to the person who
+    spoke it — and the transcript is the one artefact here that is meant to be
+    a record of what was actually said.
+    """
+
+    def test_transliteration_is_forbidden(self) -> None:
+        from toktok.modules.recordings.service import _TRANSCRIBE
+
+        assert "Never transliterate" in _TRANSCRIBE
+        assert "Latin letters" in _TRANSCRIBE
+
+    def test_each_language_is_named_with_its_script(self) -> None:
+        from toktok.modules.recordings.service import _TRANSCRIBE
+
+        for pair in ("Telugu in Telugu script", "Hindi in Devanagari", "English in Latin"):
+            assert pair in _TRANSCRIBE
+
+    def test_translation_is_forbidden_too(self) -> None:
+        """A different failure with the same cause.
+
+        "Write it in the reader's language" belongs to the summary, which is
+        a separate call. Applied to a transcript it would replace the record
+        of what was said with a rendering of it.
+        """
+        from toktok.modules.recordings.service import _TRANSCRIBE, _summary_system
+
+        assert "Do not translate" in _TRANSCRIBE
+        # And the summary prompt now says which half it is talking about.
+        assert "not to the transcript" in _summary_system("en-IN")

@@ -37,6 +37,13 @@ from toktok.providers.interfaces import LlmProvider
 
 log = get_logger(__name__)
 
+#: How close together two identical reminders have to be to count as one.
+#:
+#: See the note in `create`. Long enough to catch a double tap or a retried
+#: request, short enough that setting the same reminder again on purpose still
+#: works — which production shows people doing, minutes and days apart.
+DOUBLE_SUBMIT_WINDOW = dt.timedelta(minutes=1)
+
 # How far ahead "upcoming" reaches. Long enough to cover a planned week,
 # short enough that a daily reminder does not bury everything else.
 UPCOMING_DAYS = 30
@@ -356,6 +363,50 @@ class ReminderService:
                 zone=rules.resolve_zone(zone_name),
                 inclusive=True,
             )
+
+        # A second identical reminder seconds after the first is a double
+        # submit, not a second reminder.
+        #
+        # Found in production: "I have a call with Manoj" twice, created 2.3
+        # seconds apart, with `due_at` differing by 3.6 seconds because each
+        # computed "in twelve minutes" from its own arrival. The person set
+        # one reminder and got two, and nothing on the way in noticed.
+        #
+        # Bounded in time, and that bound is the whole design. The same
+        # production query found "Call Manoj" twice five minutes apart and
+        # "Meeting with Uday" three times over three days — those are
+        # decisions, not accidents, and a dedupe that swallowed them would be
+        # a product that refuses to let somebody set the same reminder twice.
+        # A minute is comfortably longer than a retry or a double tap and
+        # comfortably shorter than changing your mind.
+        #
+        # Matched on the title and the window rather than on `due_at`, because
+        # the duplicates had *different* due times — computed relative to
+        # their own creation — so comparing the instants would have missed
+        # exactly the case this exists for.
+        existing = await self.db.scalar(
+            select(Reminder)
+            .where(
+                Reminder.user_id == user_id,
+                Reminder.title == cleaned[: rules.MAX_TITLE_LENGTH],
+                Reminder.status == "pending",
+                Reminder.created_at >= moment - DOUBLE_SUBMIT_WINDOW,
+            )
+            .order_by(Reminder.created_at.desc())
+            .limit(1)
+        )
+        if existing is not None:
+            # The first one, returned as though it had just been created.
+            # Deliberately not an error: from the caller's side the request
+            # succeeded both times, and the second answer being "here is the
+            # reminder you asked for" is true.
+            log.info(
+                "reminders.duplicate_ignored",
+                reminder_id=existing.id,
+                source=source,
+                seconds_since=int((moment - existing.created_at).total_seconds()),
+            )
+            return existing
 
         reminder = Reminder(
             id=new_id(),

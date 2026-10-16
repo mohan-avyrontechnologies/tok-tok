@@ -468,6 +468,41 @@ class ObligationEngine:
             named = item.get("who")
             owner_id = recording.owner_id
             assigner_id: str | None = None
+
+            # The extraction's own answer first, when it gave one.
+            #
+            # `for_me` is set when the transcript asked *the reader* to do
+            # something, including by name — "Speaker 1 asked Dinesh to bring
+            # tiffin" where Dinesh is the person who made the recording. The
+            # name-matching below cannot see that: `_known_to` lists the
+            # people somebody shares a conversation with, which never
+            # includes themselves, so their own name resolves to nobody and
+            # falls through to the unresolved branch.
+            #
+            # That branch happens to produce the right owner, but for the
+            # wrong reason and with a log line saying it failed. Asked
+            # directly, the answer is both correct and legible.
+            if item.get("for_me") is True:
+                created_or_none = await self.service.create(
+                    kind="promise",
+                    owner_id=recording.owner_id,
+                    assigner_id=None,
+                    task=task,
+                    source_kind="recording",
+                    source_id=recording_id,
+                    deadline_at=_parse(item.get("due_at"), zone=zone),
+                    deadline_text=_text_or_none(item.get("due")),
+                    timezone=zone,
+                    evidence=task,
+                    confidence=0.9,
+                    importance=str(item.get("importance") or "normal"),
+                    place_text=_text_or_none(item.get("where")),
+                    suggested=True,
+                )
+                if created_or_none is not None:
+                    created.append(created_or_none)
+                continue
+
             if isinstance(named, str) and named.strip():
                 matched = await self._by_name(named, among=candidates)
                 if matched:

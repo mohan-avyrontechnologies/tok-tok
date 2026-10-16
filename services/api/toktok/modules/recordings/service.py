@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core.errors import NotFoundError, ProviderError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Recording
+from toktok.db.models import Profile, Recording
 from toktok.logging import get_logger
 from toktok.providers.interfaces import LlmProvider, StorageProvider
 
@@ -68,7 +68,19 @@ _TRANSCRIBE = (
     "same voice throughout. Put a timestamp in MM:SS at the start of each "
     "speaker's turn. Transcribe what was actually said, including false "
     "starts and corrections — do not tidy it into what somebody meant. If "
-    "a passage is inaudible, write [inaudible] rather than guessing."
+    "a passage is inaudible, write [inaudible] rather than guessing.\n\n"
+    # This paragraph exists because a Telugu recording came back in Latin
+    # letters — "oka rendu samosa teesukoni raa" — mixed with English. The
+    # instruction said nothing about script, and a transliteration is what a
+    # model produces when left to choose. It is unreadable to the person who
+    # spoke it, and it is the one artefact in the product that is supposed to
+    # be a record of what was actually said.
+    "Write each language in its own script. Telugu in Telugu script, Hindi "
+    "in Devanagari, English in Latin. Never transliterate — do not write "
+    "Telugu or Hindi words using Latin letters. A sentence that mixes "
+    "languages keeps each part in the script that language is written in. "
+    "Do not translate: the transcript is a record of what was said, in the "
+    "words and the language it was said in."
 )
 
 #: The transcript, translated turn by turn.
@@ -172,10 +184,28 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                             "at three in the morning about a deck."
                         ),
                     },
+                    "for_me": {
+                        "type": "boolean",
+                        "description": (
+                            "True when this is for the person reading the "
+                            "summary — they were asked, or they promised. "
+                            "Including when they are named in the third "
+                            "person rather than addressed directly."
+                        ),
+                    },
                 },
-                "required": ["what", "who", "due"],
+                # `due` is deliberately not required. Requiring it taught the
+                # model that a commitment is a thing with a time on it, and
+                # an eleven-second recording of somebody being asked to bring
+                # tiffin came back with an empty list and the explanation
+                # that "no concrete commitments with deadlines were made".
+                "required": ["what", "who"],
             },
-            "description": "Only things somebody actually agreed to do. Not suggestions.",
+            "description": (
+                "Everything somebody asked for or agreed to, with or without "
+                "a time attached. Not suggestions, and not things nobody "
+                "took on — but a request with no deadline is still a request."
+            ),
         },
     },
     "required": ["summary", "key_points", "action_items"],
@@ -205,14 +235,49 @@ def _translate_system(language: str) -> str:
     )
 
 
-def _summary_system(language: str) -> str:
+def _summary_system(language: str, *, reader: str | None = None) -> str:
+    """What the model is told before it reads a transcript.
+
+    The paragraph about deadlines is there because of a real failure. An
+    eleven-second Telugu recording where one person asked another to bring
+    tiffin produced a correct summary — "Speaker 1 asked Dinesh to bring
+    tiffin when he comes" — and an *empty* action-item list, with the model
+    explaining that "no concrete commitments with deadlines were made".
+
+    It had read the instruction as written. "Only things somebody actually
+    agreed to do" plus a required `due` field reads as "a commitment is a
+    thing with a time on it", and most of what this product exists to catch
+    has no time on it at all. "Bring tiffin when you come" is a request
+    somebody will be held to; the deadline is the part that is missing, not
+    the commitment.
+    """
+    asked_of_me = (
+        f"\n\nThe person reading this is {reader}. When the transcript asks "
+        f"{reader} to do something, or {reader} promises something, set "
+        "`for_me` on that item — including when they are named rather than "
+        "addressed directly. Somebody else's task is still worth listing, "
+        "with `for_me` false."
+        if reader
+        else ""
+    )
     return (
-        "You read a meeting transcript and report what happened.\n\n"
+        "You read a meeting or conversation transcript and report what "
+        "happened.\n\n"
         "Report only what the transcript contains. Do not infer decisions "
         "that were not made, and do not turn a suggestion into an action "
         "item — a list of things nobody agreed to is worse than an empty "
-        f"list.\n\nWrite everything in {language}, whatever language the "
-        "meeting was held in."
+        "list.\n\n"
+        "A deadline is NOT required for something to be an action item. A "
+        "request somebody accepted, a promise somebody made, a thing one "
+        "person asked another to do — all of these are action items whether "
+        "or not any time was mentioned. 'Bring tiffin when you come' is an "
+        "action item with no deadline. Leave `due` and `due_at` null in that "
+        "case; do not drop the item, and do not invent a time."
+        f"{asked_of_me}"
+        f"\n\nWrite everything in {language}, whatever language the "
+        "conversation was held in. This applies to the summary, the key "
+        "points and the action items — not to the transcript, which is "
+        "handled separately and stays in the language it was spoken in."
     )
 
 
@@ -395,9 +460,17 @@ class RecordingService:
         recording.transcript = transcript
         recording.segments = _as_segments(transcript)
 
+        # Who is reading, so the model can mark what is theirs. By display
+        # name rather than "you": the transcript names people, and a request
+        # to "Dinesh" is only recognisable as the reader's if the model knows
+        # that is who they are.
+        reader = await self.db.scalar(
+            select(Profile.display_name).where(Profile.user_id == recording.owner_id)
+        )
+
         try:
             result = await self.llm.extract(
-                system=_summary_system(recording.language),
+                system=_summary_system(recording.language, reader=reader),
                 prompt=transcript,
                 schema=SUMMARY_SCHEMA,
                 max_tokens=2048,
