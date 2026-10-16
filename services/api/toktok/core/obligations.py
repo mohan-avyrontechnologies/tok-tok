@@ -508,6 +508,10 @@ def schedule_for(
     reminder_count: int,
     now: dt.datetime,
     policy: Policy = DEFAULT_POLICY,
+    # Only consulted in the `nagging` state. Defaulted so that every caller
+    # written before the nag loop existed keeps working unchanged.
+    importance: Importance = DEFAULT_IMPORTANCE,
+    last_nag_at: dt.datetime | None = None,
 ) -> Schedule:
     """The next thing that should happen to this obligation, if anything.
 
@@ -528,6 +532,31 @@ def schedule_for(
                 escalate=True,
             )
         return Schedule(state=state, next_reminder_at=due, reminder_count=reminder_count)
+
+    if state == "nagging":
+        # A repeating interval, not a schedule of fixed touches — and checked
+        # before the deadline branches below, which would otherwise claim this
+        # state and reschedule a chase as a deadline reminder.
+        #
+        # `reminder_count` is the number of nags in *this* episode. The field
+        # is per-phase by design — see `Obligation.reminder_count` — and the
+        # trigger firing resets it, so a task snoozed in the morning and
+        # re-triggered at night does not arrive already at its cap.
+        due = next_nag_at(
+            last_nag_at=last_nag_at or created_at,
+            count=reminder_count,
+            importance=importance,
+            policy=policy,
+        )
+        return Schedule(
+            state=state,
+            next_reminder_at=due,
+            reminder_count=reminder_count,
+            # No escalation. Running out of nags is not a thing to tell
+            # somebody else about: the person has been asked plenty of times
+            # and the answer is to stop asking, not to report them.
+            escalate=False,
+        )
 
     if state == "overdue" and deadline_at is not None:
         due = next_overdue_at(deadline_at=deadline_at, count=reminder_count, policy=policy)

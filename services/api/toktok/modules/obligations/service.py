@@ -32,6 +32,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core import obligations as machine
+from toktok.core import task_triggers as triggers
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import Obligation, ObligationEvent, Profile, Reminder
@@ -80,6 +81,16 @@ class ObligationService:
         timezone: str = "Asia/Kolkata",
         evidence: str | None = None,
         confidence: float = 0.0,
+        importance: str = "normal",
+        place_text: str | None = None,
+        place_id: str | None = None,
+        trigger: str = "none",
+        # Whether this arrives as a suggestion awaiting a person's decision.
+        #
+        # True for anything a model found, which is everything that calls this
+        # from `engine`. False is for a task somebody typed themselves, where
+        # asking them to confirm what they just wrote would be absurd.
+        suggested: bool = False,
         now: dt.datetime | None = None,
     ) -> Obligation | None:
         """One obligation, or `None` if this source already made one for them.
@@ -106,8 +117,17 @@ class ObligationService:
         if existing is not None:
             return None
 
+        # The gate comes first and overrides everything below it.
+        #
+        # A suggestion has no schedule, no nudges and no waiting assigner,
+        # whatever its kind would otherwise imply — the point is that nothing
+        # happens until a person decides. `schedule_for` is still called
+        # below, and returns nothing for this state, which is checked by a
+        # test rather than assumed here.
         state: machine.State = (
-            "waiting_for_response"
+            "suggested"
+            if suggested
+            else "waiting_for_response"
             if kind in ("assignment", "question")
             else "promised"
             if deadline_at is not None
@@ -131,6 +151,10 @@ class ObligationService:
             timezone=timezone,
             evidence=evidence,
             confidence=confidence,
+            importance=machine.importance_of(importance),
+            place_text=place_text,
+            place_id=place_id,
+            trigger=triggers.trigger_of(trigger),
         )
         plan = machine.schedule_for(
             state=state,
@@ -145,7 +169,14 @@ class ObligationService:
 
         await self._log(
             obligation,
-            event="assigned" if assigner_id else "self_promised",
+            # A suggestion was not assigned to anybody and nobody promised
+            # anything: the model proposed it. The event has to say which,
+            # because the audit log is what answers "why am I being nagged
+            # about this" and "a model suggested it" is a different answer
+            # from "you agreed to it".
+            event="assigned"
+            if assigner_id and not suggested
+            else "self_promised",
             from_state=None,
             to_state=state,
             actor="model",

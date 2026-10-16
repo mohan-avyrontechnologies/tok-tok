@@ -1,0 +1,169 @@
+"""What the agent produces, and what it is not allowed to do with it.
+
+Stage 1 of the Tasks work put a confirmation gate in the state machine. These
+pin the two halves of it that are easy to break from a long way away: that a
+suggestion carries no schedule, and that the nag loop is scheduled by its own
+interval rather than by the deadline machinery it shares a state set with.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from toktok.core import obligations as machine
+
+NOW = dt.datetime(2026, 10, 16, 14, 0, tzinfo=dt.UTC)
+
+
+class TestASuggestionHasNoSchedule:
+    def test_nothing_is_scheduled_for_a_suggestion(self) -> None:
+        """The property the gate depends on, asserted rather than assumed.
+
+        `ObligationService.create` calls `schedule_for` for every row,
+        including a suggestion, and relies on getting nothing back. If that
+        ever changed, suggestions would start reminding people about tasks
+        nobody had agreed to — which is the exact failure the gate exists to
+        prevent, arriving through the one path that does not mention it.
+        """
+        plan = machine.schedule_for(
+            state="suggested",
+            created_at=NOW,
+            deadline_at=NOW + dt.timedelta(hours=2),
+            reminder_count=0,
+            now=NOW,
+        )
+        assert plan.next_reminder_at is None
+        assert plan.escalate is False
+
+    def test_not_even_with_a_deadline_an_hour_away(self) -> None:
+        """A deadline is exactly the thing that would otherwise schedule one."""
+        plan = machine.schedule_for(
+            state="suggested",
+            created_at=NOW,
+            deadline_at=NOW + dt.timedelta(minutes=30),
+            reminder_count=0,
+            now=NOW,
+        )
+        assert plan.next_reminder_at is None
+
+    def test_a_dismissed_suggestion_schedules_nothing_either(self) -> None:
+        plan = machine.schedule_for(
+            state="dismissed",
+            created_at=NOW,
+            deadline_at=NOW + dt.timedelta(hours=2),
+            reminder_count=0,
+            now=NOW,
+        )
+        assert plan.next_reminder_at is None
+
+
+class TestTheNagLoopIsScheduledByItsOwnInterval:
+    def test_a_nagging_task_is_chased_on_its_interval(self) -> None:
+        plan = machine.schedule_for(
+            state="nagging",
+            created_at=NOW,
+            deadline_at=None,
+            reminder_count=0,
+            now=NOW,
+            last_nag_at=NOW,
+        )
+        assert plan.next_reminder_at == NOW + dt.timedelta(minutes=15)
+
+    def test_an_urgent_task_is_chased_five_times_as_often(self) -> None:
+        plan = machine.schedule_for(
+            state="nagging",
+            created_at=NOW,
+            deadline_at=None,
+            reminder_count=0,
+            now=NOW,
+            importance="medical",
+            last_nag_at=NOW,
+        )
+        assert plan.next_reminder_at == NOW + dt.timedelta(minutes=5)
+
+    def test_a_deadline_does_not_hijack_the_cadence(self) -> None:
+        """`nagging` is live and shares a function with the deadline states.
+
+        Without its own branch it would fall through to the deadline
+        reminders, and a task being chased every fifteen minutes would
+        silently become one reminded 24 hours before its due date.
+        """
+        plan = machine.schedule_for(
+            state="nagging",
+            created_at=NOW,
+            deadline_at=NOW + dt.timedelta(days=3),
+            reminder_count=0,
+            now=NOW,
+            last_nag_at=NOW,
+        )
+        assert plan.next_reminder_at == NOW + dt.timedelta(minutes=15)
+
+    def test_chasing_never_escalates_to_somebody_else(self) -> None:
+        """Running out of patience is not a thing to report a person for."""
+        plan = machine.schedule_for(
+            state="nagging",
+            created_at=NOW,
+            deadline_at=None,
+            reminder_count=99,
+            now=NOW,
+            last_nag_at=NOW,
+        )
+        assert plan.escalate is False
+
+    def test_the_cadence_is_measured_from_the_last_nag(self) -> None:
+        """A phone that was off for two hours resumes; it does not catch up."""
+        last = NOW - dt.timedelta(hours=2)
+        plan = machine.schedule_for(
+            state="nagging",
+            created_at=NOW - dt.timedelta(hours=5),
+            deadline_at=None,
+            reminder_count=8,
+            now=NOW,
+            last_nag_at=last,
+        )
+        assert plan.next_reminder_at == last + dt.timedelta(minutes=15)
+
+    def test_it_falls_back_to_creation_when_nothing_has_been_sent_yet(self) -> None:
+        plan = machine.schedule_for(
+            state="nagging",
+            created_at=NOW,
+            deadline_at=None,
+            reminder_count=0,
+            now=NOW,
+        )
+        assert plan.next_reminder_at == NOW + dt.timedelta(minutes=15)
+
+
+class TestTheExtractionSchemaAsksForWhatTheTaskNeeds:
+    def test_a_recording_action_item_can_carry_a_place_and_an_importance(self) -> None:
+        """Both are optional in the schema and defaulted in the model.
+
+        Required would be worse: a model that cannot decide the importance of
+        a line should produce a quiet task, not no task.
+        """
+        from toktok.modules.recordings.service import SUMMARY_SCHEMA
+
+        item = SUMMARY_SCHEMA["properties"]["action_items"]["items"]["properties"]
+        assert "where" in item
+        assert "importance" in item
+        assert item["importance"]["enum"] == ["normal", "important", "medical"]
+        assert "where" not in SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
+        assert (
+            "importance"
+            not in SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
+        )
+
+    def test_the_prompt_warns_about_what_importance_costs(self) -> None:
+        """The model is told the consequence, not just the vocabulary.
+
+        'medical' overrides quiet hours and is chased every five minutes, so a
+        description that lists three words without saying what the last one
+        does invites a deck being treated as a dose.
+        """
+        from toktok.modules.recordings.service import SUMMARY_SCHEMA
+
+        described = SUMMARY_SCHEMA["properties"]["action_items"]["items"]["properties"][
+            "importance"
+        ]["description"]
+        assert "quiet hours" in described
+        assert "medication" in described

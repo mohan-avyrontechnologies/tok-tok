@@ -484,6 +484,15 @@ class ObligationEngine:
                 timezone=zone,
                 evidence=task,
                 confidence=0.9,
+                importance=str(item.get("importance") or "normal"),
+                place_text=_text_or_none(item.get("where")),
+                # Nothing a model found acts on its own. A meeting that
+                # produced four action items produces four things to decide
+                # about, not four reminders — and the owner of the recording
+                # is the person deciding, which is why this is safe to do for
+                # obligations assigned to *other* people too: they see a
+                # suggestion, not a nag.
+                suggested=True,
             )
             if obligation is not None:
                 created.append(obligation)

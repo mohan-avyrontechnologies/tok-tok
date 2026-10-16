@@ -29,6 +29,13 @@ class ActionItem(BaseModel):
     # words rather than instead of them: "by Friday" is what somebody
     # recognises, and the instant is what a reminder can actually be set from.
     due_at: str | None = None
+    # Where it applies, in the words that were used. Kept even when no saved
+    # place matches it: it is what makes the suggestion recognisable, and it
+    # is the text somebody would use to pick the place themselves.
+    where: str | None = None
+    # 'normal' | 'important' | 'medical'. Defaulted rather than required, so a
+    # model that omits it produces a quiet task rather than no task.
+    importance: str = "normal"
 
 
 class RecordingOut(BaseModel):

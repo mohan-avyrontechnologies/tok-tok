@@ -146,6 +146,32 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                             "at a time nobody agreed to."
                         ),
                     },
+                    "where": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Where the task applies, if it was said: 'at "
+                            "home', 'at the chemist', 'at the office'. Null "
+                            "when nowhere was mentioned. This is the "
+                            "speaker's words, not a guess from the topic — "
+                            "most tasks have no place and inventing one "
+                            "produces a reminder that fires at the wrong door."
+                        ),
+                    },
+                    "importance": {
+                        "type": "string",
+                        "enum": ["normal", "important", "medical"],
+                        "description": (
+                            "How much this is allowed to insist. 'normal' for "
+                            "almost everything, including anything merely "
+                            "urgent-sounding. 'important' only when the "
+                            "speaker made the stakes explicit. 'medical' only "
+                            "for medication, treatment, or physical safety. "
+                            "The last two are reminded five times as often "
+                            "and 'medical' overrides the person's quiet "
+                            "hours, so a wrong answer here wakes somebody up "
+                            "at three in the morning about a deck."
+                        ),
+                    },
                 },
                 "required": ["what", "who", "due"],
             },
