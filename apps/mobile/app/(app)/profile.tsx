@@ -23,6 +23,7 @@ import { api, errorMessage } from '@/lib/api';
 import { AlarmSettings } from '@/components/alarm-settings';
 import { AnnouncementSettings } from '@/components/announcement-settings';
 import { AppLockSettingsPanel } from '@/components/app-lock-settings';
+import { PlacesSettings } from '@/components/places-settings';
 import { useAuth } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -216,6 +217,11 @@ export default function ProfileScreen() {
             {/* Below announcements and above sign-out. A lock is a
                 preference like the others, and sign-out stays last. */}
             <AppLockSettingsPanel />
+            {/* Last of the panels and still above sign-out. Places are the
+                only setting here that is about the world rather than the
+                phone, and they are the one somebody comes looking for after
+                a task has asked for a place it does not have. */}
+            <PlacesSettings />
             <Button label="Sign out" variant="ghost" onPress={() => void signOut()} />
           </Animated.View>
         </ScrollView>
