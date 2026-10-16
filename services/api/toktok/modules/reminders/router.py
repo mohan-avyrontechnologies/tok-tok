@@ -228,6 +228,30 @@ async def resume_reminder(
     return out
 
 
+@router.post(
+    "/{reminder_id}/delete",
+    response_model=ReminderOut,
+    summary="Take it off the list",
+)
+async def delete_reminder(
+    reminder_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ReminderOut:
+    """Gone from every view, and never fires again.
+
+    Distinct from the cancel below, which keeps it visible under Done —
+    somebody who called a reminder off usually still wants to see that they
+    did. This is the other thing.
+
+    `POST .../delete` for symmetry with the obligation version; see the note
+    there about why the method does not match the noun.
+    """
+    reminder = await service.delete(reminder_id=reminder_id, user_id=user_id)
+    await broadcast_reminder_changed(
+        sio, user_id=user_id, reminder_id=reminder.id, change="deleted"
+    )
+    return ReminderOut.model_validate(reminder, from_attributes=True)
+
+
 @router.delete(
     "/{reminder_id}",
     status_code=status.HTTP_204_NO_CONTENT,

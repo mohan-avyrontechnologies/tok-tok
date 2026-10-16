@@ -774,6 +774,11 @@ class Reminder(Base, TimestampMixin):
     # four-value column is write cost for nothing.
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
 
+    # Removed from every list, and still here. See the note on
+    # `Obligation.deleted_at`: cancelling and deleting are different acts, and
+    # a deleted completed reminder is still a thing somebody did.
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
     # What kind of thing this is, which is *not* the same question as what it
     # does. Every type fires the same way; the type says where it came from
     # and what the app should do around it — a `reply_required` closes itself
@@ -1206,6 +1211,15 @@ class Obligation(Base):
     accepted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # Removed from every list, and still here.
+    #
+    # Three things need the row to exist: the event log points at it, the
+    # uniqueness guard uses it to refuse a duplicate, and a completed task is
+    # a fact about what somebody did. A timestamp rather than a state,
+    # because being deleted is orthogonal to every state the machine has —
+    # a deleted overdue task is still overdue.
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     # --- how much it is allowed to insist ---
     # 'normal' | 'important' | 'medical'. Drives two things and no more: the

@@ -586,6 +586,7 @@ class ObligationService:
                 Obligation.owner_id == user_id,
                 Obligation.state.in_(tuple(machine.LIVE)),
                 Obligation.trigger.in_(("arrive", "leave")),
+                Obligation.deleted_at.is_(None),
             )
         )
 
@@ -609,6 +610,71 @@ class ObligationService:
                 fence.leave = True
 
         return list(by_place.values())
+
+    async def delete(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """Take it off every list, without losing the row.
+
+        Different from `cancel`, which is a state and stays visible under Done
+        — "I called this off" is a thing people want to see. Deleting is the
+        other thing, and it is why `deleted_at` is a timestamp rather than a
+        state: a deleted completed task is still completed, and a deleted
+        overdue one is still overdue. Being gone from the list is orthogonal
+        to where it got to.
+
+        Either party may delete it, and it only disappears for them... except
+        that it does not: there is one row and one `deleted_at`, so a deleted
+        obligation is gone for the assigner too. Said plainly here because it
+        is a real limitation rather than a decision — per-person hiding needs
+        a second table, and nobody has asked for it.
+
+        Idempotent, like the reminder version and for the same reason.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.deleted_at is None:
+            obligation.deleted_at = dt.datetime.now(dt.UTC)
+            # Nothing is scheduled for a row nobody can see. Belt and braces
+            # next to the sweep's own filter: two ways of being excluded is
+            # right for the one thing that would otherwise notify somebody
+            # about a task they deleted.
+            obligation.next_reminder_at = None
+            await self.db.flush()
+            await self._log(
+                obligation,
+                event="deleted",
+                from_state=obligation.state,
+                to_state=obligation.state,
+                actor="person",
+                actor_id=user_id,
+            )
+            log.info("obligation.deleted", obligation_id=obligation.id, was=obligation.state)
+        return obligation
+
+    async def delete_finished(self, *, user_id: str, since: dt.datetime) -> int:
+        """Delete this person's finished obligations inside the Done window.
+
+        Scoped to what the screen is showing, for the reason in the reminder
+        version: a button that says "clear all done" must not also clear
+        things nobody can see.
+        """
+        rows = await self.db.scalars(
+            select(Obligation).where(
+                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id),
+                Obligation.deleted_at.is_(None),
+                Obligation.state.in_(("completed", "cancelled")),
+            )
+        )
+        now = dt.datetime.now(dt.UTC)
+        count = 0
+        for obligation in rows:
+            ended = obligation.closed_at or obligation.completed_at or obligation.created_at
+            if ended < since:
+                continue
+            obligation.deleted_at = now
+            obligation.next_reminder_at = None
+            count += 1
+        await self.db.flush()
+        log.info("obligation.cleared_done", count=count)
+        return count
 
     async def crossed(
         self, *, user_id: str, place_id: str, crossing: str, now: dt.datetime | None = None
@@ -646,6 +712,7 @@ class ObligationService:
                 # place somebody passes every day would otherwise fire for
                 # ever.
                 Obligation.state.in_(tuple(machine.LIVE)),
+                Obligation.deleted_at.is_(None),
             )
         )
 
@@ -900,7 +967,11 @@ class ObligationService:
         """
         rows = await self.db.scalars(
             select(Obligation).where(
-                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id)
+                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id),
+                # Deleted rows are gone from every view. The row still exists
+                # for the audit trail and the uniqueness guard; it is simply
+                # not somebody's work any more.
+                Obligation.deleted_at.is_(None),
             )
         )
         obligations = list(rows)
@@ -980,10 +1051,17 @@ class ObligationService:
         return list(rows)
 
     async def due(self, *, now: dt.datetime, limit: int = 200) -> list[Obligation]:
-        """Everything whose next reminder has come around."""
+        """Everything whose next reminder has come around.
+
+        Deleted rows are excluded here as well as from the views, and this is
+        the half that matters more: a row missing from a list is cosmetic,
+        while a row the sweep still picks up is a notification about
+        something somebody deleted.
+        """
         rows = await self.db.scalars(
             select(Obligation)
             .where(
+                Obligation.deleted_at.is_(None),
                 Obligation.next_reminder_at.is_not(None),
                 Obligation.next_reminder_at <= now,
                 Obligation.state.in_(sorted(machine.LIVE)),

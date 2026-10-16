@@ -116,6 +116,12 @@ export function ObligationList({ flow }: { flow: ObligationFlow }) {
             />
           ))
         )}
+
+        {/* Only under Done, and only when there is something to clear. The
+            one place in this feature that asks before acting: a per-row
+            delete is one row and visibly reversible by re-recording or
+            re-asking, while this is everything on screen at once. */}
+        {view === 'done' && items.length > 0 && <ClearAllDone flow={flow} count={items.length} />}
       </View>
     </>
   );
@@ -181,15 +187,25 @@ function ObligationRow({
           task has nowhere left to be reminded about. */}
       {!finished && item.source === 'obligation' && <RemindWhere item={item} flow={flow} />}
 
-      {!finished && (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
-          <RowAction label="Done" onPress={() => void onAct('complete')} />
-          {item.source === 'obligation' && (
-            <RowAction label="Snooze" onPress={() => void onAct('snooze')} />
-          )}
-          <RowAction label="Cancel" onPress={() => void onAct('cancel')} />
-        </View>
-      )}
+      {/* Delete is on every row, finished or not, and is the only action a
+          finished one gets. Done/Snooze/Cancel on something already over are
+          three buttons that cannot do anything.
+
+          No swipe. A swipe is the right gesture for a reversible action and
+          this one is not: the row vanishes from every view and never reminds
+          anybody again. A target you have to aim at is the point.
+
+          Last in the row, and styled like the others rather than in red.
+          Deleting a finished task is tidying, not destruction — most of what
+          this button is for is a Done list nobody wants to read any more. */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
+        {!finished && <RowAction label="Done" onPress={() => void onAct('complete')} />}
+        {!finished && item.source === 'obligation' && (
+          <RowAction label="Snooze" onPress={() => void onAct('snooze')} />
+        )}
+        {!finished && <RowAction label="Cancel" onPress={() => void onAct('cancel')} />}
+        <RowAction label="Delete" onPress={() => void onAct('delete')} />
+      </View>
     </View>
   );
 }
@@ -292,6 +308,62 @@ function History({
             {` · ${event.actor}`}
           </Text>
         ))}
+      </View>
+    </View>
+  );
+}
+
+function ClearAllDone({ flow, count }: { flow: ObligationFlow; count: number }) {
+  const theme = useTheme();
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+
+  if (said) {
+    return <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{said}</Text>;
+  }
+
+  if (!asking) {
+    return (
+      <Pressable
+        onPress={() => setAsking(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Clear all done"
+        hitSlop={6}
+        style={{ paddingVertical: theme.space[2] }}
+      >
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>Clear all done</Text>
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={{ gap: theme.space[2], paddingVertical: theme.space[2] }}>
+      {/* Says the number, because "clear all" is only frightening when you
+          cannot see how much "all" is. Scoped to the thirty days this view
+          shows, which the sentence says so that nobody wonders whether it
+          reached further back than the list does. */}
+      <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>
+        {count === 1
+          ? 'Remove 1 finished item from this list? It cannot be undone.'
+          : `Remove all ${count} finished items from this list? It cannot be undone.`}
+      </Text>
+      <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+        <RowAction
+          label={busy ? 'Clearing…' : 'Clear them'}
+          onPress={() => {
+            if (busy) return;
+            setBusy(true);
+            void flow.clearDone().then((cleared) => {
+              setBusy(false);
+              setAsking(false);
+              if (cleared !== null) {
+                setSaid(cleared === 1 ? '1 cleared.' : `${cleared} cleared.`);
+              }
+            });
+          }}
+        />
+        <RowAction label="Keep them" onPress={() => setAsking(false)} />
       </View>
     </View>
   );

@@ -127,6 +127,7 @@ class PlaceService:
                 Obligation.owner_id == user_id,
                 Obligation.place_id.is_not(None),
                 Obligation.state.in_(tuple(machine.LIVE)),
+                Obligation.deleted_at.is_(None),
             )
             .group_by(Obligation.place_id)
         )

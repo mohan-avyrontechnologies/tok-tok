@@ -939,6 +939,20 @@
         "title": "ChangeRoleRequest",
         "type": "object"
       },
+      "ClearedResponse": {
+        "description": "How many rows a clear-all removed.\n\nA count rather than nothing, so the screen can say \"12 cleared\" instead\nof leaving somebody to infer it from a list that emptied. Zero is a real\nanswer and worth saying too — it means the view was already empty, which\nis different from the button not working.",
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "title": "ClearedResponse",
+        "type": "object"
+      },
       "ConfirmAvatarRequest": {
         "additionalProperties": false,
         "properties": {
@@ -9565,6 +9579,61 @@
         ]
       }
     },
+    "/v1/obligations/clear-done": {
+      "post": {
+        "description": "Delete every finished task and reminder the Done view is showing.\n\nDeclared before `/{obligation_id}/...` so the matcher cannot read\n\"clear-done\" as an obligation id.\n\nBoth kinds, because Done is one list of both and a button that cleared\nhalf of it would be worse than no button. Scoped to the same window the\nview uses: clearing rows older than that would delete things nobody can\nsee, which is the one way a \"clear what is on screen\" button becomes\nalarming.",
+        "operationId": "clear_done_v1_obligations_clear_done_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Timezone"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Clear everything finished",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
     "/v1/obligations/crossings": {
       "post": {
         "description": "Start chasing whatever was waiting for this door.\n\nDeclared before `/{obligation_id}/...` so the path matcher cannot read\n\"crossings\" as an obligation id.\n\nThe phone reports a conclusion, not a position. It already decided that a\nboundary was crossed — with the accuracy gating, hysteresis and dwell in\n`geofence.ts` — and this decides what that means for the person's tasks.\nNo coordinate is sent, which is what keeps place reminders outside the\nconsent that location history needs.\n\nIdempotent in the way that matters: a phone that reports the same arrival\ntwice finds the task already `nagging` the second time, and `triggered`\nfrom `nagging` restarts the episode rather than stacking a second one.",
@@ -10044,6 +10113,54 @@
           }
         ],
         "summary": "No, I am not going to do this",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/delete": {
+      "post": {
+        "description": "Gone from every view, and never reminds anybody again.\n\n`POST .../delete` rather than `DELETE .../{id}`, which reads oddly and is\ndeliberate. `DELETE /v1/reminders/{id}` already exists and means\n*cancel* — a shape I would not choose now, and one that clients in the\nfield are calling. Making the two kinds of row use the same verb for the\nsame act matters more here than matching the method to the noun, because\nthe Notes list is one list of both and a reader of this code should not\nhave to remember which half is which.\n\nThe row survives: the event log points at it, the uniqueness guard needs\nit to refuse a duplicate, and a completed task is a fact about what\nsomebody did.",
+        "operationId": "delete_obligation_v1_obligations__obligation_id__delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Take it off the list",
         "tags": [
           "obligations"
         ]
@@ -11226,6 +11343,54 @@
           }
         ],
         "summary": "Mark a reminder as done",
+        "tags": [
+          "reminders"
+        ]
+      }
+    },
+    "/v1/reminders/{reminder_id}/delete": {
+      "post": {
+        "description": "Gone from every view, and never fires again.\n\nDistinct from the cancel below, which keeps it visible under Done —\nsomebody who called a reminder off usually still wants to see that they\ndid. This is the other thing.\n\n`POST .../delete` for symmetry with the obligation version; see the note\nthere about why the method does not match the noun.",
+        "operationId": "delete_reminder_v1_reminders__reminder_id__delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Take it off the list",
         "tags": [
           "reminders"
         ]

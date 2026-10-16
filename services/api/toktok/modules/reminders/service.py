@@ -250,8 +250,15 @@ class ReminderService:
     def _owned(user_id: str) -> Select[tuple[Reminder]]:
         """Every read starts here. There is no query in this module that does
         not filter by owner, and routing them all through one helper is what
-        makes that checkable rather than a habit."""
-        return select(Reminder).where(Reminder.user_id == user_id)
+        makes that checkable rather than a habit.
+
+        It is now also what makes soft delete checkable. A deleted reminder is
+        excluded once, here, rather than in each of the callers — which is the
+        difference between a rule and a habit, and this module already made
+        that choice once for ownership."""
+        return select(Reminder).where(
+            Reminder.user_id == user_id, Reminder.deleted_at.is_(None)
+        )
 
     # -- reading ----------------------------------------------------------
     async def load(self, reminder_id: str, user_id: str) -> Reminder:
@@ -390,6 +397,7 @@ class ReminderService:
                 Reminder.user_id == user_id,
                 Reminder.title == cleaned[: rules.MAX_TITLE_LENGTH],
                 Reminder.status == "pending",
+                Reminder.deleted_at.is_(None),
                 Reminder.created_at >= moment - DOUBLE_SUBMIT_WINDOW,
             )
             .order_by(Reminder.created_at.desc())
@@ -556,6 +564,47 @@ class ReminderService:
 
         await self.db.flush()
         return reminder
+
+    async def delete(self, *, reminder_id: str, user_id: str) -> Reminder:
+        """Take it off the list for good, without losing the row.
+
+        Different from `cancel`, which is a status and stays visible under
+        Done — somebody who cancelled a reminder usually still wants to see
+        that they did. Deleting is the other thing: make it go away.
+
+        Idempotent. Deleting twice is one answer arriving twice, which happens
+        with a double tap and is not an error.
+        """
+        reminder = await self.load(reminder_id, user_id)
+        if reminder.deleted_at is None:
+            reminder.deleted_at = dt.datetime.now(dt.UTC)
+            await self.db.flush()
+            log.info("reminders.deleted", reminder_id=reminder.id, was=reminder.status)
+        return reminder
+
+    async def delete_finished(self, *, user_id: str, since: dt.datetime) -> int:
+        """Delete everything of this person's that is already over.
+
+        `since` is the window the Done view is showing. Clearing rows older
+        than that would delete things somebody cannot see, which is the one
+        way a "clear what is on screen" button can be alarming.
+
+        Returns how many went, so the screen can say so.
+        """
+        rows = await self.db.scalars(
+            self._owned(user_id).where(Reminder.status.in_(("completed", "cancelled")))
+        )
+        now = dt.datetime.now(dt.UTC)
+        count = 0
+        for reminder in rows:
+            ended = reminder.completed_at or reminder.due_at
+            if ended is None or ended < since:
+                continue
+            reminder.deleted_at = now
+            count += 1
+        await self.db.flush()
+        log.info("reminders.cleared_done", count=count)
+        return count
 
     async def cancel(self, *, reminder_id: str, user_id: str) -> Reminder:
         reminder = await self.load(reminder_id, user_id)
@@ -749,6 +798,12 @@ def due_reminders_query(*, now: dt.datetime, limit: int) -> Select[tuple[Reminde
         select(Reminder)
         .where(
             Reminder.status == "pending",
+            # The sweep is not routed through `_owned` — it is the one query
+            # that deliberately spans every user — so the soft-delete filter
+            # has to be repeated here. This is the half that matters: a
+            # deleted reminder the sweep still picks up is a notification
+            # about something somebody removed.
+            Reminder.deleted_at.is_(None),
             Reminder.due_at <= now,
             or_(Reminder.last_fired_at.is_(None), Reminder.last_fired_at < Reminder.due_at),
         )

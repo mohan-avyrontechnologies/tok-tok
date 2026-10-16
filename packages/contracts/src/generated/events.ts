@@ -286,7 +286,7 @@ export interface ReceiptUpdatePayload {
  * A reminder moved, on this device or another one.
  */
 export interface ReminderChangedPayload {
-  change: 'created' | 'updated' | 'snoozed' | 'completed' | 'cancelled' | 'paused' | 'resumed';
+  change: 'created' | 'updated' | 'snoozed' | 'completed' | 'cancelled' | 'paused' | 'resumed' | 'deleted';
   reminder_id: string;
 }
 /**

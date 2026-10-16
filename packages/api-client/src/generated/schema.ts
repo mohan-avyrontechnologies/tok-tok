@@ -1477,6 +1477,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take it off the list
+         * @description Gone from every view, and never reminds anybody again.
+         *
+         *     `POST .../delete` rather than `DELETE .../{id}`, which reads oddly and is
+         *     deliberate. `DELETE /v1/reminders/{id}` already exists and means
+         *     *cancel* — a shape I would not choose now, and one that clients in the
+         *     field are calling. Making the two kinds of row use the same verb for the
+         *     same act matters more here than matching the method to the noun, because
+         *     the Notes list is one list of both and a reader of this code should not
+         *     have to remember which half is which.
+         *
+         *     The row survives: the event log points at it, the uniqueness guard needs
+         *     it to refuse a duplicate, and a completed task is a fact about what
+         *     somebody did.
+         */
+        post: operations["delete_obligation_v1_obligations__obligation_id__delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/{obligation_id}/dismiss": {
         parameters: {
             query?: never;
@@ -1543,6 +1575,35 @@ export interface paths {
          *     with it this minute. Silencing it by marking it done would lose the task.
          */
         post: operations["snooze_obligation_v1_obligations__obligation_id__snooze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/clear-done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear everything finished
+         * @description Delete every finished task and reminder the Done view is showing.
+         *
+         *     Declared before `/{obligation_id}/...` so the matcher cannot read
+         *     "clear-done" as an obligation id.
+         *
+         *     Both kinds, because Done is one list of both and a button that cleared
+         *     half of it would be worse than no button. Scoped to the same window the
+         *     view uses: clearing rows older than that would delete things nobody can
+         *     see, which is the one way a "clear what is on screen" button becomes
+         *     alarming.
+         */
+        post: operations["clear_done_v1_obligations_clear_done_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1959,6 +2020,33 @@ export interface paths {
          *     request and the user did not make it.
          */
         post: operations["complete_reminder_v1_reminders__reminder_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reminders/{reminder_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take it off the list
+         * @description Gone from every view, and never fires again.
+         *
+         *     Distinct from the cancel below, which keeps it visible under Done —
+         *     somebody who called a reminder off usually still wants to see that they
+         *     did. This is the other thing.
+         *
+         *     `POST .../delete` for symmetry with the obligation version; see the note
+         *     there about why the method does not match the noun.
+         */
+        post: operations["delete_reminder_v1_reminders__reminder_id__delete_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2502,6 +2590,19 @@ export interface components {
         ChangeRoleRequest: {
             /** @default member */
             role: components["schemas"]["ConversationRole"];
+        };
+        /**
+         * ClearedResponse
+         * @description How many rows a clear-all removed.
+         *
+         *     A count rather than nothing, so the screen can say "12 cleared" instead
+         *     of leaving somebody to infer it from a list that emptied. Zero is a real
+         *     answer and worth saying too — it means the view was already empty, which
+         *     is different from the button not working.
+         */
+        ClearedResponse: {
+            /** Cleared */
+            cleared: number;
         };
         /** ConfirmAvatarRequest */
         ConfirmAvatarRequest: {
@@ -6930,6 +7031,37 @@ export interface operations {
             };
         };
     };
+    delete_obligation_v1_obligations__obligation_id__delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     dismiss_task_v1_obligations__obligation_id__dismiss_post: {
         parameters: {
             query?: never;
@@ -7018,6 +7150,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_done_v1_obligations_clear_done_post: {
+        parameters: {
+            query?: {
+                timezone?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7715,6 +7878,37 @@ export interface operations {
         };
     };
     complete_reminder_v1_reminders__reminder_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reminder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReminderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_reminder_v1_reminders__reminder_id__delete_post: {
         parameters: {
             query?: never;
             header?: never;

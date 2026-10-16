@@ -666,7 +666,8 @@
               "completed",
               "cancelled",
               "paused",
-              "resumed"
+              "resumed",
+              "deleted"
             ],
             "type": "string"
           },

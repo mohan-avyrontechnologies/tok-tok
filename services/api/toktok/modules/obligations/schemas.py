@@ -386,6 +386,18 @@ class FenceListResponse(BaseModel):
     fences: list[FenceOut] = []
 
 
+class ClearedResponse(BaseModel):
+    """How many rows a clear-all removed.
+
+    A count rather than nothing, so the screen can say "12 cleared" instead
+    of leaving somebody to infer it from a list that emptied. Zero is a real
+    answer and worth saying too — it means the view was already empty, which
+    is different from the button not working.
+    """
+
+    cleared: int
+
+
 class CrossingRequest(BaseModel):
     """A place boundary the phone has already decided was crossed.
 

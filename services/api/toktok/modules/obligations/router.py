@@ -25,6 +25,7 @@ from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
 from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
+    ClearedResponse,
     ConfirmTaskRequest,
     CrossingRequest,
     CrossingResponse,
@@ -196,7 +197,14 @@ async def obligation_views(
     own = [r for r in everything if r.source_message_id is None]
     for reminder in own:
         item = service.reminder_item(reminder)
-        if reminder.status == "completed":
+        # Finished is finished, however it finished.
+        #
+        # This read `== "completed"` and sent everything else to Mine, so a
+        # *cancelled* reminder was listed as outstanding work — which is how
+        # two cancelled copies of "I have a call with Manoj" came to be
+        # sitting under Mine. Obligations have always treated cancelled as
+        # done; the two halves of one list now agree.
+        if reminder.status in ("completed", "cancelled"):
             if (reminder.completed_at or reminder.due_at) >= now - DONE_WINDOW:
                 views["done"].append(item)
             continue
@@ -395,6 +403,61 @@ async def dismiss_task(
     obligation = await service.dismiss(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "dismissed", actor_id=user_id)
     return _out(obligation)
+
+
+@router.post(
+    "/{obligation_id}/delete",
+    response_model=ObligationOut,
+    summary="Take it off the list",
+)
+async def delete_obligation(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """Gone from every view, and never reminds anybody again.
+
+    `POST .../delete` rather than `DELETE .../{id}`, which reads oddly and is
+    deliberate. `DELETE /v1/reminders/{id}` already exists and means
+    *cancel* — a shape I would not choose now, and one that clients in the
+    field are calling. Making the two kinds of row use the same verb for the
+    same act matters more here than matching the method to the noun, because
+    the Notes list is one list of both and a reader of this code should not
+    have to remember which half is which.
+
+    The row survives: the event log points at it, the uniqueness guard needs
+    it to refuse a duplicate, and a completed task is a fact about what
+    somebody did.
+    """
+    obligation = await service.delete(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "deleted", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post(
+    "/clear-done",
+    response_model=ClearedResponse,
+    summary="Clear everything finished",
+)
+async def clear_done(
+    service: ServiceDep,
+    reminders: RemindersDep,
+    user_id: CurrentUserId,
+    timezone: str | None = None,
+) -> ClearedResponse:
+    """Delete every finished task and reminder the Done view is showing.
+
+    Declared before `/{obligation_id}/...` so the matcher cannot read
+    "clear-done" as an obligation id.
+
+    Both kinds, because Done is one list of both and a button that cleared
+    half of it would be worse than no button. Scoped to the same window the
+    view uses: clearing rows older than that would delete things nobody can
+    see, which is the one way a "clear what is on screen" button becomes
+    alarming.
+    """
+    since = dt.datetime.now(dt.UTC) - DONE_WINDOW
+    tasks = await service.delete_finished(user_id=user_id, since=since)
+    reminded = await reminders.delete_finished(user_id=user_id, since=since)
+    return ClearedResponse(cleared=tasks + reminded)
 
 
 @router.post("/{obligation_id}/complete", response_model=ObligationOut, summary="It is done")

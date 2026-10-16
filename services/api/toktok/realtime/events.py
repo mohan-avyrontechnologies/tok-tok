@@ -329,7 +329,20 @@ class ReminderChangedPayload(SocketPayload):
     """A reminder moved, on this device or another one."""
 
     reminder_id: str
-    change: Literal["created", "updated", "snoozed", "completed", "cancelled", "paused", "resumed"]
+    change: Literal[
+        "created",
+        "updated",
+        "snoozed",
+        "completed",
+        "cancelled",
+        "paused",
+        "resumed",
+        # Taken off the list for good, as opposed to `cancelled`, which stays
+        # visible under Done. Added here at the same time as the operation
+        # rather than after a 500, which is what happened the first time this
+        # pattern caught me — see the note on `ObligationChangedPayload`.
+        "deleted",
+    ]
 
 
 class ObligationDuePayload(SocketPayload):

@@ -23,7 +23,20 @@ import type { ViewKey } from './obligation-views';
 export type ViewItem = components['schemas']['ViewItem'];
 export type ObligationDetail = components['schemas']['ObligationOut'];
 
-export type ObligationAction = 'complete' | 'cancel' | 'snooze' | 'confirm' | 'dismiss';
+export type ObligationAction =
+  | 'complete'
+  | 'cancel'
+  | 'snooze'
+  | 'confirm'
+  | 'dismiss'
+  /**
+   * Off the list for good.
+   *
+   * Distinct from `cancel`, which is a state and stays visible under Done.
+   * Somebody who called a task off usually wants to see that they did;
+   * deleting is the other thing, and Done is where most of it happens.
+   */
+  | 'delete';
 
 /**
  * What the server said, when it refused.
@@ -79,6 +92,8 @@ export interface ObligationFlow {
    * cards: the screen-level message cannot say which card it is about, and
    * the card that was tapped is the only place the message belongs.
    */
+  /** Clear the Done view. Returns how many went, or null on failure. */
+  clearDone: () => Promise<number | null>;
   /** Change when a confirmed task reminds you. See the implementation. */
   retrigger: (
     item: ViewItem,
@@ -140,9 +155,14 @@ export function useObligations(): ObligationFlow {
           // only two actions can arrive here.
           const target = { params: { path: { reminder_id: item.id } } };
           const { error } =
-            action === 'cancel'
-              ? await api.DELETE('/v1/reminders/{reminder_id}', target)
-              : await api.POST('/v1/reminders/{reminder_id}/complete', target);
+            action === 'delete'
+              ? // `POST .../delete`, not `DELETE .../{id}` — that one already
+                // exists on reminders and means *cancel*. See the note on the
+                // endpoint.
+                await api.POST('/v1/reminders/{reminder_id}/delete', target)
+              : action === 'cancel'
+                ? await api.DELETE('/v1/reminders/{reminder_id}', target)
+                : await api.POST('/v1/reminders/{reminder_id}/complete', target);
           if (error) {
             setError(serverSaid(error, 'That could not be saved.'));
             return;
@@ -158,16 +178,18 @@ export function useObligations(): ObligationFlow {
                   ...target,
                   body: {},
                 })
-              : action === 'dismiss'
-                ? await api.POST('/v1/obligations/{obligation_id}/dismiss', target)
-                : action === 'complete'
-                  ? await api.POST('/v1/obligations/{obligation_id}/complete', target)
-                  : action === 'cancel'
-                    ? await api.POST('/v1/obligations/{obligation_id}/cancel', target)
-                    : await api.POST('/v1/obligations/{obligation_id}/snooze', {
-                        ...target,
-                        body: { minutes: 10 },
-                      });
+              : action === 'delete'
+                ? await api.POST('/v1/obligations/{obligation_id}/delete', target)
+                : action === 'dismiss'
+                  ? await api.POST('/v1/obligations/{obligation_id}/dismiss', target)
+                  : action === 'complete'
+                    ? await api.POST('/v1/obligations/{obligation_id}/complete', target)
+                    : action === 'cancel'
+                      ? await api.POST('/v1/obligations/{obligation_id}/cancel', target)
+                      : await api.POST('/v1/obligations/{obligation_id}/snooze', {
+                          ...target,
+                          body: { minutes: 10 },
+                        });
           if (error) {
             // eslint-disable-next-line no-console
             console.warn(`[tasks] ${action} refused: ${JSON.stringify(error)}`);
@@ -286,7 +308,46 @@ export function useObligations(): ObligationFlow {
     }
   }, []);
 
-  return { views, loading, error, refresh, act, confirmTask, retrigger, detail };
+  /**
+   * Delete every finished task and reminder the Done view is showing.
+   *
+   * Returns how many went, or null when it failed. A count rather than
+   * nothing, so the screen can say "12 cleared" instead of leaving somebody
+   * to infer it from a list that emptied — and zero is a real answer worth
+   * saying, because an already-empty view is different from a button that
+   * did not work.
+   */
+  const clearDone = useCallback(async (): Promise<number | null> => {
+    setError(null);
+    try {
+      const { data, error } = await api.POST('/v1/obligations/clear-done', {
+        params: { query: { timezone: deviceZone() } },
+      });
+      if (error || !data) {
+        // eslint-disable-next-line no-console
+        console.warn(`[tasks] clear-done refused: ${JSON.stringify(error)}`);
+        setError(serverSaid(error, 'Those could not be cleared.'));
+        return null;
+      }
+      await refresh();
+      return data.cleared;
+    } catch {
+      setError('Could not reach Tok-Tok. Check your connection.');
+      return null;
+    }
+  }, [refresh]);
+
+  return {
+    views,
+    loading,
+    error,
+    refresh,
+    act,
+    confirmTask,
+    retrigger,
+    clearDone,
+    detail,
+  };
 }
 
 /**
