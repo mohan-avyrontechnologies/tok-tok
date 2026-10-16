@@ -23,6 +23,7 @@ import { api, errorMessage } from '@/lib/api';
 import { AlarmSettings } from '@/components/alarm-settings';
 import { AnnouncementSettings } from '@/components/announcement-settings';
 import { AppLockSettingsPanel } from '@/components/app-lock-settings';
+import { BuildInfo } from '@/components/build-info';
 import { PlacesSettings } from '@/components/places-settings';
 import { useAuth } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -222,6 +223,10 @@ export default function ProfileScreen() {
                 phone, and they are the one somebody comes looking for after
                 a task has asked for a place it does not have. */}
             <PlacesSettings />
+            {/* Last, below every setting and above sign-out. Nobody comes
+                looking for it until something is wrong, and when they do it
+                is the first thing worth reading. */}
+            <BuildInfo />
             <Button label="Sign out" variant="ghost" onPress={() => void signOut()} />
           </Animated.View>
         </ScrollView>
