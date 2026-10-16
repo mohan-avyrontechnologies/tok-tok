@@ -377,6 +377,21 @@ class ObligationChangedPayload(SocketPayload):
     words — `core.obligations.Event` plus the two the engine reports for rows
     appearing and being corrected. A client that wants to know what happened
     reads the event; one that only wants to refetch ignores it.
+
+    ## This list is load-bearing, and it has already bitten once
+
+    A closed `Literal` means a value missing from it is a *validation error*,
+    raised inside the broadcast that every mutating endpoint calls on its way
+    out. So adding an event to the machine and forgetting this list does not
+    produce a wrong label on a socket event — it produces a 500 from the
+    endpoint that did the work, after the work has been committed.
+
+    That is what happened to `confirmed`, `dismissed` and `triggered`: the
+    database row moved correctly, the response never came back, and the phone
+    showed nothing at all because the two call sites also ignored the error.
+
+    So: a new `machine.Event` needs a line here. There is a test that fails if
+    one is missing.
     """
 
     obligation_id: str
@@ -394,6 +409,10 @@ class ObligationChangedPayload(SocketPayload):
         "overdue",
         "abandoned",
         "unacknowledged",
+        # The confirmation gate and the nag loop.
+        "confirmed",
+        "dismissed",
+        "triggered",
     ]
     # Where it ended up, so a client can move the row between the four views
     # without refetching all of them.

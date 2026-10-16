@@ -112,6 +112,15 @@ function SuggestionRow({
   const [trigger, setTrigger] = useState<Trigger>(() => triggerOf(item.trigger));
   const [placeId, setPlaceId] = useState<string | null>(item.place_id ?? null);
   const [choosingWhen, setChoosingWhen] = useState(false);
+  // Why the last attempt failed, on this card.
+  //
+  // Per card rather than per screen. Four suggestions out of one meeting is
+  // four cards and the screen has one error slot, so a message there cannot
+  // say which card it is about — and the card that was tapped is the only
+  // place it belongs. The flow still sets its own, for anything that is not
+  // about a single row.
+  const [refused, setRefused] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const hasDeadline = item.deadline_at !== null && item.deadline_at !== undefined;
   const offered = TRIGGERS.filter((option) =>
@@ -357,25 +366,52 @@ function SuggestionRow({
           // rather than as separate edits, so there is no instant in which a
           // confirmed task carries a label or a trigger somebody has just
           // changed — and no window in which it is live with neither.
-          disabled={!sendable}
-          onPress={() =>
-            void flow.confirmTask(item, {
-              importance,
-              trigger,
-              // Sent explicitly as null when there is no place, so switching
-              // from "when I reach Home" back to "no reminder" clears the
-              // place rather than leaving it attached to a trigger that
-              // ignores it.
-              place_id: needsPlace(trigger) ? placeId : null,
-            })
-          }
+          disabled={!sendable || busy}
+          onPress={() => {
+            setRefused(null);
+            setBusy(true);
+            void flow
+              .confirmTask(item, {
+                importance,
+                trigger,
+                // Sent explicitly as null when there is no place, so
+                // switching from "when I reach Home" back to "no reminder"
+                // clears the place rather than leaving it attached to a
+                // trigger that ignores it.
+                place_id: needsPlace(trigger) ? placeId : null,
+              })
+              .then(setRefused)
+              .finally(() => setBusy(false));
+          }}
         />
         <Choice
           label="Not a task"
           tone="quiet"
-          onPress={() => void flow.act(item, 'dismiss')}
+          disabled={busy}
+          onPress={() => {
+            setRefused(null);
+            setBusy(true);
+            // `act` reports on the flow rather than returning, so this reads
+            // it back from there. Worth the asymmetry: `act` serves four
+            // other actions on rows that are not cards, and giving it a
+            // return value for this one caller would be the wrong shape for
+            // the other four.
+            void flow
+              .act(item, 'dismiss')
+              .then(() => setRefused(flow.error))
+              .finally(() => setBusy(false));
+          }}
         />
       </View>
+
+      {refused && (
+        <Text
+          accessibilityRole="alert"
+          style={[typeScale.caption, { color: theme.color.danger }]}
+        >
+          {refused}
+        </Text>
+      )}
     </View>
   );
 }

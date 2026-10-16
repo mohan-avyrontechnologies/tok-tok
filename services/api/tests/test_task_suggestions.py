@@ -348,3 +348,81 @@ class TestTheFlagsTheFeatureNeeds:
             external_worker=False,
         )
         assert quiet.obligations_notify is False
+
+
+class TestEveryChangeTheAppEmitsCanBeBroadcast:
+    """A closed `Literal` that every mutating endpoint passes through.
+
+    `ObligationChangedPayload.change` is validated, and the broadcast that
+    validates it runs *after* the work is committed and *before* the response
+    is returned. So a value missing from that list does not produce a wrong
+    label on a socket message — it produces a 500 from the endpoint that did
+    the work, with the row already moved.
+
+    That is exactly what `confirmed` and `dismissed` did. The obligation
+    changed state correctly in the database, the response never came back, and
+    the phone showed nothing at all because the two call sites were also
+    ignoring the error. Two bugs stacked so the first was invisible.
+
+    ## Why this list is written out by hand
+
+    The obvious test — every `machine.Event` must be broadcastable — is wrong,
+    and asserting it told me so: six events are deliberately *translated*
+    rather than passed through. `assigned` and `self_promised` are both
+    reported as `created`; `deadline_approaching` becomes `due_soon`,
+    `deadline_passed` becomes `overdue`, and the two caps become
+    `unacknowledged` and `abandoned`. The mapping is a decision, not an
+    oversight, so a test that demanded identity would be a test demanding the
+    design be wrong.
+
+    So this is a second hand-maintained list, in a different file from the
+    first. That is the point: forgetting one is caught, and only forgetting
+    both ships.
+    """
+
+    #: Every value the router and the engine actually pass to `_changed`.
+    EMITTED = (
+        # The endpoints, in the order they appear in the router.
+        "triggered",
+        "confirmed",
+        "dismissed",
+        "completed",
+        "cancelled",
+        "snoozed",
+        "reassigned",
+        "accepted",
+        "declined",
+        "updated",
+        # And what the engine reports.
+        "created",
+        "promised",
+        "due_soon",
+        "overdue",
+        "abandoned",
+        "unacknowledged",
+    )
+
+    def test_each_one_validates(self) -> None:
+        """Built rather than compared, so a typo in either list fails here."""
+        from toktok.realtime.events import ObligationChangedPayload
+
+        for change in self.EMITTED:
+            payload = ObligationChangedPayload(
+                obligation_id="01TEST", change=change, state="accepted"
+            )
+            assert payload.change == change
+
+    def test_a_value_nobody_emits_is_still_refused(self) -> None:
+        """The strictness is the feature; this shows it is still on."""
+        import pytest
+        from pydantic import ValidationError
+
+        from toktok.realtime.events import ObligationChangedPayload
+
+        with pytest.raises(ValidationError):
+            ObligationChangedPayload(
+                obligation_id="01TEST", change="invented", state="accepted"
+            )
+
+    def test_the_three_that_broke_are_among_them(self) -> None:
+        assert {"confirmed", "dismissed", "triggered"} <= set(self.EMITTED)

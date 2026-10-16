@@ -25,6 +25,25 @@ export type ObligationDetail = components['schemas']['ObligationOut'];
 
 export type ObligationAction = 'complete' | 'cancel' | 'snooze' | 'confirm' | 'dismiss';
 
+/**
+ * What the server said, when it refused.
+ *
+ * `openapi-fetch` does not throw on a 4xx or 5xx — it returns `{ data, error }`
+ * and leaves the choice to the caller. Every other call site in this app
+ * destructures and checks it; these did not, and the cost was precise: a
+ * confirm that 500ed looked exactly like a confirm that did nothing. No
+ * throw, so no catch, so the refresh ran, so the row came back unchanged and
+ * the card sat there with no message.
+ *
+ * Prefers the server's own sentence, because the API writes those for people.
+ */
+function serverSaid(error: unknown, fallback: string): string {
+  const body = error as { message?: unknown; code?: unknown } | null;
+  if (typeof body?.message === 'string' && body.message.trim()) return body.message;
+  if (typeof body?.code === 'string') return `${fallback} (${body.code})`;
+  return fallback;
+}
+
 type Views = Record<ViewKey, ViewItem[]>;
 
 const EMPTY: Views = { suggested: [], today: [], mine: [], theirs: [], done: [] };
@@ -52,10 +71,18 @@ export interface ObligationFlow {
    * be able to fix *before* agreeing. A wrong `medical` caught here costs a
    * tap; caught at three in the morning it costs the feature.
    */
+  /**
+   * Confirm a suggestion, with the corrections in the same request.
+   *
+   * Returns the reason it failed, or null. Returned *as well as* being set on
+   * the flow, because a list of four suggestions has one error slot and four
+   * cards: the screen-level message cannot say which card it is about, and
+   * the card that was tapped is the only place the message belongs.
+   */
   confirmTask: (
     item: ViewItem,
     fields?: { importance?: string; trigger?: string; place_id?: string | null },
-  ) => Promise<void>;
+  ) => Promise<string | null>;
   detail: (id: string) => Promise<ObligationDetail | null>;
 }
 
@@ -107,33 +134,40 @@ export function useObligations(): ObligationFlow {
           // old path still owns it. Snooze is not offered on these rows, so
           // only two actions can arrive here.
           const target = { params: { path: { reminder_id: item.id } } };
-          if (action === 'cancel') {
-            await api.DELETE('/v1/reminders/{reminder_id}', target);
-          } else {
-            await api.POST('/v1/reminders/{reminder_id}/complete', target);
+          const { error } =
+            action === 'cancel'
+              ? await api.DELETE('/v1/reminders/{reminder_id}', target)
+              : await api.POST('/v1/reminders/{reminder_id}/complete', target);
+          if (error) {
+            setError(serverSaid(error, 'That could not be saved.'));
+            return;
           }
         } else {
           const target = { params: { path: { obligation_id: item.id } } };
-          if (action === 'confirm') {
-            // No body. Confirming with corrections attached is one request
-            // by design, but the corrections come from an editor that is
-            // stage 3 — a bare confirmation is the common case and is all
-            // the list offers.
-            await api.POST('/v1/obligations/{obligation_id}/confirm', {
-              ...target,
-              body: {},
-            });
-          } else if (action === 'dismiss') {
-            await api.POST('/v1/obligations/{obligation_id}/dismiss', target);
-          } else if (action === 'complete') {
-            await api.POST('/v1/obligations/{obligation_id}/complete', target);
-          } else if (action === 'cancel') {
-            await api.POST('/v1/obligations/{obligation_id}/cancel', target);
-          } else {
-            await api.POST('/v1/obligations/{obligation_id}/snooze', {
-              ...target,
-              body: { minutes: 10 },
-            });
+          const { error } =
+            action === 'confirm'
+              ? // No body on this path. Confirming *with* corrections is
+                // `confirmTask`, which the suggestion card uses; this is the
+                // bare confirmation the list offers.
+                await api.POST('/v1/obligations/{obligation_id}/confirm', {
+                  ...target,
+                  body: {},
+                })
+              : action === 'dismiss'
+                ? await api.POST('/v1/obligations/{obligation_id}/dismiss', target)
+                : action === 'complete'
+                  ? await api.POST('/v1/obligations/{obligation_id}/complete', target)
+                  : action === 'cancel'
+                    ? await api.POST('/v1/obligations/{obligation_id}/cancel', target)
+                    : await api.POST('/v1/obligations/{obligation_id}/snooze', {
+                        ...target,
+                        body: { minutes: 10 },
+                      });
+          if (error) {
+            // eslint-disable-next-line no-console
+            console.warn(`[tasks] ${action} refused: ${JSON.stringify(error)}`);
+            setError(serverSaid(error, 'That could not be saved.'));
+            return;
           }
         }
       } catch {
@@ -152,16 +186,24 @@ export function useObligations(): ObligationFlow {
     ) => {
       // A reminder set by hand is never a suggestion, so it can never be
       // confirmed. Refused rather than mapped onto something else.
-      if (item.source === 'reminder') return;
+      if (item.source === 'reminder') return 'A reminder you set yourself is already yours.';
       setError(null);
       try {
-        await api.POST('/v1/obligations/{obligation_id}/confirm', {
+        const { error } = await api.POST('/v1/obligations/{obligation_id}/confirm', {
           params: { path: { obligation_id: item.id } },
           body: fields,
         });
+        if (error) {
+          // eslint-disable-next-line no-console
+          console.warn(`[tasks] confirm refused: ${JSON.stringify(error)}`);
+          const why = serverSaid(error, 'That could not be confirmed.');
+          setError(why);
+          return why;
+        }
       } catch {
-        setError('Could not reach Tok-Tok. Check your connection.');
-        return;
+        const why = 'Could not reach Tok-Tok. Check your connection.';
+        setError(why);
+        return why;
       }
       await refresh();
       // A confirmation is one of the three moments the set of fences can
@@ -169,6 +211,7 @@ export function useObligations(): ObligationFlow {
       // Syncing here rather than on a timer means a task confirmed at the
       // kitchen table is already being watched for before the phone leaves.
       void syncFences();
+      return null;
     },
     [refresh],
   );
