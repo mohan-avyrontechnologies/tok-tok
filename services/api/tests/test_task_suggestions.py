@@ -270,3 +270,81 @@ class TestTheSweepsNewBranches:
             "nagging",
         }
         assert emitted <= set(_TITLES), emitted - set(_TITLES)
+
+
+class TestTheFlagsTheFeatureNeeds:
+    """Two switches that both defaulted off, and both hid working code.
+
+    A Telugu recording produced a correct action item, the worker turned it
+    into a `suggested` obligation, the row was stored with the right owner and
+    the API returned it in the `suggested` view — and the phone showed
+    nothing, because the screen that renders it was behind
+    `obligations_ui_for_all`, which no deployment had ever set.
+
+    Nothing reported it. There is no error in that chain: every layer did its
+    job and the last one was told not to exist.
+
+    These do not assert the production value — a test that reads the deployed
+    config is a test of the deployment — but they do pin what each flag
+    *controls*, so that the next person to find an invisible feature has
+    somewhere to look.
+    """
+
+    def test_the_views_flag_gates_the_whole_tasks_screen(self) -> None:
+        """Including the suggestions section, which is inside those views.
+
+        The flag was written for a rollout of the four views as a
+        *replacement* for the seven reminder categories, which deserved to be
+        per-user. It is not a replacement any more: Tasks is built on those
+        views, so gating them per user gates the feature.
+        """
+        from toktok.config import Settings
+
+        off = Settings(
+            database_url="postgresql+asyncpg://u:p@localhost/d",
+            jwt_secret="x" * 40,
+            run_worker_in_api=True,
+            external_worker=False,
+        )
+        assert off.obligations_ui_enabled("01M3DH3W49GA359SC4Y6ZK8TN3") is False
+
+        on = Settings(
+            database_url="postgresql+asyncpg://u:p@localhost/d",
+            jwt_secret="x" * 40,
+            run_worker_in_api=True,
+            external_worker=False,
+            obligations_ui_for_all=True,
+        )
+        assert on.obligations_ui_enabled("01M3DH3W49GA359SC4Y6ZK8TN3") is True
+
+    def test_a_named_user_is_enough_without_the_everybody_switch(self) -> None:
+        """The per-user half still works, for a genuine staged rollout."""
+        from toktok.config import Settings
+
+        some = Settings(
+            database_url="postgresql+asyncpg://u:p@localhost/d",
+            jwt_secret="x" * 40,
+            run_worker_in_api=True,
+            external_worker=False,
+            obligations_ui_for=["01AAA"],
+        )
+        assert some.obligations_ui_enabled("01AAA") is True
+        assert some.obligations_ui_enabled("01BBB") is False
+
+    def test_delivery_is_its_own_switch(self) -> None:
+        """`obligations_notify` off means the sweep decides and says nothing.
+
+        It even logs what it would have said. That was deliberate — flipping
+        it is the moment real phones start buzzing — and it is the second
+        thing a place-triggered task needs, because a task that cannot speak
+        when it fires is not a feature.
+        """
+        from toktok.config import Settings
+
+        quiet = Settings(
+            database_url="postgresql+asyncpg://u:p@localhost/d",
+            jwt_secret="x" * 40,
+            run_worker_in_api=True,
+            external_worker=False,
+        )
+        assert quiet.obligations_notify is False

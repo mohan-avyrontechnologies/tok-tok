@@ -178,6 +178,34 @@ services:
       # the pair is that the arrangement is written down.
       - key: TOKTOK_EXTERNAL_WORKER
         value: "false"
+      # --- obligations and tasks ---
+      #
+      # Two flags that both defaulted off, and both had to be on for the
+      # Tasks feature to exist at all. They were written for a staged rollout
+      # of something that has since been superseded, and leaving them at
+      # their defaults made a working feature invisible in a way nothing
+      # reported: a suggestion was extracted from a recording, stored
+      # correctly, and returned by the API, while the screen that would have
+      # shown it was switched off.
+      #
+      # The four obligation views, for everybody. This flag existed because
+      # the views *replaced* the navigation of a screen people already used,
+      # and that deserved a per-user rollout. It is no longer a replacement:
+      # the Tasks work is built on those views and the confirmation section
+      # lives inside them, so gating it per user now means gating the
+      # feature itself.
+      - key: TOKTOK_OBLIGATIONS_UI_FOR_ALL
+        value: "true"
+      # And delivery. With this off the sweep decides everything correctly
+      # and then returns an empty list — it even logs what it would have
+      # said. That was deliberate: flipping it is the moment real phones
+      # start buzzing, and it was left for somebody to choose on purpose.
+      #
+      # This is that choice. The nag loop is the whole point of a
+      # place-triggered task, and a task that cannot say anything when it
+      # fires is not a feature.
+      - key: TOKTOK_OBLIGATIONS_NOTIFY
+        value: "true"
       # --- push ---
       # Lives here rather than on the worker for as long as the worker lives
       # here. The credential belongs in the process that sends.
