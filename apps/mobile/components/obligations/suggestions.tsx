@@ -24,11 +24,32 @@
  *
  * Dismiss is also not styled as destructive. It is not deleting work — it is
  * telling the agent it misheard, which is ordinary and will happen often.
+ *
+ * ## Why the importance is editable here and nowhere else
+ *
+ * `medical` is reminded every five minutes and overrides the person's quiet
+ * hours. The extraction prompt is told what that costs, which helps and does
+ * not settle it — a model reading "don't forget, it's important" as medical
+ * produces a three in the morning alarm about a slide deck.
+ *
+ * This card is the last cheap place to catch that. The badge shows what the
+ * agent decided, tapping it opens the three choices with their actual
+ * consequences written out, and the choice travels in the same request as the
+ * confirmation. A wrong label fixed here costs one tap; found at 3 a.m. it
+ * costs the feature.
  */
+import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { SUGGESTED } from '@/lib/obligation-views';
 import type { ObligationFlow, ViewItem } from '@/lib/obligations';
+import {
+  IMPORTANCE_EFFECTS,
+  IMPORTANCE_LABELS,
+  IMPORTANCES,
+  importanceOf,
+  type Importance,
+} from '@/lib/task-importance';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 export function Suggestions({ flow }: { flow: ObligationFlow }) {
@@ -56,6 +77,11 @@ export function Suggestions({ flow }: { flow: ObligationFlow }) {
 
 function SuggestionRow({ item, flow }: { item: ViewItem; flow: ObligationFlow }) {
   const theme = useTheme();
+  // What will be sent, starting from what the agent decided. Local to the
+  // row, because changing it is part of confirming rather than a separate
+  // edit: nothing is written until Confirm is pressed.
+  const [importance, setImportance] = useState<Importance>(() => importanceOf(item.importance));
+  const [picking, setPicking] = useState(false);
 
   return (
     <View
@@ -74,11 +100,91 @@ function SuggestionRow({ item, flow }: { item: ViewItem; flow: ObligationFlow })
           this is tappable. */}
       <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{contextOf(item)}</Text>
 
+      {/* What it will do if confirmed, and the way to change it. Collapsed to
+          one badge by default: three segmented buttons on every row would
+          make a list of four suggestions look like a settings screen. */}
+      {picking ? (
+        <View style={{ gap: theme.space[2] }}>
+          <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
+            {IMPORTANCES.map((option) => (
+              <Pressable
+                key={option}
+                onPress={() => {
+                  setImportance(option);
+                  setPicking(false);
+                }}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: option === importance }}
+                accessibilityLabel={`${IMPORTANCE_LABELS[option]}. ${IMPORTANCE_EFFECTS[option]}`}
+                style={{
+                  flex: 1,
+                  minHeight: 44,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: theme.radius.sm,
+                  borderWidth: 1.5,
+                  borderColor: option === importance ? theme.color.accent : theme.color.rule,
+                  backgroundColor:
+                    option === importance ? theme.color.surface : 'transparent',
+                }}
+              >
+                <Text
+                  style={[
+                    typeScale.caption,
+                    {
+                      color: option === importance ? theme.color.accent : theme.color.inkMid,
+                      fontWeight: option === importance ? '600' : '400',
+                    },
+                  ]}
+                >
+                  {IMPORTANCE_LABELS[option]}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {/* The consequence of whatever is selected, spelled out. This is the
+              sentence the whole picker exists for. */}
+          <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+            {IMPORTANCE_EFFECTS[importance]}
+          </Text>
+        </View>
+      ) : (
+        <Pressable
+          onPress={() => setPicking(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`Importance: ${IMPORTANCE_LABELS[importance]}. ${IMPORTANCE_EFFECTS[importance]} Tap to change.`}
+          hitSlop={6}
+          style={{ alignSelf: 'flex-start' }}
+        >
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: theme.space[2],
+              paddingVertical: theme.space[1],
+              paddingHorizontal: theme.space[3],
+              borderRadius: theme.radius.sm,
+              borderWidth: 1,
+              borderColor: theme.color.rule,
+              backgroundColor: theme.color.surface,
+            }}
+          >
+            <Text style={[typeScale.caption, { color: theme.color.ink, fontWeight: '600' }]}>
+              {IMPORTANCE_LABELS[importance]}
+            </Text>
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>Change</Text>
+          </View>
+        </Pressable>
+      )}
+
       <View style={{ flexDirection: 'row', gap: theme.space[2] }}>
         <Choice
           label="Confirm"
           tone="accent"
-          onPress={() => void flow.act(item, 'confirm')}
+          // The chosen importance travels with the confirmation rather than
+          // as a separate edit, so there is no instant in which a confirmed
+          // task carries a label the person has just rejected.
+          onPress={() => void flow.confirmTask(item, { importance })}
         />
         <Choice
           label="Not a task"
@@ -122,12 +228,9 @@ function contextOf(item: ViewItem): string {
     }
   }
 
-  // Only when it is not the default. "Normal" on every row is noise, and the
-  // two that are not normal are the ones somebody should notice before
-  // agreeing to be nagged every five minutes.
-  if (item.importance === 'medical') parts.push('Medical — reminds you often');
-  else if (item.importance === 'important') parts.push('Important — reminds you often');
-
+  // No importance here. It used to be printed in this line, and now has its
+  // own badge directly below — saying it twice would make the badge look like
+  // a repeat rather than a control.
   if (item.source_kind === 'recording') parts.push('Heard in a recording');
   else if (item.source_kind === 'message') parts.push('Read in a chat');
 

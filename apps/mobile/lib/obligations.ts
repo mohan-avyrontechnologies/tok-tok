@@ -43,6 +43,15 @@ export interface ObligationFlow {
   error: string | null;
   refresh: () => Promise<void>;
   act: (item: ViewItem, action: ObligationAction) => Promise<void>;
+  /**
+   * Confirm a suggestion, with the corrections in the same request.
+   *
+   * Separate from `act` because it carries a body, and because the one
+   * correction the card offers — the importance — is the one a person has to
+   * be able to fix *before* agreeing. A wrong `medical` caught here costs a
+   * tap; caught at three in the morning it costs the feature.
+   */
+  confirmTask: (item: ViewItem, fields?: { importance?: string }) => Promise<void>;
   detail: (id: string) => Promise<ObligationDetail | null>;
 }
 
@@ -132,6 +141,26 @@ export function useObligations(): ObligationFlow {
     [refresh],
   );
 
+  const confirmTask = useCallback(
+    async (item: ViewItem, fields: { importance?: string } = {}) => {
+      // A reminder set by hand is never a suggestion, so it can never be
+      // confirmed. Refused rather than mapped onto something else.
+      if (item.source === 'reminder') return;
+      setError(null);
+      try {
+        await api.POST('/v1/obligations/{obligation_id}/confirm', {
+          params: { path: { obligation_id: item.id } },
+          body: fields,
+        });
+      } catch {
+        setError('Could not reach Tok-Tok. Check your connection.');
+        return;
+      }
+      await refresh();
+    },
+    [refresh],
+  );
+
   /**
    * One obligation with its event log, fetched when a row is opened.
    *
@@ -150,7 +179,7 @@ export function useObligations(): ObligationFlow {
     }
   }, []);
 
-  return { views, loading, error, refresh, act, detail };
+  return { views, loading, error, refresh, act, confirmTask, detail };
 }
 
 /**
