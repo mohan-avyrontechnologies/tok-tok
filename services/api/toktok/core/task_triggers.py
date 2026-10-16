@@ -74,8 +74,12 @@ class Task:
     trigger: Trigger
     #: Null for a time or untriggered task.
     place_id: str | None
-    #: When a `time` task is due to start chasing.
-    due_at: dt.datetime | None
+    #: When a `time` task starts chasing.
+    #:
+    #: The same column as the task's due date, and named the same as it on
+    #: purpose. "Remind me at six" is one instant, and a second field for it
+    #: would be a second chance for the two to disagree.
+    deadline_at: dt.datetime | None
     #: While this is in the future the task is asleep, whatever else is true.
     snoozed_until: dt.datetime | None
     #: Only a task somebody has confirmed can fire. Suggestions never do.
@@ -118,7 +122,7 @@ def fires_on_time(task: Task, *, now: dt.datetime) -> bool:
         return False
     if is_snoozed(task, now=now):
         return False
-    return task.due_at is not None and task.due_at <= now
+    return task.deadline_at is not None and task.deadline_at <= now
 
 
 def is_snoozed(task: Task, *, now: dt.datetime) -> bool:
@@ -141,4 +145,4 @@ def is_ready_to_confirm(task: Task) -> bool:
     """
     if needs_place(task.trigger) and task.place_id is None:
         return False
-    return not (task.trigger == "time" and task.due_at is None)
+    return not (task.trigger == "time" and task.deadline_at is None)

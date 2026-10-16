@@ -1549,6 +1549,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/crossings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * This phone arrived somewhere, or left
+         * @description Start chasing whatever was waiting for this door.
+         *
+         *     Declared before `/{obligation_id}/...` so the path matcher cannot read
+         *     "crossings" as an obligation id.
+         *
+         *     The phone reports a conclusion, not a position. It already decided that a
+         *     boundary was crossed — with the accuracy gating, hysteresis and dwell in
+         *     `geofence.ts` — and this decides what that means for the person's tasks.
+         *     No coordinate is sent, which is what keeps place reminders outside the
+         *     consent that location history needs.
+         *
+         *     Idempotent in the way that matters: a phone that reports the same arrival
+         *     twice finds the task already `nagging` the second time, and `triggered`
+         *     from `nagging` restarts the episode rather than stacking a second one.
+         */
+        post: operations["report_crossing_v1_obligations_crossings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/views": {
         parameters: {
             query?: never;
@@ -2525,6 +2558,40 @@ export interface components {
              * @enum {string}
              */
             type: "personal" | "reply_required" | "follow_up" | "promise" | "deadline" | "meeting" | "task" | "recurring";
+        };
+        /**
+         * CrossingRequest
+         * @description A place boundary the phone has already decided was crossed.
+         *
+         *     Deliberately not a position. The phone holds the hysteresis, the accuracy
+         *     gating and the dwell — see `geofence.ts` — and sends the conclusion, so
+         *     coordinates never leave the device for this feature. A server deciding
+         *     arrivals for itself would need a stream of positions to decide from, which
+         *     is the thing location history is opt-in for.
+         */
+        CrossingRequest: {
+            /**
+             * Crossing
+             * @enum {string}
+             */
+            crossing: "arrive" | "leave";
+            /** Place Id */
+            place_id: string;
+        };
+        /**
+         * CrossingResponse
+         * @description What started chasing, so the phone knows whether to say anything.
+         *
+         *     An empty list is the common answer and is not a failure: most crossings
+         *     concern no task at all, and a phone that reported one should hear so
+         *     rather than waiting on a timeout.
+         */
+        CrossingResponse: {
+            /**
+             * Started
+             * @default []
+             */
+            started: components["schemas"]["ViewItem"][];
         };
         /** DeviceOut */
         DeviceOut: {
@@ -6732,6 +6799,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_crossing_v1_obligations_crossings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CrossingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrossingResponse"];
                 };
             };
             /** @description Validation Error */

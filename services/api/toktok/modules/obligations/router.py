@@ -26,6 +26,8 @@ from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
     ConfirmTaskRequest,
+    CrossingRequest,
+    CrossingResponse,
     ObligationEventOut,
     ObligationListResponse,
     ObligationOut,
@@ -273,6 +275,46 @@ async def update_obligation(
     )
     await _changed(sio, obligation, "updated", actor_id=user_id)
     return _out(obligation)
+
+
+@router.post(
+    "/crossings",
+    response_model=CrossingResponse,
+    summary="This phone arrived somewhere, or left",
+)
+async def report_crossing(
+    body: CrossingRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> CrossingResponse:
+    """Start chasing whatever was waiting for this door.
+
+    Declared before `/{obligation_id}/...` so the path matcher cannot read
+    "crossings" as an obligation id.
+
+    The phone reports a conclusion, not a position. It already decided that a
+    boundary was crossed — with the accuracy gating, hysteresis and dwell in
+    `geofence.ts` — and this decides what that means for the person's tasks.
+    No coordinate is sent, which is what keeps place reminders outside the
+    consent that location history needs.
+
+    Idempotent in the way that matters: a phone that reports the same arrival
+    twice finds the task already `nagging` the second time, and `triggered`
+    from `nagging` restarts the episode rather than stacking a second one.
+    """
+    started = await service.crossed(
+        user_id=user_id, place_id=body.place_id, crossing=body.crossing
+    )
+    names = await service.names_for({user_id})
+    for obligation in started:
+        await _changed(sio, obligation, "triggered", actor_id=None)
+    return CrossingResponse(
+        started=[
+            service.to_item(obligation, user_id=user_id, names=names)
+            for obligation in started
+        ]
+    )
 
 
 @router.post(

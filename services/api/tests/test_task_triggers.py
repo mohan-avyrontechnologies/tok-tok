@@ -39,7 +39,7 @@ def task(**over: object) -> Task:
     base: dict[str, object] = {
         "trigger": "arrive",
         "place_id": "place-home",
-        "due_at": None,
+        "deadline_at": None,
         "snoozed_until": None,
         "confirmed": True,
     }
@@ -116,11 +116,11 @@ class TestPlaceTriggers:
 
 class TestTimeTriggers:
     def test_a_due_time_fires(self) -> None:
-        due = task(trigger="time", place_id=None, due_at=NOW - dt.timedelta(seconds=1))
+        due = task(trigger="time", place_id=None, deadline_at=NOW - dt.timedelta(seconds=1))
         assert fires_on_time(due, now=NOW)
 
     def test_a_future_time_does_not(self) -> None:
-        later = task(trigger="time", place_id=None, due_at=NOW + dt.timedelta(minutes=1))
+        later = task(trigger="time", place_id=None, deadline_at=NOW + dt.timedelta(minutes=1))
         assert not fires_on_time(later, now=NOW)
 
     def test_a_place_task_is_not_fired_by_the_clock(self) -> None:
@@ -129,12 +129,12 @@ class TestTimeTriggers:
         Conflating the two would have a task tied to the office start nagging
         at its deadline while the person is at home.
         """
-        placed = task(trigger="arrive", due_at=NOW - dt.timedelta(hours=1))
+        placed = task(trigger="arrive", deadline_at=NOW - dt.timedelta(hours=1))
         assert not fires_on_time(placed, now=NOW)
 
     def test_an_unconfirmed_time_task_never_fires(self) -> None:
         unconfirmed = task(
-            trigger="time", place_id=None, due_at=NOW - dt.timedelta(hours=1), confirmed=False
+            trigger="time", place_id=None, deadline_at=NOW - dt.timedelta(hours=1), confirmed=False
         )
         assert not fires_on_time(unconfirmed, now=NOW)
 
@@ -142,7 +142,7 @@ class TestTimeTriggers:
         snoozed = task(
             trigger="time",
             place_id=None,
-            due_at=NOW - dt.timedelta(hours=1),
+            deadline_at=NOW - dt.timedelta(hours=1),
             snoozed_until=NOW + dt.timedelta(minutes=5),
         )
         assert not fires_on_time(snoozed, now=NOW)
@@ -155,7 +155,7 @@ class TestWhatCanBeConfirmed:
 
     def test_a_time_trigger_needs_a_time(self) -> None:
         assert not is_ready_to_confirm(task(trigger="time", place_id=None))
-        assert is_ready_to_confirm(task(trigger="time", place_id=None, due_at=NOW))
+        assert is_ready_to_confirm(task(trigger="time", place_id=None, deadline_at=NOW))
 
     def test_an_untriggered_task_is_always_ready(self) -> None:
         """Most tasks are a line in a list and want no notification at all."""

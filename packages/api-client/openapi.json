@@ -1452,6 +1452,45 @@
         "title": "CreateReminderRequest",
         "type": "object"
       },
+      "CrossingRequest": {
+        "additionalProperties": false,
+        "description": "A place boundary the phone has already decided was crossed.\n\nDeliberately not a position. The phone holds the hysteresis, the accuracy\ngating and the dwell — see `geofence.ts` — and sends the conclusion, so\ncoordinates never leave the device for this feature. A server deciding\narrivals for itself would need a stream of positions to decide from, which\nis the thing location history is opt-in for.",
+        "properties": {
+          "crossing": {
+            "enum": [
+              "arrive",
+              "leave"
+            ],
+            "title": "Crossing",
+            "type": "string"
+          },
+          "place_id": {
+            "title": "Place Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "place_id",
+          "crossing"
+        ],
+        "title": "CrossingRequest",
+        "type": "object"
+      },
+      "CrossingResponse": {
+        "description": "What started chasing, so the phone knows whether to say anything.\n\nAn empty list is the common answer and is not a failure: most crossings\nconcern no task at all, and a phone that reported one should hear so\nrather than waiting on a timeout.",
+        "properties": {
+          "started": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ViewItem"
+            },
+            "title": "Started",
+            "type": "array"
+          }
+        },
+        "title": "CrossingResponse",
+        "type": "object"
+      },
       "DeviceOut": {
         "properties": {
           "id": {
@@ -9299,6 +9338,53 @@
           }
         ],
         "summary": "What you owe, or are owed",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/crossings": {
+      "post": {
+        "description": "Start chasing whatever was waiting for this door.\n\nDeclared before `/{obligation_id}/...` so the path matcher cannot read\n\"crossings\" as an obligation id.\n\nThe phone reports a conclusion, not a position. It already decided that a\nboundary was crossed — with the accuracy gating, hysteresis and dwell in\n`geofence.ts` — and this decides what that means for the person's tasks.\nNo coordinate is sent, which is what keeps place reminders outside the\nconsent that location history needs.\n\nIdempotent in the way that matters: a phone that reports the same arrival\ntwice finds the task already `nagging` the second time, and `triggered`\nfrom `nagging` restarts the episode rather than stacking a second one.",
+        "operationId": "report_crossing_v1_obligations_crossings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrossingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "This phone arrived somewhere, or left",
         "tags": [
           "obligations"
         ]

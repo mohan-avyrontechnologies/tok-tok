@@ -565,6 +565,80 @@ class ObligationService:
             raise ValidationError("That is not a suggestion.")
         return await self.apply(obligation, "dismissed", actor="person", actor_id=user_id)
 
+    async def crossed(
+        self, *, user_id: str, place_id: str, crossing: str, now: dt.datetime | None = None
+    ) -> list[Obligation]:
+        """The phone detected a place crossing. Start chasing whatever cares.
+
+        The phone decides *that* a boundary was crossed and the server decides
+        what it means. That split is not an accident of layering: coordinates
+        are never sent unless somebody shares them, so a server that worked
+        out arrivals for itself would need a stream of positions to work them
+        out from. `geofence.ts` holds the hysteresis and the dwell; this holds
+        the task rules.
+
+        Returns the obligations that started chasing, so the caller can tell
+        the phone what to say. An empty list is the common answer: most
+        crossings concern no task at all.
+        """
+        now = now or dt.datetime.now(dt.UTC)
+        # Narrowed here rather than typed at the boundary, because the value
+        # arrives from a request body and "the client sent a word we do not
+        # know" is a 422 with a sentence, not a schema the router can enforce
+        # for us without duplicating the literal in three places.
+        if crossing == "arrive":
+            edge: triggers.Crossing = "arrive"
+        elif crossing == "leave":
+            edge = "leave"
+        else:
+            raise ValidationError("A crossing is either arriving or leaving.")
+
+        candidates = await self.db.scalars(
+            select(Obligation).where(
+                Obligation.owner_id == user_id,
+                Obligation.place_id == place_id,
+                # Only what is still waiting to be done. A completed task at a
+                # place somebody passes every day would otherwise fire for
+                # ever.
+                Obligation.state.in_(tuple(machine.LIVE)),
+            )
+        )
+
+        started: list[Obligation] = []
+        for obligation in candidates:
+            task = triggers.Task(
+                trigger=triggers.trigger_of(obligation.trigger),
+                place_id=obligation.place_id,
+                deadline_at=obligation.deadline_at,
+                snoozed_until=obligation.snoozed_until,
+                # Anything in a live state has been through the gate: the only
+                # way out of `suggested` is somebody confirming it, and
+                # `suggested` is not in `LIVE`.
+                confirmed=True,
+            )
+            if not triggers.fires_on_crossing(task, crossing=edge, place_id=place_id, now=now):
+                continue
+            if not machine.can(machine.state_of(obligation.state), "triggered"):
+                continue
+
+            moved = await self.apply(obligation, "triggered", actor="device", now=now)
+            # The episode starts here, which is what makes a cap per-episode
+            # rather than per-lifetime: a task triggered on the way out this
+            # morning and again this evening gets its full patience both times.
+            moved.nag_count = 0
+            moved.last_nag_at = None
+            moved.next_reminder_at = now
+            started.append(moved)
+
+        await self.db.flush()
+        log.info(
+            "obligation.crossing",
+            place_id=place_id,
+            crossing=edge,
+            considered=len(started),
+        )
+        return started
+
     async def reassign(self, *, user_id: str, obligation_id: str, new_owner_id: str) -> Obligation:
         """Close this one and open its replacement.
 

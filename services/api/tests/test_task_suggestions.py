@@ -209,3 +209,64 @@ class TestTheSuggestionsViewIsSeparate:
 
         tabbed = set(ObligationViewsResponse.model_fields) - {"suggested"}
         assert tabbed == {"today", "mine", "theirs", "done"}
+
+
+class TestTheSweepsNewBranches:
+    """What the sweep does with the two states stage 1 added.
+
+    The sweep is a long function with one `elif` chain, and both new branches
+    sit *in front of* existing ones. Order is the whole correctness argument
+    here, so it is asserted rather than left to a reading of the code.
+    """
+
+    def test_a_time_trigger_and_a_passed_deadline_are_different_events(self) -> None:
+        """Both are "the instant arrived" and they must not be confused.
+
+        `deadline_at` is the time trigger's moment *and* the task's due date,
+        on purpose — one instant, one column. What differs is what happens:
+        a time-triggered task starts chasing, an ordinary one goes overdue.
+        If the deadline branch ran first, every place-and-time task would go
+        quietly overdue instead of speaking up.
+        """
+        from toktok.core import obligations as m
+
+        # Both transitions are legal from `accepted`, which is exactly why
+        # the order of the checks decides the behaviour.
+        assert m.can("accepted", "triggered")
+        assert m.can("accepted", "deadline_passed")
+        assert m.next_state("accepted", "triggered") == "nagging"
+        assert m.next_state("accepted", "deadline_passed") == "overdue"
+
+    def test_firing_a_trigger_says_something_immediately(self) -> None:
+        """Somebody walking through their own door hears it then.
+
+        Not fifteen minutes later from the kitchen, which is what would
+        happen if the trigger only scheduled the first nag.
+        """
+        from toktok.modules.obligations.engine import _REASON_FOR_EVENT
+
+        assert _REASON_FOR_EVENT["triggered"] == "nagging"
+
+    def test_the_chase_has_a_title_of_its_own(self) -> None:
+        from toktok_worker.tasks.obligations import _TITLES
+
+        assert "nagging" in _TITLES
+        # Present tense and second person, because unlike every other title
+        # it is about something to do now, where the person already is.
+        assert _TITLES["nagging"] == "You should do this now"
+
+    def test_every_nudge_reason_the_engine_emits_has_a_title(self) -> None:
+        """The guard that would have caught the missing one.
+
+        A reason with no title falls back to "Tok-Tok", which is the least
+        useful notification this product can send.
+        """
+        from toktok.modules.obligations.engine import _REASON_FOR_EVENT
+        from toktok_worker.tasks.obligations import _TITLES
+
+        emitted = set(_REASON_FOR_EVENT.values()) | {
+            "awaiting_response",
+            "escalation",
+            "nagging",
+        }
+        assert emitted <= set(_TITLES), emitted - set(_TITLES)

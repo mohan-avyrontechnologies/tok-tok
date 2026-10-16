@@ -51,6 +51,7 @@ from toktok.config import Settings
 from toktok.core import obligations as machine
 from toktok.core import reminders as reminder_rules
 from toktok.core import resolver
+from toktok.core import task_triggers as triggers
 from toktok.core.commitments import triage
 from toktok.db.models import (
     Conversation,
@@ -88,6 +89,10 @@ _OPENS = ("assignment", "question", "promise")
 _REASON_FOR_EVENT: dict[str, str] = {
     "deadline_approaching": "deadline_approaching",
     "deadline_passed": "deadline_passed",
+    # The trigger firing says it at once rather than waiting out the first
+    # interval. Somebody walking through their own front door should hear
+    # "bring the tiffin" then, not fifteen minutes later from the kitchen.
+    "triggered": "nagging",
 }
 
 
@@ -578,7 +583,15 @@ class ObligationEngine:
         hours.
         """
         now = now or dt.datetime.now(dt.UTC)
-        counts = {"due_soon": 0, "overdue": 0, "gave_up": 0, "nudged": 0, "escalated": 0}
+        counts = {
+            "due_soon": 0,
+            "overdue": 0,
+            "gave_up": 0,
+            "nudged": 0,
+            "escalated": 0,
+            "triggered": 0,
+            "nagged": 0,
+        }
         nudges: list[Nudge] = []
 
         due = await self.service.due(now=now)
@@ -600,7 +613,24 @@ class ObligationEngine:
             # somebody does not want to be disturbed in are theirs.
             policy = prefs.get(obligation.owner_id, DEFAULT_PREFS).policy
 
-            if deadline is not None and deadline <= now and machine.can(state, "deadline_passed"):
+            # A time trigger firing, checked before the deadline branches
+            # because for these two the same instant means something else.
+            #
+            # `deadline_at` is the trigger's moment as well as the task's due
+            # date, deliberately: "remind me at six" is one date and giving it
+            # two fields would invite them to disagree. What differs is the
+            # *event* — a time-triggered task reaching its moment starts
+            # chasing, rather than going quietly overdue.
+            if (
+                triggers.trigger_of(obligation.trigger) == "time"
+                and deadline is not None
+                and deadline <= now
+                and machine.can(state, "triggered")
+                and not _asleep(obligation, now=now)
+            ):
+                event = "triggered"
+                counts["triggered"] += 1
+            elif deadline is not None and deadline <= now and machine.can(state, "deadline_passed"):
                 event = "deadline_passed"
                 counts["overdue"] += 1
             elif (
@@ -638,6 +668,46 @@ class ObligationEngine:
                     if escalation is not None:
                         nudges.append(escalation)
                         counts["escalated"] += 1
+                continue
+
+            # The nag loop, which is its own branch because almost nothing
+            # about it is shared with the reminders above.
+            if state == "nagging":
+                if _asleep(obligation, now=now):
+                    # Snoozed after the sweep picked it up. Put back to sleep
+                    # rather than nagged: the row is re-read on the next pass.
+                    obligation.next_reminder_at = obligation.snoozed_until
+                    continue
+
+                importance = machine.importance_of(obligation.importance)
+                obligation.nag_count += 1
+                obligation.last_nag_at = now
+                plan = machine.schedule_for(
+                    state=state,
+                    created_at=obligation.created_at,
+                    deadline_at=deadline,
+                    reminder_count=obligation.nag_count,
+                    now=now,
+                    policy=policy,
+                    importance=importance,
+                    last_nag_at=now,
+                )
+                # Quiet hours apply to everything except the one category that
+                # exists for things that cannot wait until morning. See
+                # `ignores_quiet_hours` for why that asymmetry is deliberate.
+                obligation.next_reminder_at = (
+                    plan.next_reminder_at
+                    if machine.ignores_quiet_hours(importance)
+                    else _not_in_quiet_hours(
+                        plan.next_reminder_at, zone=obligation.timezone, policy=policy
+                    )
+                )
+                counts["nagged"] += 1
+                nudges.append(
+                    await self._nudge(
+                        obligation, reason="nagging", audience="owner", now=now, prefs=prefs
+                    )
+                )
                 continue
 
             # Nothing changed state: this is a reminder coming round.
@@ -757,6 +827,22 @@ class ObligationEngine:
 
 
 # -- small helpers ---------------------------------------------------------
+
+
+def _asleep(obligation: Obligation, *, now: dt.datetime) -> bool:
+    """Whether a snooze is still running on this row.
+
+    The sweep reads rows whose `next_reminder_at` has come around, and a
+    snooze moves that — so in the normal case a snoozed row is simply not
+    selected. This exists for the case where it is: somebody snoozing between
+    the query and the loop, and a row whose `next_reminder_at` was moved by a
+    deadline change rather than by the snooze.
+
+    One function so that the trigger path and the nag path cannot disagree
+    about it, which is the same reason `is_snoozed` exists in
+    `core/task_triggers.py` for the pure side.
+    """
+    return obligation.snoozed_until is not None and obligation.snoozed_until > now
 
 
 def _first_waiting(obligation: Obligation) -> str:

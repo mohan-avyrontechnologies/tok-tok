@@ -124,6 +124,10 @@ _TITLES = {
     "deadline_approaching": "Due soon",
     "deadline_passed": "Overdue",
     "escalation": "No response yet",
+    # A place or a time trigger has fired and this is the repeating chase.
+    # Second person and present tense, because unlike every other title here
+    # it is about something to do *now*, where the person already is.
+    "nagging": "You should do this now",
 }
 
 

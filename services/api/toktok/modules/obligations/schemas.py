@@ -355,6 +355,33 @@ class ConfirmTaskRequest(BaseModel):
     place_text: Annotated[str, Field(max_length=200)] | None = None
 
 
+class CrossingRequest(BaseModel):
+    """A place boundary the phone has already decided was crossed.
+
+    Deliberately not a position. The phone holds the hysteresis, the accuracy
+    gating and the dwell — see `geofence.ts` — and sends the conclusion, so
+    coordinates never leave the device for this feature. A server deciding
+    arrivals for itself would need a stream of positions to decide from, which
+    is the thing location history is opt-in for.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    place_id: str
+    crossing: Literal["arrive", "leave"]
+
+
+class CrossingResponse(BaseModel):
+    """What started chasing, so the phone knows whether to say anything.
+
+    An empty list is the common answer and is not a failure: most crossings
+    concern no task at all, and a phone that reported one should hear so
+    rather than waiting on a timeout.
+    """
+
+    started: list[ViewItem] = []
+
+
 class SnoozeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
