@@ -2969,6 +2969,71 @@
         "title": "PasswordResetRequest",
         "type": "object"
       },
+      "PlaceListResponse": {
+        "properties": {
+          "places": {
+            "items": {
+              "$ref": "#/components/schemas/PlaceOut"
+            },
+            "title": "Places",
+            "type": "array"
+          }
+        },
+        "required": [
+          "places"
+        ],
+        "title": "PlaceListResponse",
+        "type": "object"
+      },
+      "PlaceOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          },
+          "radius_m": {
+            "title": "Radius M",
+            "type": "integer"
+          },
+          "task_count": {
+            "default": 0,
+            "title": "Task Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "latitude",
+          "longitude",
+          "radius_m",
+          "created_at"
+        ],
+        "title": "PlaceOut",
+        "type": "object"
+      },
       "PlatformRole": {
         "description": "What someone is in the organisation, and what that lets them do.\n\nOne axis, not two. The job roles and the privileged ones share a column\nbecause the admin edits a single \"Role\" control, and because a second\nfield would mean two places to look when answering \"may this person do\nthat\" — which is how a check gets missed.\n\nEverything below ``ADMIN`` ranks equal: a manager has no more platform\nprivilege than a developer. The hierarchy here is about *administering\nTok-Tok*, not about seniority at work, and conflating the two would\nquietly hand the org chart the keys to the admin dashboard.",
         "enum": [
@@ -4195,6 +4260,54 @@
         "title": "RoutingTargetOut",
         "type": "object"
       },
+      "SavePlaceRequest": {
+        "additionalProperties": false,
+        "description": "Save where the phone is now, under a name.\n\nThe coordinate comes from the client because the server has no other way\nto know it — and this is the one endpoint in the location feature that\nstores one, which is why `places` is its own module with its own consent\nrather than a corner of the sharing one.",
+        "properties": {
+          "kind": {
+            "default": "custom",
+            "enum": [
+              "home",
+              "office",
+              "custom"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "latitude": {
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Longitude",
+            "type": "number"
+          },
+          "radius_m": {
+            "default": 150,
+            "maximum": 2000.0,
+            "minimum": 50.0,
+            "title": "Radius M",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "latitude",
+          "longitude"
+        ],
+        "title": "SavePlaceRequest",
+        "type": "object"
+      },
       "Segment": {
         "description": "One speaker's turn. Empty fields where the shape was not recognised.",
         "properties": {
@@ -4993,6 +5106,40 @@
           }
         },
         "title": "UpdateObligationRequest",
+        "type": "object"
+      },
+      "UpdatePlaceRequest": {
+        "additionalProperties": false,
+        "description": "Rename it, or widen it. Not move it.\n\nMoving a place would silently change what every task tied to it means,\nand \"my reminder stopped working\" is the symptom. Somebody who has moved\nhouse saves a new Home.",
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "radius_m": {
+            "anyOf": [
+              {
+                "maximum": 2000.0,
+                "minimum": 50.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius M"
+          }
+        },
+        "title": "UpdatePlaceRequest",
         "type": "object"
       },
       "UpdateProfileRequest": {
@@ -9961,6 +10108,175 @@
         "summary": "Not right now",
         "tags": [
           "obligations"
+        ]
+      }
+    },
+    "/v1/places": {
+      "get": {
+        "description": "With a count of the live tasks that fire at each.\n\nThe count is on the row rather than fetched per place, because the only\nthing that needs it is the delete confirmation and that needs all of them\nat once.",
+        "operationId": "list_places_v1_places_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Places you have saved",
+        "tags": [
+          "places"
+        ]
+      },
+      "post": {
+        "description": "Home, office, or anything else.\n\nA second home replaces the first: \"home\" means one place, and two would\nmake every reminder tied to it ambiguous. Custom places have no limit —\nsomebody with four chemists needs four.",
+        "operationId": "save_place_v1_places_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavePlaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Save where this phone is",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/v1/places/{place_id}": {
+      "delete": {
+        "description": "Tasks tied to it survive and lose their trigger.\n\nDeliberately not a cascade — the task is still a real thing somebody\nagreed to, it has just lost the door it was waiting at, and\n`is_ready_to_confirm` is what reports that.",
+        "operationId": "forget_place_v1_places__place_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "place_id",
+            "required": true,
+            "schema": {
+              "title": "Place Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Forget a place",
+        "tags": [
+          "places"
+        ]
+      },
+      "patch": {
+        "description": "Not move.\n\nMoving a place would silently change what every task tied to it means, and\n\"my reminder stopped working\" is the symptom. Somebody who has moved house\nsaves a new Home.",
+        "operationId": "update_place_v1_places__place_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "place_id",
+            "required": true,
+            "schema": {
+              "title": "Place Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePlaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rename or resize a place",
+        "tags": [
+          "places"
         ]
       }
     },

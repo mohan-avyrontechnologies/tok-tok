@@ -1613,6 +1613,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/places": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Places you have saved
+         * @description With a count of the live tasks that fire at each.
+         *
+         *     The count is on the row rather than fetched per place, because the only
+         *     thing that needs it is the delete confirmation and that needs all of them
+         *     at once.
+         */
+        get: operations["list_places_v1_places_get"];
+        put?: never;
+        /**
+         * Save where this phone is
+         * @description Home, office, or anything else.
+         *
+         *     A second home replaces the first: "home" means one place, and two would
+         *     make every reminder tied to it ambiguous. Custom places have no limit —
+         *     somebody with four chemists needs four.
+         */
+        post: operations["save_place_v1_places_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/places/{place_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Forget a place
+         * @description Tasks tied to it survive and lose their trigger.
+         *
+         *     Deliberately not a cascade — the task is still a real thing somebody
+         *     agreed to, it has just lost the door it was waiting at, and
+         *     `is_ready_to_confirm` is what reports that.
+         */
+        delete: operations["forget_place_v1_places__place_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename or resize a place
+         * @description Not move.
+         *
+         *     Moving a place would silently change what every task tied to it means, and
+         *     "my reminder stopped working" is the symptom. Somebody who has moved house
+         *     saves a new Home.
+         */
+        patch: operations["update_place_v1_places__place_id__patch"];
+        trace?: never;
+    };
     "/v1/recordings": {
         parameters: {
             query?: never;
@@ -3131,6 +3195,36 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** PlaceListResponse */
+        PlaceListResponse: {
+            /** Places */
+            places: components["schemas"]["PlaceOut"][];
+        };
+        /** PlaceOut */
+        PlaceOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /** Radius M */
+            radius_m: number;
+            /**
+             * Task Count
+             * @default 0
+             */
+            task_count: number;
+        };
         /**
          * PlatformRole
          * @description What someone is in the organisation, and what that lets them do.
@@ -3677,6 +3771,34 @@ export interface components {
             spoken: string;
         };
         /**
+         * SavePlaceRequest
+         * @description Save where the phone is now, under a name.
+         *
+         *     The coordinate comes from the client because the server has no other way
+         *     to know it — and this is the one endpoint in the location feature that
+         *     stores one, which is why `places` is its own module with its own consent
+         *     rather than a corner of the sharing one.
+         */
+        SavePlaceRequest: {
+            /**
+             * Kind
+             * @default custom
+             * @enum {string}
+             */
+            kind: "home" | "office" | "custom";
+            /** Label */
+            label: string;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /**
+             * Radius M
+             * @default 150
+             */
+            radius_m: number;
+        };
+        /**
          * Segment
          * @description One speaker's turn. Empty fields where the shape was not recognised.
          */
@@ -3988,6 +4110,20 @@ export interface components {
             task?: string | null;
             /** Trigger */
             trigger?: string | null;
+        };
+        /**
+         * UpdatePlaceRequest
+         * @description Rename it, or widen it. Not move it.
+         *
+         *     Moving a place would silently change what every task tied to it means,
+         *     and "my reminder stopped working" is the symptom. Somebody who has moved
+         *     house saves a new Home.
+         */
+        UpdatePlaceRequest: {
+            /** Label */
+            label?: string | null;
+            /** Radius M */
+            radius_m?: number | null;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -6863,6 +6999,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObligationViewsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_places_v1_places_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceListResponse"];
+                };
+            };
+        };
+    };
+    save_place_v1_places_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavePlaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    forget_place_v1_places__place_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                place_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_place_v1_places__place_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                place_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePlaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceOut"];
                 };
             };
             /** @description Validation Error */
