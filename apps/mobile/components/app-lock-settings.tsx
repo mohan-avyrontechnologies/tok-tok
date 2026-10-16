@@ -1,19 +1,29 @@
 /**
- * Settings → Privacy. How patient the lock is, and what the lock screen shows.
+ * Settings → Privacy. What the lock does, and what the lock screen shows.
  *
- * ## There is no on switch any more
+ * ## One control, and it is not the lock
  *
- * The lock is mandatory. What is left here is the grace period and the
- * notification option, and removing the switch removed more than a control:
+ * The lock is mandatory and its timing is fixed: leaving Tok-Tok and coming
+ * back asks for the device unlock, every time, the way a payments app does.
+ * So this screen states that and offers the one thing left to decide —
+ * whether message text appears on the phone's lock screen.
+ *
+ * It had a "lock after" choice of immediately, one minute or five. That went
+ * because the question is the wrong one to ask: somebody with a reason to
+ * lock their messages does not want a slider for how long those messages sit
+ * unlocked in the background, and the only real need the grace covered was
+ * never about elapsed time. The app's own system screens — a permission
+ * prompt, a picker, the camera — take the app out of `active` and bring it
+ * back, and those are recognised by `expectingSystemUi` rather than waited
+ * out. A mechanism, not a preference, and not on this screen.
+ *
+ * The on switch went earlier, and removing it removed more than a control:
  * a setting that could be off could also be silently off, which is what was
- * happening — `app-lock-context.tsx` has the write that kept saving the
- * defaults over whatever somebody chose.
- *
- * It also removed the two confirmations this screen used to ask for. Proving
- * who you are to turn a lock *off* was the point of them; with nothing to
- * turn off, a prompt on the way to changing a grace period is friction that
- * buys nothing — the person is already past the lock to be on this screen at
- * all.
+ * happening — `app-lock-context.tsx` had the write that kept saving the
+ * defaults over whatever somebody chose. The two confirmations went with it.
+ * Proving who you are to turn a lock *off* was their point; with nothing to
+ * turn off, a prompt buys nothing, since being on this screen means already
+ * having passed the lock.
  *
  * ## A phone with no screen lock
  *
@@ -23,16 +33,9 @@
  * here there is nothing to get past, so it is an explanation and a button.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, Switch, Text, View } from 'react-native';
+import { Switch, Text, View } from 'react-native';
 
-import {
-  LOCK_DELAYS,
-  NO_DEVICE_LOCK_MESSAGE,
-  canLock,
-  lockDelayLabel,
-  type DeviceAuth,
-  type LockDelay,
-} from '@/lib/app-lock';
+import { NO_DEVICE_LOCK_MESSAGE, canLock, type DeviceAuth } from '@/lib/app-lock';
 import { useAppLock } from '@/lib/app-lock-context';
 import { deviceAuth, openSecuritySettings } from '@/lib/app-lock-prompt';
 import * as push from '@/lib/push';
@@ -76,51 +79,25 @@ export function AppLockSettingsPanel() {
         </View>
       )}
 
-      <View style={{ gap: theme.space[2] }}>
-        <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Lock after</Text>
-        {LOCK_DELAYS.map((delay: LockDelay) => {
-          const chosen = settings.delay === delay;
-          return (
-            <Pressable
-              key={delay}
-              onPress={() => void update({ delay })}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: chosen }}
-              accessibilityLabel={lockDelayLabel(delay)}
-              hitSlop={6}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[3] }}
-            >
-              {/* Drawn from Views like every other glyph here — this app has
-                  no icon set. */}
-              <View
-                style={{
-                  width: 18,
-                  height: 18,
-                  borderRadius: 9,
-                  borderWidth: 1.5,
-                  borderColor: chosen ? theme.color.accent : theme.color.rule,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {chosen && (
-                  <View
-                    style={{
-                      width: 9,
-                      height: 9,
-                      borderRadius: 5,
-                      backgroundColor: theme.color.accent,
-                    }}
-                  />
-                )}
-              </View>
-              <Text style={[typeScale.body, { color: theme.color.ink }]}>
-                {lockDelayLabel(delay)}
-              </Text>
-            </Pressable>
-          );
-        })}
+      {/* Stated, not offered. There is nothing to choose here and a row that
+          looks like a control when it is not would be worse than a sentence. */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: theme.space[3],
+          paddingVertical: theme.space[2],
+        }}
+      >
+        <Text style={[typeScale.body, { color: theme.color.ink, flex: 1 }]}>App lock</Text>
+        <Text style={[typeScale.body, { color: theme.color.inkMid }]}>On (required)</Text>
       </View>
+
+      <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+        Tok-Tok asks again every time you leave and come back — switching apps, going to the
+        home screen, or the screen turning off. Opening the camera or a file picker from
+        inside Tok-Tok does not count as leaving.
+      </Text>
 
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space[3] }}>
         <Switch

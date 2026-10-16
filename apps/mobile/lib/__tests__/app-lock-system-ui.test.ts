@@ -1,5 +1,5 @@
 /**
- * The bug that made the app unusable, pinned from three directions.
+ * The bug that made the app unusable, and the rule that replaced it.
  *
  * On build 31 every system screen Tok-Tok opens for itself — the microphone
  * prompt, a file picker, the camera, a share sheet — locked the app when it
@@ -9,17 +9,19 @@
  * the gate replaced the navigator instead of covering it.
  *
  * `AppState` cannot tell those two apart: pressing Home and being shown
- * Android's permission dialog are the same event. So there are two defences,
- * different in kind, and both are tested here.
+ * Android's permission dialog are the same event.
  *
- * **`systemUi`** is the app saying "this was me" — set around every launch
- * the app makes itself, and believed however long it takes, because somebody
- * can sit on a permission prompt for a minute.
+ * `systemUi` is the app saying "this was me" — set around every launch the
+ * app makes itself, and believed however long it takes, because somebody can
+ * sit on a permission prompt for a minute.
  *
- * **The grace floor** catches the launches nobody has thought to flag yet. It
- * is the backstop, not the mechanism.
+ * There is no grace period. It was a setting with three values, then a floor
+ * under all of them, and it is now gone entirely: leaving and returning always
+ * asks, like a payments app. Which means `systemUi` is the only thing standing
+ * between the app's own dialogs and a lock, and these tests are the whole of
+ * its coverage.
  */
-import { DEFAULT_SETTINGS, MIN_GRACE_MS, graceMs, locksOnReturn } from '../app-lock';
+import { locksOnReturn } from '../app-lock';
 import {
   TAIL_MS,
   enterSystemUi,
@@ -38,9 +40,7 @@ describe('a round trip through our own system screen', () => {
     // permission dialog, thinks about it, and taps Allow forty seconds later.
     enterSystemUi();
     const returned = locksOnReturn({
-      settings: DEFAULT_SETTINGS,
       leftAt: NOW,
-      now: NOW + 40_000,
       systemUi: expectingSystemUi(NOW + 40_000),
     });
     expect(returned).toBe(false);
@@ -55,9 +55,7 @@ describe('a round trip through our own system screen', () => {
     expect(expectingSystemUi(NOW + TAIL_MS - 1)).toBe(true);
     expect(
       locksOnReturn({
-        settings: DEFAULT_SETTINGS,
         leftAt: NOW,
-        now: NOW + TAIL_MS - 1,
         systemUi: expectingSystemUi(NOW + TAIL_MS - 1),
       }),
     ).toBe(false);
@@ -94,90 +92,38 @@ describe('a round trip through our own system screen', () => {
 });
 
 describe('a real departure', () => {
-  it('locks once past the grace, with nothing claiming it was ours', () => {
-    expect(
-      locksOnReturn({
-        settings: DEFAULT_SETTINGS,
-        leftAt: NOW,
-        now: NOW + MIN_GRACE_MS + 1,
-        systemUi: false,
-      }),
-    ).toBe(true);
+  it('locks, however short it was', () => {
+    // The behaviour is fixed now: leaving and coming back always asks. There
+    // is no interval to be inside of.
+    expect(locksOnReturn({ leftAt: NOW, systemUi: false })).toBe(true);
   });
 
-  it('does not lock inside the grace even on "immediately"', () => {
-    // The floor. "Immediately" meant zero, and zero is what made every
-    // unflagged OS round trip lock the app.
-    expect(DEFAULT_SETTINGS.delay).toBe('immediately');
-    expect(
-      locksOnReturn({
-        settings: DEFAULT_SETTINGS,
-        leftAt: NOW,
-        now: NOW + MIN_GRACE_MS - 1,
-        systemUi: false,
-      }),
-    ).toBe(false);
-  });
-
-  it('never reports a grace of zero for any setting', () => {
-    for (const delay of ['immediately', '1m', '5m'] as const) {
-      expect(graceMs(delay)).toBeGreaterThanOrEqual(MIN_GRACE_MS);
-    }
-  });
-
-  it('locks a cold start, which has no departure to measure', () => {
-    expect(
-      locksOnReturn({ settings: DEFAULT_SETTINGS, leftAt: null, now: NOW, systemUi: false }),
-    ).toBe(true);
-  });
-
-  it('locks when the clock went backwards', () => {
-    // A timezone change or a hand-set date. Read as "no time has passed" it
-    // would hold the app open indefinitely, so it is read as unknown.
-    expect(
-      locksOnReturn({
-        settings: DEFAULT_SETTINGS,
-        leftAt: NOW,
-        now: NOW - 60_000,
-        systemUi: false,
-      }),
-    ).toBe(true);
-  });
-
-  it('respects a longer chosen delay', () => {
-    const fiveMinutes = { ...DEFAULT_SETTINGS, delay: '5m' as const };
-    expect(
-      locksOnReturn({
-        settings: fiveMinutes,
-        leftAt: NOW,
-        now: NOW + 60_000,
-        systemUi: false,
-      }),
-    ).toBe(false);
-    expect(
-      locksOnReturn({
-        settings: fiveMinutes,
-        leftAt: NOW,
-        now: NOW + 6 * 60_000,
-        systemUi: false,
-      }),
-    ).toBe(true);
+  it('says nothing happened when nothing happened', () => {
+    // A null `leftAt` is not "lock" here, and that is deliberate rather than
+    // a gap. Two different situations produce it and they want opposite
+    // answers, so each is decided somewhere it can be told apart:
+    //
+    // - a cold start never reaches this at all; `unlocked` starts false and
+    //   `gateState` returns `locked` from that alone;
+    // - a return from one of the app's own system screens reaches it with
+    //   `unlocked` still true, and must not lock.
+    //
+    // Which is why the gate records *on the way out* whether the departure
+    // was ours, and this only reads the conclusion.
+    expect(locksOnReturn({ leftAt: null, systemUi: false })).toBe(false);
   });
 });
 
-describe('the flag beats the clock', () => {
-  it('a flagged trip does not lock even past a long delay', () => {
+describe('the flag beats any duration', () => {
+  it('a flagged trip does not lock even after five minutes', () => {
     // Background location permission on Android 11+ opens a settings *page*,
     // so the app can be away for a minute while somebody finds the right
-    // radio button. The flag is held across the await for exactly this.
+    // radio button. The flag is held across the await for exactly this, which
+    // is also why the gate asks `expectingSystemUi` on the way out rather
+    // than on the way back — the two-second tail would have expired.
     enterSystemUi();
     expect(
-      locksOnReturn({
-        settings: DEFAULT_SETTINGS,
-        leftAt: NOW,
-        now: NOW + 5 * 60_000,
-        systemUi: expectingSystemUi(NOW + 5 * 60_000),
-      }),
+      locksOnReturn({ leftAt: NOW, systemUi: expectingSystemUi(NOW + 5 * 60_000) }),
     ).toBe(false);
   });
 });

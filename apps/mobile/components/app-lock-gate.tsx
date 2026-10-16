@@ -155,11 +155,15 @@ export function AppLockGate({
         // covered by `FLAG_SECURE` instead — and that is applied whenever the
         // phone is *capable* of locking rather than only while it is engaged,
         // so nothing is lost by waiting.
-        leftAt.current = at;
-        if (expectingSystemUi(at)) {
-          // Ours. Not a departure at all, so the clock does not start.
-          leftAt.current = null;
-        }
+        // Whether this was ours is decided *here*, on the way out, and
+        // remembered — not asked again on the way back.
+        //
+        // The tail in `expectingSystemUi` exists because `AppState` and a
+        // resolving promise race, and it is two seconds long. A permission
+        // dialog somebody leaves up for a minute would outlive it, so asking
+        // on return would call that a departure. Asking on the way out, when
+        // the launch is still in flight, cannot get it wrong.
+        leftAt.current = expectingSystemUi(at) ? null : at;
         return;
       }
       if (next === 'active') {
@@ -168,9 +172,9 @@ export function AppLockGate({
         // take effect without a restart.
         recheck();
         const at = Date.now();
-        const ours = expectingSystemUi(at);
+        const ours = expectingSystemUi(at) || leftAt.current === null;
         const away = leftAt.current === null ? null : at - leftAt.current;
-        if (locksOnReturn({ settings, leftAt: leftAt.current, now: at, systemUi: ours })) {
+        if (locksOnReturn({ leftAt: leftAt.current, systemUi: expectingSystemUi(at) })) {
           // Said out loud, because "which launch is not wrapped" was a
           // question that cost a report, a grep and a guess the first time.
           // Paired with the `[system-ui] → label` lines, this names the
@@ -198,15 +202,7 @@ export function AppLockGate({
     return () => subscription.remove();
   }, [settings, recheck]);
 
-  const state = gateState({
-    ready,
-    auth,
-    settings,
-    leftAt: leftAt.current,
-    now: Date.now(),
-    unlocked,
-    skippedThisLaunch,
-  });
+  const state = gateState({ ready, auth, unlocked, skippedThisLaunch });
 
   // Ask as soon as the lock engages *and the activity can show a prompt*, so
   // the usual path is one glance at a fingerprint reader rather than a tap

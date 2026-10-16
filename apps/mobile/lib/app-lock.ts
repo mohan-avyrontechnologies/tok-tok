@@ -34,140 +34,75 @@
  * moment at all, which reads as "locked", which is the safe answer.
  */
 
-/** How long the app may sit in the background before it locks. */
-export type LockDelay = 'immediately' | '1m' | '5m';
-
-export const LOCK_DELAYS: readonly LockDelay[] = ['immediately', '1m', '5m'];
-
 /**
- * The floor under every grace period, including "immediately".
+ * What this phone has chosen, which is now one thing.
  *
- * "Immediately" meant zero, and zero was wrong in a way that made the app
- * unusable: every system screen the app opens for itself — a permission
- * prompt, a file picker, the camera, a share sheet — takes the app out of
- * `active` and brings it back a second or two later. With no floor, each of
- * those round trips locked the app, so recording and uploading a document
- * were impossible.
+ * `delay` is gone. It offered immediately, one minute and five, and the
+ * behaviour is fixed instead: leaving Tok-Tok and coming back asks for the
+ * device unlock, every time, the way a payments app does.
  *
- * Five seconds is longer than any of those round trips when the person
- * answers at once, and far shorter than deliberately leaving. It is a
- * backstop rather than the mechanism: `expectingSystemUi` below is what
- * actually recognises the app's own dialogs, and this is what covers the ones
- * it has not been told about.
+ * A grace period was the wrong shape for this. The question it answered —
+ * "how long may the app sit unlocked in the background" — is not a question
+ * somebody with a reason to lock their messages wants a slider for, and the
+ * one real need it was covering was never about time at all. The app's own
+ * system screens take it out of `active` and bring it back, and those are
+ * recognised by `expectingSystemUi` rather than waited out. That is a
+ * mechanism, not a preference, and it is not on this screen.
  */
-export const MIN_GRACE_MS = 5_000;
-
-const GRACE_MS: Record<LockDelay, number> = {
-  immediately: 0,
-  '1m': 60_000,
-  '5m': 5 * 60_000,
-};
-
-/** What each option says on the settings screen. */
-export function lockDelayLabel(delay: LockDelay): string {
-  switch (delay) {
-    case 'immediately':
-      return 'Immediately';
-    case '1m':
-      return 'After 1 minute';
-    case '5m':
-      return 'After 5 minutes';
-  }
-}
-
 export interface AppLockSettings {
-  delay: LockDelay;
   /** Whether message text should be kept off the phone's lock screen. */
   hideNotificationContent: boolean;
 }
 
 /**
- * Locked immediately, and message text off the lock screen.
+ * Message text off the lock screen.
  *
- * Both defaults are the cautious ones, which is a change in direction:
- * `hideNotificationContent` used to default off so that notifications looked
+ * The cautious default, which was a change in direction:
+ * `hideNotificationContent` used to default off so notifications looked
  * normal out of the box. On a product whose notifications quote work
  * messages by name, the normal-looking default was the wrong one.
  */
 export const DEFAULT_SETTINGS: AppLockSettings = {
-  delay: 'immediately',
   hideNotificationContent: true,
 };
 
 /**
- * Whether returning to the app now should require unlocking.
- *
- * @param leftAt When the app last went to the background, or null when it
- *   has not — a cold start, or a process the system killed while it was
- *   away. Null locks, deliberately: the alternative is that killing the app
- *   is a way past the lock, which is the easiest thing in the world to do
- *   by accident and the first thing anybody would try on purpose.
- * @param now Passed in rather than read, so a five-minute rule can be
- *   tested in a millisecond.
- */
-export function shouldLock(
-  settings: AppLockSettings,
-  leftAt: number | null,
-  now: number,
-): boolean {
-  if (leftAt === null) return true;
-
-  const away = now - leftAt;
-  // A clock that went backwards — a timezone change, an NTP correction,
-  // somebody setting the date by hand — produces a negative interval. Read
-  // as "no time has passed" it would hold the app open indefinitely, so it
-  // is read as "unknown", which locks.
-  if (away < 0) return true;
-
-  return away >= graceMs(settings.delay);
-}
-
-/**
- * The grace period in milliseconds, for anything that needs to show it.
- *
- * Never below the floor. Applied here rather than at the call sites so there
- * is one answer to "how long is the grace" and no path can read zero.
- */
-export function graceMs(delay: LockDelay): number {
-  return Math.max(GRACE_MS[delay], MIN_GRACE_MS);
-}
-
-/**
  * Whether returning from wherever the app just went should lock it.
  *
- * The whole rule, in one function, because the old version of it was spread
- * across an `AppState` listener and a render and got the central case wrong:
- * it could not tell the person leaving Tok-Tok from Tok-Tok opening a system
- * screen *for* them.
+ * Two inputs and no clock. The behaviour is fixed, so the only question left
+ * is whether the app actually left.
  *
- * Those two look identical to `AppState`. A microphone prompt, a document
- * picker, the camera and a share sheet all move the app out of `active` and
- * back a moment later, and treating each as a departure locked the app on
- * every one of them — which made recording and uploading impossible rather
- * than merely annoying.
+ * `AppState` cannot answer that on its own, and that is the whole difficulty
+ * of this feature. Pressing Home and being shown Android's permission dialog
+ * are the same event; treating the second as the first locked the app on
+ * every permission prompt, picker and camera launch, which made recording
+ * and uploading impossible.
  *
- * So there are two defences and they are different in kind. `systemUi` is the
- * app saying "this was me": set around every launch the app makes itself, and
- * believed. The grace floor is what catches the launches nobody has thought
- * to flag yet.
+ * So `systemUi` is the app saying "this was me". It is set around every
+ * launch Tok-Tok makes itself and believed for as long as the dialog is up —
+ * somebody can sit on a permission prompt for a minute, and coming back to a
+ * locked app would be the same bug with a longer fuse.
+ *
+ * There is no grace period. It was a setting with three values, then a floor
+ * under all of them, and both were the wrong shape: "how long may my
+ * messages sit unlocked in the background" is not a question somebody with a
+ * reason to lock them wants a slider for, and the one real need it covered
+ * was never about elapsed time at all.
  */
 export function locksOnReturn(input: {
-  settings: AppLockSettings;
-  /** When the app left `active`, or null if it never has. */
-  leftAt: number | null;
-  now: number;
   /**
-   * Whether the app was expecting a system screen when it left.
+   * When the app left `active`, or null if it did not really leave.
    *
-   * True means this was our own dialog and is not a departure at all,
-   * however long it took — somebody can sit on a permission prompt for a
-   * minute, and coming back to a locked app would be the same bug with a
-   * longer fuse.
+   * Null covers two cases that want the same answer here: nothing has
+   * happened yet, and the departure was one of the app's own system screens,
+   * which `AppLockGate` records as no departure at all.
    */
+  leftAt: number | null;
+  /** Whether the app was expecting a system screen when it left. */
   systemUi: boolean;
 }): boolean {
   if (input.systemUi) return false;
-  return shouldLock(input.settings, input.leftAt, input.now);
+  return input.leftAt !== null;
 }
 
 /**
@@ -198,7 +133,7 @@ export const NO_DEVICE_LOCK_MESSAGE =
 /**
  * Whether the recent-apps preview should be blanked right now.
  *
- * Answered at a different moment from `shouldLock`: the preview is captured
+ * Answered at a different moment from the lock itself: the preview is taken
  * as the app *leaves*, so there is no point asking after it has gone. Now
  * that the lock is mandatory the answer is yes whenever the phone is capable
  * of locking at all — a grace period protects nothing if the chat list is
@@ -212,30 +147,14 @@ export function shouldHideFromRecents(canLockNow: boolean): boolean {
   return canLockNow;
 }
 
-function isDelay(value: unknown): value is LockDelay {
-  return typeof value === 'string' && (LOCK_DELAYS as readonly string[]).includes(value);
-}
-
-/**
- * The stored delay, including the one that no longer exists.
- *
- * `15m` was dropped when the options became immediately, one and five.
- * Mapped to `5m` rather than to the default: somebody who chose the longest
- * grace there was wanted the longest grace, and handing them "immediately"
- * would be the app getting stricter without being asked.
- */
-export function migrateDelay(stored: unknown): LockDelay {
-  if (stored === '15m') return '5m';
-  return isDelay(stored) ? stored : DEFAULT_SETTINGS.delay;
-}
-
 /**
  * Make sense of whatever is in the keystore.
  *
- * Pure, so the two shapes can be tested without a device. Anything stored by
- * a build from before the lock became mandatory carries an `enabled` flag and
- * may carry a `15m` delay; `enabled` is ignored because there is nothing it
- * could mean now, and the delay is migrated rather than reset.
+ * Pure, so every shape can be tested without a device. Three builds have
+ * written this record now and the older two carry fields that no longer mean
+ * anything: an `enabled` flag from before the lock was mandatory, and a
+ * `delay` from before the behaviour was fixed. Both are ignored rather than
+ * migrated — there is nothing left for either to decide.
  *
  * Unreadable, absent or tampered with all give the defaults, and the defaults
  * now *lock*. That is the reverse of what this used to do: the old reasoning
@@ -257,7 +176,6 @@ export function parseSettings(raw: string | null | undefined): AppLockSettings {
 
   const value = parsed as Record<string, unknown>;
   return {
-    delay: migrateDelay(value.delay),
     // `!== false` rather than `=== true`: the default is on now, so only an
     // explicit refusal turns it off. A record written before this field
     // existed reads as on, which is the direction to be wrong in.
@@ -295,11 +213,13 @@ export interface GateInput {
   ready: boolean;
   /** What the platform reported, or null while that is still in flight. */
   auth: DeviceAuth | null;
-  settings: AppLockSettings;
-  /** When the app last went to the background. Null on a cold start. */
-  leftAt: number | null;
-  now: number;
-  /** Whether the device unlock has already been passed this session. */
+  /**
+   * Whether the device unlock has already been passed this session.
+   *
+   * The only thing that decides between locked and open. `settings`,
+   * `leftAt` and `now` were here too, for an interval comparison that no
+   * longer exists.
+   */
   unlocked: boolean;
   /**
    * Whether this launch has been let past without a lock.
@@ -324,9 +244,11 @@ export function gateState(input: GateInput): GateState {
     return input.skippedThisLaunch ? 'open' : 'unavailable';
   }
 
-  if (input.unlocked) return 'open';
-
-  return shouldLock(input.settings, input.leftAt, input.now) ? 'locked' : 'open';
+  // `unlocked` is the whole answer. There is no interval left to compare
+  // against: the gate sets it false on a real departure and leaves it alone
+  // for the app's own system screens, so the decision has already been made
+  // by `locksOnReturn` before this runs.
+  return input.unlocked ? 'open' : 'locked';
 }
 
 /**

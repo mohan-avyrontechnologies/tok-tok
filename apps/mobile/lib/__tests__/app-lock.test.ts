@@ -13,21 +13,15 @@
  */
 
 import {
-  MIN_GRACE_MS,
   DEFAULT_SETTINGS,
-  LOCK_DELAYS,
   NO_DEVICE_LOCK_MESSAGE,
   canLock,
   gateState,
-  graceMs,
-  lockDelayLabel,
-  migrateDelay,
+  locksOnReturn,
   parseSettings,
-  shouldLock,
   shouldHideFromRecents,
   type AppLockSettings,
   type GateInput,
-  type LockDelay,
 } from '../app-lock';
 
 const NOW = 1_760_000_000_000;
@@ -36,87 +30,36 @@ function settings(over: Partial<AppLockSettings> = {}): AppLockSettings {
   return { ...DEFAULT_SETTINGS, ...over };
 }
 
-describe('with the shortest grace period', () => {
-  const immediate = settings({ delay: 'immediately' });
-
-  // These two asserted that "immediately" meant zero, and zero is what made
-  // the app unusable on build 31: every system screen Tok-Tok opens for
-  // itself — the microphone prompt, a picker, the camera — takes the app out
-  // of `active` and brings it back a second later, and each of those round
-  // trips locked it. Recording and uploading were impossible.
+describe('leaving and coming back', () => {
+  // This file used to have four describes here, for three grace periods, a
+  // floor under them, and a clock that could move backwards. All of it is
+  // gone, and what replaced it is one sentence: if the app left, it locks.
   //
-  // So "immediately" now means `MIN_GRACE_MS`, and these say so rather than
-  // being deleted: the behaviour they pinned was deliberate once, and the
-  // record of it changing belongs next to the new expectation.
+  // The grace was a setting offering immediately, one minute or five, and
+  // then a five-second floor under all three after "immediately" turned out
+  // to mean zero and locked the app on every permission prompt. Both shapes
+  // were wrong. The question "how long may my messages sit unlocked in the
+  // background" is not one somebody with a reason to lock them wants a
+  // slider for, and the real need the floor covered was never about elapsed
+  // time — it was about telling our own dialogs apart from a departure,
+  // which `systemUi` does directly. See `app-lock-system-ui.test.ts`.
+  //
+  // A pleasant consequence: there is no longer any arithmetic on the clock
+  // here, so there is nothing for a backwards clock to break. The test that
+  // covered that is gone because the hazard is.
 
-  it('does not lock on an instant round trip', () => {
-    expect(shouldLock(immediate, NOW, NOW)).toBe(false);
+  it('locks after any real departure, however brief', () => {
+    expect(locksOnReturn({ leftAt: NOW, systemUi: false })).toBe(true);
   });
 
-  it('does not lock inside the floor', () => {
-    expect(shouldLock(immediate, NOW - (MIN_GRACE_MS - 1), NOW)).toBe(false);
+  it('does not lock when the departure was one of our own system screens', () => {
+    expect(locksOnReturn({ leftAt: NOW, systemUi: true })).toBe(false);
   });
 
-  it('locks once the floor has passed', () => {
-    expect(shouldLock(immediate, NOW - (MIN_GRACE_MS + 1), NOW)).toBe(true);
-  });
-
-  it('is still the strictest option on offer', () => {
-    // The floor is a backstop, not a change of meaning. Immediately must
-    // still be the shortest of the three or the setting is a lie.
-    expect(graceMs('immediately')).toBeLessThan(graceMs('1m'));
-  });
-});
-
-describe('with a grace period', () => {
-  it.each([
-    ['1m', 60_000],
-    ['5m', 5 * 60_000],
-  ] as const)('%s waits the full period', (delay, ms) => {
-    const config = settings({ delay });
-    // One millisecond short: still open. This is the half that makes the
-    // feature usable — taking a photo and coming back must not challenge
-    // somebody who set a five-minute grace.
-    expect(shouldLock(config, NOW - (ms - 1), NOW)).toBe(false);
-    // Exactly the period: locked. The boundary belongs to the lock,
-    // because "after 1 minute" read as "after more than 1 minute" is a
-    // setting that does not do what it says.
-    expect(shouldLock(config, NOW - ms, NOW)).toBe(true);
-    expect(shouldLock(config, NOW - (ms + 1), NOW)).toBe(true);
-  });
-
-  it('does not confuse one period for another', () => {
-    // Four minutes away: locked under a 1-minute rule, open under 5.
-    const away = NOW - 4 * 60_000;
-    expect(shouldLock(settings({ delay: '1m' }), away, NOW)).toBe(true);
-    expect(shouldLock(settings({ delay: '5m' }), away, NOW)).toBe(false);
-  });
-});
-
-describe('when there is no record of leaving', () => {
-  it('locks', () => {
-    /**
-     * A cold start, or a process Android killed while it was away — which
-     * it does constantly, and most readily to an app that has been in the
-     * background a while. Exactly when the lock matters.
-     *
-     * Reading null as "no time has passed" would make force-quitting the
-     * app a way past the lock: the easiest thing in the world to do by
-     * accident, and the first thing anybody would try on purpose.
-     */
-    for (const delay of LOCK_DELAYS) {
-      expect(shouldLock(settings({ delay }), null, NOW)).toBe(true);
-    }
-  });
-});
-
-describe('when the clock moves backwards', () => {
-  it('locks rather than staying open for ever', () => {
-    // A timezone change, an NTP correction, somebody setting the date by
-    // hand. Read as a negative interval it would never reach the grace
-    // period, and the app would stay unlocked indefinitely — a lock that
-    // can be disabled by changing the clock is not a lock.
-    expect(shouldLock(settings({ delay: '5m' }), NOW + 60_000, NOW)).toBe(true);
+  it('has nothing to say when the app never left', () => {
+    // Which is not the same as "does not lock": a cold start never reaches
+    // this. `gateState` covers that from `unlocked` alone.
+    expect(locksOnReturn({ leftAt: null, systemUi: false })).toBe(false);
   });
 });
 
@@ -158,12 +101,11 @@ describe('what the device can do', () => {
 });
 
 describe('the settings themselves', () => {
-  it('start locked, and with message text off the lock screen', () => {
-    // Both defaults are the cautious ones now. `hideNotificationContent`
-    // used to default off so notifications looked normal out of the box; on
-    // a product whose notifications quote work messages by name, that was
-    // the wrong default.
-    expect(DEFAULT_SETTINGS.delay).toBe('immediately');
+  it('keeps message text off the lock screen', () => {
+    // The cautious default, and a change in direction:
+    // `hideNotificationContent` used to default off so notifications looked
+    // normal out of the box. On a product whose notifications quote work
+    // messages by name, the normal-looking default was the wrong one.
     expect(DEFAULT_SETTINGS.hideNotificationContent).toBe(true);
   });
 
@@ -173,30 +115,16 @@ describe('the settings themselves', () => {
     expect('enabled' in DEFAULT_SETTINGS).toBe(false);
   });
 
-  it('offers immediately, one minute and five', () => {
-    expect(LOCK_DELAYS).toEqual(['immediately', '1m', '5m']);
+  it('has no delay to choose, because the behaviour is fixed', () => {
+    // Also a shape rather than a behaviour. Three values were offered, then
+    // a floor was put under all three, and then the whole question went:
+    // leaving and returning always asks, like a payments app. A `delay`
+    // field reappearing would mean the slider came back with it.
+    expect('delay' in DEFAULT_SETTINGS).toBe(false);
   });
 
-  it('offers every delay with its own label', () => {
-    const labels = LOCK_DELAYS.map(lockDelayLabel);
-    expect(new Set(labels).size).toBe(LOCK_DELAYS.length);
-    for (const label of labels) expect(label.length).toBeGreaterThan(0);
-  });
-
-  it('orders the delays from strictest to loosest', () => {
-    // The order the settings screen renders them in. Strictest first, so
-    // the safest option is the one somebody lands on.
-    const periods = LOCK_DELAYS.map(graceMs);
-    expect(periods).toEqual([...periods].sort((a, b) => a - b));
-    // Not zero any more, and never zero again: `graceMs` floors every answer
-    // at `MIN_GRACE_MS` so no caller can read a grace short enough for an OS
-    // round trip to lock the app.
-    expect(periods[0]).toBe(MIN_GRACE_MS);
-  });
-
-  it.each(LOCK_DELAYS)('%s is a real duration', (delay: LockDelay) => {
-    expect(graceMs(delay)).toBeGreaterThanOrEqual(0);
-    expect(Number.isFinite(graceMs(delay))).toBe(true);
+  it('is one field, so there is one thing to get wrong', () => {
+    expect(Object.keys(DEFAULT_SETTINGS)).toEqual(['hideNotificationContent']);
   });
 });
 
@@ -205,9 +133,6 @@ describe('what the gate shows', () => {
     return {
       ready: true,
       auth: 'biometric',
-      settings: settings(),
-      leftAt: NOW - 1_000,
-      now: NOW,
       unlocked: false,
       skippedThisLaunch: false,
       ...over,
@@ -228,17 +153,14 @@ describe('what the gate shows', () => {
   });
 
   it('locks a cold start', () => {
-    expect(gateState(input({ leftAt: null }))).toBe('locked');
+    // `unlocked` starts false and nothing has unlocked it yet. There is no
+    // `leftAt` to consult any more: the gate decides on the way out, and a
+    // cold start never had a way out.
+    expect(gateState(input())).toBe('locked');
   });
 
   it('opens once the unlock has been passed', () => {
     expect(gateState(input({ unlocked: true }))).toBe('open');
-  });
-
-  it('opens inside the grace period', () => {
-    expect(
-      gateState(input({ settings: settings({ delay: '5m' }), leftAt: NOW - 60_000 })),
-    ).toBe('open');
   });
 
   describe('on a phone with no screen lock', () => {
@@ -257,9 +179,7 @@ describe('what the gate shows', () => {
       // capability check comes before the skip for exactly this: having
       // declined earlier in the launch must not keep the app open once it
       // can be protected.
-      expect(
-        gateState(input({ auth: 'passcode', skippedThisLaunch: true, leftAt: null })),
-      ).toBe('locked');
+      expect(gateState(input({ auth: 'passcode', skippedThisLaunch: true }))).toBe('locked');
     });
 
     it('still covers the screen while the answer is unknown', () => {
@@ -277,18 +197,23 @@ describe('reading what a previous build stored', () => {
     // Honouring that `enabled: false` would mean an upgrade silently
     // un-locks the phones that most need locking.
     const stored = JSON.stringify({ enabled: false, delay: '1m' });
-    expect(parseSettings(stored)).toEqual({
-      delay: '1m',
-      hideNotificationContent: true,
-    });
+    expect(parseSettings(stored)).toEqual({ hideNotificationContent: true });
   });
 
-  it('keeps a fifteen-minute grace as five rather than resetting it', () => {
-    // `15m` no longer exists. Falling back to the default would hand
-    // somebody who chose the longest grace the shortest one, which is the
-    // app getting stricter without being asked.
-    expect(migrateDelay('15m')).toBe('5m');
-    expect(parseSettings(JSON.stringify({ delay: '15m' })).delay).toBe('5m');
+  it('ignores a stored delay entirely', () => {
+    // Three builds have written this record and the older two carry fields
+    // that no longer mean anything: `enabled` from before the lock was
+    // mandatory, `delay` from before the timing was fixed. There used to be
+    // a migration mapping a retired `15m` onto `5m`, so that somebody who
+    // had chosen the longest grace was not quietly given the shortest. With
+    // no grace at all there is nothing to map onto, so both fields are
+    // dropped rather than migrated — and the parse must not fail or carry
+    // them forward.
+    for (const stored of ['immediately', '1m', '5m', '15m', '2h', 60_000]) {
+      const parsed = parseSettings(JSON.stringify({ delay: stored, enabled: false }));
+      expect(parsed).toEqual(DEFAULT_SETTINGS);
+      expect('delay' in parsed).toBe(false);
+    }
   });
 
   it('treats a record with no notification field as hiding content', () => {
@@ -310,8 +235,4 @@ describe('reading what a previous build stored', () => {
     }
   });
 
-  it('defaults a delay it does not recognise', () => {
-    expect(parseSettings(JSON.stringify({ delay: '2h' })).delay).toBe('immediately');
-    expect(parseSettings(JSON.stringify({ delay: 60_000 })).delay).toBe('immediately');
-  });
 });
