@@ -2,8 +2,8 @@
  * Asking the phone where it is, and keeping it asking.
  *
  * The native half of the location feature. Everything that decides *what to
- * do* with a position lives next door in `geofence.ts`, `sharing.ts` and
- * `permissions.ts`, which are pure and tested; this is the part that cannot
+ * do* with a position lives next door in `sharing.ts` and `permissions.ts`,
+ * which are pure and tested; this is the part that cannot
  * be loaded under jest and so is kept as thin as it can be.
  *
  * ## The battery rules, which are the whole design
@@ -17,10 +17,11 @@
  * of precision, which is what a map marker needs, and it lets the platform
  * use network and sensor positioning instead of waking the GPS chip.
  *
- * **Everything else** — geofencing and history — uses the lowest-power
- * source the platform will give. Android's own geofence API does the fence
- * work in the OS, not in this app, and costs almost nothing because the
- * radios are already being used for other things.
+ * **Everything else** — place triggers and history — uses the lowest-power
+ * source the platform will give. Place triggers in particular do no watching
+ * here at all: `Location.startGeofencingAsync` hands the circles to Android,
+ * which notices crossings in the OS using radios it is already using. See
+ * `place-fences.ts`.
  *
  * What this never does is poll. `watchPositionAsync` with a distance filter
  * is an interrupt, not a loop: a phone sitting still produces no fixes and
@@ -43,7 +44,7 @@
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 
-import type { Fix } from './geofence';
+import type { Fix } from './position';
 import type { LocationGrant } from './permissions';
 import { aroundSystemUi } from '../system-ui';
 
@@ -206,8 +207,9 @@ function toFix(location: Location.LocationObject): Fix {
     latitude: location.coords.latitude,
     longitude: location.coords.longitude,
     // The platform may omit accuracy. Reported as something unusable rather
-    // than as zero, which would read as a perfect fix and let a geofence
-    // fire on a guess — see `accuracyIsUsable`.
+    // than as zero, which would read as a perfect fix and let a trigger
+    // fire on a guess. `Infinity` rather than zero, because zero would read
+    // as a perfect fix.
     accuracyM: location.coords.accuracy ?? Number.POSITIVE_INFINITY,
     atMs: location.timestamp,
   };

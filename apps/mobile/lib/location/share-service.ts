@@ -30,7 +30,7 @@ import {
   stopLiveUpdates,
   type LiveWatchOptions,
 } from './capture';
-import { metresBetween, type Fix } from './geofence';
+import { metresBetween, type Fix } from './position';
 import {
   DEFAULT_PUBLISH,
   IDLE,

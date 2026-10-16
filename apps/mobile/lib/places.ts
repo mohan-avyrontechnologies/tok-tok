@@ -3,8 +3,9 @@
  *
  * Thin. The rules about a place are on the server — one home, one office, a
  * bounded radius, no moving — and the rules about what a place *does* are in
- * `geofence.ts` and `task_triggers.py`. This holds the list and the three
- * requests that change it.
+ * `task_triggers.py`, with the watching itself done by Android via
+ * `place-fences.ts`. This holds the list and the three requests that change
+ * it.
  *
  * ## Saving needs a fix, and a fix needs permission
  *
@@ -28,8 +29,8 @@ export type PlaceKind = 'home' | 'office' | 'custom';
 /**
  * How big a saved place is, in metres.
  *
- * The same number as `DEFAULT_RADIUS_M` on the server, inside the bounds
- * `clampRadius` enforces in `geofence.ts`. A hundred and fifty metres is a
+ * The same number as `DEFAULT_RADIUS_M` on the server, and inside the bounds
+ * the `places` table enforces. A hundred and fifty metres is a
  * building and its car park: tight enough that "I am home" means it, wide
  * enough that a fix drifting across a courtyard does not leave and re-enter.
  *

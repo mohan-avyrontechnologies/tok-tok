@@ -187,7 +187,7 @@ export const DEFAULT_PUBLISH: PublishPolicy = {
  *
  * Takes the distance rather than computing it, so this module needs no
  * geometry and the caller can use whichever measure it already has — see
- * `metresBetween` in `geofence.ts`.
+ * `metresBetween` in `position.ts`.
  */
 export function shouldPublish(
   state: ShareState,
