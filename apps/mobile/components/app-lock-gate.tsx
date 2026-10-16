@@ -1,28 +1,37 @@
 /**
  * The screen that covers everything until the phone says who this is.
  *
- * Wraps the signed-in app rather than sitting inside it, which is the only
- * placement that works: a lock rendered *within* the navigator is a lock
- * with the chat list already mounted behind it, one dropped frame away from
- * being visible, and already captured by whatever took the last screenshot.
+ * ## It overlays the navigator rather than replacing it
  *
- * ## Three things happen on leaving, not on returning
+ * This used to return the cover *instead of* its children, which unmounted
+ * the whole navigator — so every unlock dropped the person back on the first
+ * tab with every screen's state gone. Somebody locked out mid-thread came
+ * back to the chat list; somebody halfway through a document upload came back
+ * to nothing.
  *
- * The recents preview is captured as the app goes away, so anything done
- * about it on return is too late. `preventScreenCaptureAsync` sets
- * `FLAG_SECURE` on Android, which blanks that snapshot — and is applied
- * for as long as the phone is *capable* of locking, not only while the lock
- * is engaged. A five-minute grace period protects nothing if the chat list
- * is legible in the switcher for those five minutes.
+ * So the children stay mounted and the cover sits on top of them, absolutely
+ * positioned and opaque. What that costs is the thing the old arrangement was
+ * protecting: the screen behind the lock is mounted, one dropped frame from
+ * being visible.
+ *
+ * That cost is already paid elsewhere, which is why this is safe.
+ * `preventScreenCaptureAsync` sets `FLAG_SECURE` whenever the phone is
+ * *capable* of locking rather than only while the lock is engaged, so the
+ * recents snapshot is blank either way — and `FLAG_SECURE` is also what stops
+ * a screenshot. The overlay is opaque and covers the full screen, so there is
+ * no frame in which anything shows through.
+ *
+ * ## Leaving is recorded, not acted on
  *
  * The moment of leaving is written down. Nothing counts down: a timer does
  * not survive the process being killed, and Android kills backgrounded apps
  * constantly — precisely when a lock matters.
  *
- * And the lock engages on the way out when the delay is "immediately",
- * rather than waiting to notice on the way back. The difference shows in
- * the switcher preview and in the frame between resuming and the prompt
- * appearing.
+ * Nothing locks on the way *out* any more, and that is the fix for the bug
+ * that made the app unusable. Every system screen Tok-Tok opens for itself —
+ * a permission prompt, a picker, the camera, a share sheet — leaves `active`,
+ * and locking on the way out meant the lock had engaged before the return
+ * could tell whose dialog it was. See `locksOnReturn` and `system-ui.ts`.
  *
  * ## The lock is mandatory, so this has a third screen
  *
@@ -45,13 +54,14 @@ import {
   canLock,
   canPromptNow,
   gateState,
+  locksOnReturn,
   shouldHideFromRecents,
-  shouldLock,
   NO_DEVICE_LOCK_MESSAGE,
   type AppLockSettings,
   type DeviceAuth,
 } from '@/lib/app-lock';
 import { openSecuritySettings, promptUnlock } from '@/lib/app-lock-prompt';
+import { expectingSystemUi } from '@/lib/system-ui';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 export function AppLockGate({
@@ -130,11 +140,26 @@ export function AppLockGate({
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next: AppStateStatus) => {
       if (next === 'background' || next === 'inactive') {
-        leftAt.current = Date.now();
-        // With no grace period there is nothing to wait for, and engaging
-        // now means the app is already locked behind the switcher preview
-        // rather than becoming locked a moment after it is reopened.
-        if (shouldLock(settings, leftAt.current, Date.now())) setUnlocked(false);
+        const at = Date.now();
+        // Remembered either way, so the return path can judge it. What is
+        // *not* done here any more is locking on the way out.
+        //
+        // That was the bug. Every system screen the app opens for itself — a
+        // permission prompt, a picker, the camera, a share sheet — leaves
+        // `active`, and locking on the way out meant the lock had already
+        // engaged before the return could tell that this was our own dialog.
+        // With "immediately" it landed between the tap and the result, every
+        // time, which made recording and uploading impossible.
+        //
+        // The switcher preview, which is what locking early protected, is
+        // covered by `FLAG_SECURE` instead — and that is applied whenever the
+        // phone is *capable* of locking rather than only while it is engaged,
+        // so nothing is lost by waiting.
+        leftAt.current = at;
+        if (expectingSystemUi(at)) {
+          // Ours. Not a departure at all, so the clock does not start.
+          leftAt.current = null;
+        }
         return;
       }
       if (next === 'active') {
@@ -142,7 +167,21 @@ export function AppLockGate({
         // app is away — this is what makes a trip to the security settings
         // take effect without a restart.
         recheck();
-        if (shouldLock(settings, leftAt.current, Date.now())) setUnlocked(false);
+        const at = Date.now();
+        if (
+          locksOnReturn({
+            settings,
+            leftAt: leftAt.current,
+            now: at,
+            systemUi: expectingSystemUi(at),
+          })
+        ) {
+          setUnlocked(false);
+        } else {
+          // Came back from our own dialog, or inside the grace. Forget the
+          // departure so a later unrelated one is measured from itself.
+          leftAt.current = null;
+        }
         // And try the prompt again. This is the recovery for the resume race:
         // a prompt requested before the activity was ready never answered,
         // and this is the next moment at which it certainly is.
@@ -188,72 +227,95 @@ export function AppLockGate({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, attempt]);
 
-  if (state === 'open') return <>{children}</>;
-
-  const cover = {
-    flex: 1,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: theme.space[4],
-    backgroundColor: theme.color.ground,
-    padding: theme.space[6],
-  };
-
-  if (state === 'unavailable') {
-    return (
-      <View style={cover}>
-        <Text style={[typeScale.title, { color: theme.color.ink, textAlign: 'center' }]}>
-          Add a screen lock
-        </Text>
-        <Text style={[typeScale.body, { color: theme.color.inkMid, textAlign: 'center' }]}>
-          {NO_DEVICE_LOCK_MESSAGE}
-        </Text>
-        <Button label="Open phone settings" onPress={() => void openSecuritySettings()} />
-        {/* Second, and quieter, because it is the answer that leaves the app
-            unprotected. Offered at all because the alternative is somebody
-            who will not set a PIN being locked out of their own messages
-            with nothing they can do about it. Asked again next launch. */}
-        <Button
-          label="Continue without lock"
-          variant="ghost"
-          onPress={skipThisLaunch}
-        />
-        <Text style={[typeScale.caption, { color: theme.color.inkSoft, textAlign: 'center' }]}>
-          You will be asked again next time you open Tok-Tok.
-        </Text>
-      </View>
-    );
-  }
-
-  // `checking` and `locked` both cover the screen. They differ only in
-  // whether there is anything to say yet, and saying nothing for the frame
-  // or two that `checking` lasts is better than a flash of text.
+  // The children are always rendered, and the cover goes on top of them.
+  //
+  // This returned the cover *instead of* the children, which unmounted the
+  // navigator — so every unlock dropped the person on the first tab with
+  // every screen's state gone. Somebody locked mid-thread came back to the
+  // chat list; somebody halfway through an upload came back to nothing.
+  //
+  // Absolutely positioned, `inset: 0`, opaque background, so there is no
+  // frame in which the screen behind shows through. The recents snapshot and
+  // screenshots are handled by `FLAG_SECURE`, which is applied on capability
+  // rather than on engagement — see the note at the top of the file.
   return (
-    <View style={cover}>
-      <Text style={[typeScale.title, { color: theme.color.ink, textAlign: 'center' }]}>
-        Tok-Tok is locked
-      </Text>
-      {state === 'locked' && (
-        <>
-          <Text style={[typeScale.body, { color: theme.color.inkMid, textAlign: 'center' }]}>
-            {stalled
-              ? 'Tok-Tok could not ask your phone to confirm it is you. Tap to try again.'
-              : 'Unlock with your fingerprint, face, or your phone’s PIN.'}
-          </Text>
-          {/* Never a spinner on its own. A spinner is a promise that an
-              answer is coming, and the bug this replaces was exactly the
-              case where none ever did — so `loading` is only true while a
-              prompt is genuinely outstanding, and the label changes to say
-              what happened once it is not. */}
-          <Button
-            label={stalled ? 'Try again' : 'Unlock'}
-            onPress={() => {
-              setStalled(false);
-              setAttempt((n) => n + 1);
-            }}
-            loading={asking}
-          />
-        </>
+    <View style={{ flex: 1 }}>
+      {children}
+      {state !== 'open' && (
+        <View
+          style={{
+            position: 'absolute',
+            inset: 0,
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: theme.space[4],
+            backgroundColor: theme.color.ground,
+            padding: theme.space[6],
+          }}
+          // Nothing behind this is reachable while it is up. Without it the
+          // navigator underneath still takes taps, which on a locked screen
+          // means a blind person operating a chat list they cannot see.
+          accessibilityViewIsModal
+          // And nothing behind it is readable by a screen reader either.
+          importantForAccessibility="yes"
+        >
+          {state === 'unavailable' ? (
+            <>
+              <Text style={[typeScale.title, { color: theme.color.ink, textAlign: 'center' }]}>
+                Add a screen lock
+              </Text>
+              <Text style={[typeScale.body, { color: theme.color.inkMid, textAlign: 'center' }]}>
+                {NO_DEVICE_LOCK_MESSAGE}
+              </Text>
+              <Button label="Open phone settings" onPress={() => void openSecuritySettings()} />
+              {/* Second, and quieter, because it is the answer that leaves
+                  the app unprotected. Offered at all because the alternative
+                  is somebody who will not set a PIN being locked out of their
+                  own messages with nothing they can do about it. Asked again
+                  next launch. */}
+              <Button label="Continue without lock" variant="ghost" onPress={skipThisLaunch} />
+              <Text
+                style={[typeScale.caption, { color: theme.color.inkSoft, textAlign: 'center' }]}
+              >
+                You will be asked again next time you open Tok-Tok.
+              </Text>
+            </>
+          ) : (
+            <>
+              {/* `checking` and `locked` both cover the screen. They differ
+                  only in whether there is anything to say yet, and saying
+                  nothing for the frame or two that `checking` lasts is better
+                  than a flash of text. */}
+              <Text style={[typeScale.title, { color: theme.color.ink, textAlign: 'center' }]}>
+                Tok-Tok is locked
+              </Text>
+              {state === 'locked' && (
+                <>
+                  <Text
+                    style={[typeScale.body, { color: theme.color.inkMid, textAlign: 'center' }]}
+                  >
+                    {stalled
+                      ? 'Tok-Tok could not ask your phone to confirm it is you. Tap to try again.'
+                      : 'Unlock with your fingerprint, face, or your phone’s PIN.'}
+                  </Text>
+                  {/* Never a spinner on its own. A spinner is a promise that
+                      an answer is coming, and the bug this replaces was
+                      exactly the case where none ever did — so `loading` is
+                      only true while a prompt is genuinely outstanding, and
+                      the label says what happened once it is not. */}
+                  <Button
+                    label={stalled ? 'Try again' : 'Unlock'}
+                    onPress={() => {
+                      setStalled(false);
+                      setAttempt((n) => n + 1);
+                    }}
+                    loading={asking}
+                  />
+                </>
+              )}
+            </>
+          )}
+        </View>
       )}
     </View>
   );

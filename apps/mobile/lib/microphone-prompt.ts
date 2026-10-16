@@ -8,6 +8,7 @@
 import { AudioModule } from 'expo-audio';
 
 import { microphoneOutcome, type MicrophoneOutcome } from './microphone';
+import { aroundSystemUi } from './system-ui';
 
 /**
  * Ask for the microphone. Returns what happened, never throws.
@@ -19,7 +20,9 @@ export async function askForMicrophone(): Promise<MicrophoneOutcome> {
   try {
     const before = await AudioModule.getRecordingPermissionsAsync();
     if (before.granted) return { ok: true };
-    const after = await AudioModule.requestRecordingPermissionsAsync();
+    // Wrapped so the app lock does not treat Android's own permission
+    // dialog as the person leaving Tok-Tok. See `system-ui.ts`.
+    const after = await aroundSystemUi(() => AudioModule.requestRecordingPermissionsAsync());
     return microphoneOutcome(before, after);
   } catch {
     // The module itself failed. Not a denial, and not something Settings

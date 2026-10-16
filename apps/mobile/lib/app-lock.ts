@@ -39,6 +39,24 @@ export type LockDelay = 'immediately' | '1m' | '5m';
 
 export const LOCK_DELAYS: readonly LockDelay[] = ['immediately', '1m', '5m'];
 
+/**
+ * The floor under every grace period, including "immediately".
+ *
+ * "Immediately" meant zero, and zero was wrong in a way that made the app
+ * unusable: every system screen the app opens for itself — a permission
+ * prompt, a file picker, the camera, a share sheet — takes the app out of
+ * `active` and brings it back a second or two later. With no floor, each of
+ * those round trips locked the app, so recording and uploading a document
+ * were impossible.
+ *
+ * Five seconds is longer than any of those round trips when the person
+ * answers at once, and far shorter than deliberately leaving. It is a
+ * backstop rather than the mechanism: `expectingSystemUi` below is what
+ * actually recognises the app's own dialogs, and this is what covers the ones
+ * it has not been told about.
+ */
+export const MIN_GRACE_MS = 5_000;
+
 const GRACE_MS: Record<LockDelay, number> = {
   immediately: 0,
   '1m': 60_000,
@@ -101,12 +119,55 @@ export function shouldLock(
   // is read as "unknown", which locks.
   if (away < 0) return true;
 
-  return away >= GRACE_MS[settings.delay];
+  return away >= graceMs(settings.delay);
 }
 
-/** The grace period in milliseconds, for anything that needs to show it. */
+/**
+ * The grace period in milliseconds, for anything that needs to show it.
+ *
+ * Never below the floor. Applied here rather than at the call sites so there
+ * is one answer to "how long is the grace" and no path can read zero.
+ */
 export function graceMs(delay: LockDelay): number {
-  return GRACE_MS[delay];
+  return Math.max(GRACE_MS[delay], MIN_GRACE_MS);
+}
+
+/**
+ * Whether returning from wherever the app just went should lock it.
+ *
+ * The whole rule, in one function, because the old version of it was spread
+ * across an `AppState` listener and a render and got the central case wrong:
+ * it could not tell the person leaving Tok-Tok from Tok-Tok opening a system
+ * screen *for* them.
+ *
+ * Those two look identical to `AppState`. A microphone prompt, a document
+ * picker, the camera and a share sheet all move the app out of `active` and
+ * back a moment later, and treating each as a departure locked the app on
+ * every one of them — which made recording and uploading impossible rather
+ * than merely annoying.
+ *
+ * So there are two defences and they are different in kind. `systemUi` is the
+ * app saying "this was me": set around every launch the app makes itself, and
+ * believed. The grace floor is what catches the launches nobody has thought
+ * to flag yet.
+ */
+export function locksOnReturn(input: {
+  settings: AppLockSettings;
+  /** When the app left `active`, or null if it never has. */
+  leftAt: number | null;
+  now: number;
+  /**
+   * Whether the app was expecting a system screen when it left.
+   *
+   * True means this was our own dialog and is not a departure at all,
+   * however long it took — somebody can sit on a permission prompt for a
+   * minute, and coming back to a locked app would be the same bug with a
+   * longer fuse.
+   */
+  systemUi: boolean;
+}): boolean {
+  if (input.systemUi) return false;
+  return shouldLock(input.settings, input.leftAt, input.now);
 }
 
 /**

@@ -13,6 +13,7 @@
  */
 
 import {
+  MIN_GRACE_MS,
   DEFAULT_SETTINGS,
   LOCK_DELAYS,
   NO_DEVICE_LOCK_MESSAGE,
@@ -35,15 +36,35 @@ function settings(over: Partial<AppLockSettings> = {}): AppLockSettings {
   return { ...DEFAULT_SETTINGS, ...over };
 }
 
-describe('with no grace period', () => {
+describe('with the shortest grace period', () => {
   const immediate = settings({ delay: 'immediately' });
 
-  it('locks the instant the app is backgrounded', () => {
-    expect(shouldLock(immediate, NOW, NOW)).toBe(true);
+  // These two asserted that "immediately" meant zero, and zero is what made
+  // the app unusable on build 31: every system screen Tok-Tok opens for
+  // itself — the microphone prompt, a picker, the camera — takes the app out
+  // of `active` and brings it back a second later, and each of those round
+  // trips locked it. Recording and uploading were impossible.
+  //
+  // So "immediately" now means `MIN_GRACE_MS`, and these say so rather than
+  // being deleted: the behaviour they pinned was deliberate once, and the
+  // record of it changing belongs next to the new expectation.
+
+  it('does not lock on an instant round trip', () => {
+    expect(shouldLock(immediate, NOW, NOW)).toBe(false);
   });
 
-  it('locks after any time at all', () => {
-    expect(shouldLock(immediate, NOW - 1, NOW)).toBe(true);
+  it('does not lock inside the floor', () => {
+    expect(shouldLock(immediate, NOW - (MIN_GRACE_MS - 1), NOW)).toBe(false);
+  });
+
+  it('locks once the floor has passed', () => {
+    expect(shouldLock(immediate, NOW - (MIN_GRACE_MS + 1), NOW)).toBe(true);
+  });
+
+  it('is still the strictest option on offer', () => {
+    // The floor is a backstop, not a change of meaning. Immediately must
+    // still be the shortest of the three or the setting is a lie.
+    expect(graceMs('immediately')).toBeLessThan(graceMs('1m'));
   });
 });
 
@@ -167,7 +188,10 @@ describe('the settings themselves', () => {
     // the safest option is the one somebody lands on.
     const periods = LOCK_DELAYS.map(graceMs);
     expect(periods).toEqual([...periods].sort((a, b) => a - b));
-    expect(periods[0]).toBe(0);
+    // Not zero any more, and never zero again: `graceMs` floors every answer
+    // at `MIN_GRACE_MS` so no caller can read a grace short enough for an OS
+    // round trip to lock the app.
+    expect(periods[0]).toBe(MIN_GRACE_MS);
   });
 
   it.each(LOCK_DELAYS)('%s is a real duration', (delay: LockDelay) => {

@@ -29,6 +29,7 @@ import {
   type AppLockSettings,
   type DeviceAuth,
 } from './app-lock';
+import { aroundSystemUi } from './system-ui';
 
 const KEY = 'app-lock';
 
@@ -182,7 +183,7 @@ export async function saveSettings(settings: AppLockSettings): Promise<void> {
 export async function openSecuritySettings(): Promise<void> {
   try {
     if (Platform.OS === 'android') {
-      await Linking.sendIntent('android.settings.SECURITY_SETTINGS');
+      await aroundSystemUi(() => Linking.sendIntent('android.settings.SECURITY_SETTINGS'));
       return;
     }
     await Linking.openSettings();

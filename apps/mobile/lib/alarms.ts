@@ -78,6 +78,7 @@ import { ringDurationMs } from "./playback";
 import { playback } from "./playback-store";
 import { api } from "./api";
 import type { Reminder } from "./reminders";
+import { aroundSystemUi } from './system-ui';
 
 /**
  * The phone's own zone. Duplicated from `reminders.ts` rather than imported,
@@ -667,7 +668,7 @@ export function prepare(): Promise<boolean> {
     // returns the refusal, so this is cheap rather than annoying.
     const granted =
       existing.granted ||
-      (await Notifications.requestPermissionsAsync()).granted;
+      (await aroundSystemUi(() => Notifications.requestPermissionsAsync())).granted;
     return granted;
   })();
   return ready;

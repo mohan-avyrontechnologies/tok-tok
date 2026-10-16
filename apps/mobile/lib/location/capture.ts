@@ -45,6 +45,7 @@ import * as TaskManager from 'expo-task-manager';
 
 import type { Fix } from './geofence';
 import type { LocationGrant } from './permissions';
+import { aroundSystemUi } from '../system-ui';
 
 /** The background task that receives fixes while a live share runs. */
 export const LIVE_SHARE_TASK = 'toktok.location.live-share';
@@ -169,7 +170,9 @@ export async function servicesEnabled(): Promise<boolean> {
 
 /** Prompt for foreground access. Only legal from `mayPrompt() === 'foreground'`. */
 export async function requestForeground(): Promise<LocationGrant> {
-  const result = await Location.requestForegroundPermissionsAsync();
+  // The system dialog is Android's window. Without this the app lock reads
+  // the person answering it as the person leaving. See `system-ui.ts`.
+  const result = await aroundSystemUi(() => Location.requestForegroundPermissionsAsync());
   return toGrant(result.status, null);
 }
 
@@ -184,7 +187,11 @@ export async function requestForeground(): Promise<LocationGrant> {
  */
 export async function requestBackground(): Promise<LocationGrant> {
   const foreground = await Location.getForegroundPermissionsAsync();
-  const result = await Location.requestBackgroundPermissionsAsync();
+  // On Android 11+ this opens a settings *page*, so the app is backgrounded
+  // for as long as somebody takes to find the right radio button — exactly
+  // the case the short tail in `system-ui.ts` cannot cover and the flag being
+  // held across the await can.
+  const result = await aroundSystemUi(() => Location.requestBackgroundPermissionsAsync());
   return toGrant(foreground.status, result.status);
 }
 

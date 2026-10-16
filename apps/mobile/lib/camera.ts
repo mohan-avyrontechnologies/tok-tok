@@ -21,6 +21,7 @@
 import * as ImagePicker from 'expo-image-picker';
 
 import { CAPTURE_QUALITY } from '@toktok/contracts';
+import { aroundSystemUi } from './system-ui';
 
 /**
  * What came of asking for a photograph.
@@ -81,7 +82,10 @@ export async function takePhoto(): Promise<CaptureResult> {
   }
 
   try {
-    const result = await ImagePicker.launchCameraAsync({
+    // The camera is a separate activity, so the app leaves `active` for as
+    // long as somebody takes to frame a photo. See `system-ui.ts`.
+    const result = await aroundSystemUi(() =>
+      ImagePicker.launchCameraAsync({
       mediaTypes: ['images'],
       // Off on purpose. The system crop screen is a different gesture from
       // the Retake/Use the app shows next, and two confirmations in a row
@@ -89,7 +93,8 @@ export async function takePhoto(): Promise<CaptureResult> {
       allowsEditing: false,
       quality: CAPTURE_QUALITY,
       exif: false,
-    });
+      }),
+    );
 
     if (result.canceled || !result.assets?.length) return { kind: 'cancelled' };
 

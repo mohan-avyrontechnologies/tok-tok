@@ -20,6 +20,7 @@ import { CAPTURE_MIME, answerFromStored, capturedPhotoName } from '@toktok/contr
 
 import { api, errorMessage, UNREACHABLE } from './api';
 import { newId } from './ulid';
+import { aroundSystemUi } from './system-ui';
 
 export type DetailKind =
   | 'person'
@@ -157,10 +158,13 @@ export function useDocuments() {
   const upload = useCallback(async (): Promise<DocumentSummary | null> => {
     setError(null);
 
-    const picked = await DocumentPicker.getDocumentAsync({
-      type: ACCEPTED,
-      copyToCacheDirectory: true,
-    });
+    // The picker is Android's window, not ours. See `system-ui.ts`.
+    const picked = await aroundSystemUi(() =>
+      DocumentPicker.getDocumentAsync({
+        type: ACCEPTED,
+        copyToCacheDirectory: true,
+      }),
+    );
     if (picked.canceled || !picked.assets?.length) return null;
 
     const asset = picked.assets[0];

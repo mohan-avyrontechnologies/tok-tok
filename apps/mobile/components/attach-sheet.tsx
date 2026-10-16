@@ -38,6 +38,7 @@ import {
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { formatDuration } from '@/lib/voice';
 import { VOICE_NOTE_MIME, useVoiceNoteRecorder, type VoiceNoteTake } from '@/lib/voice-note';
+import { aroundSystemUi } from '@/lib/system-ui';
 
 /** What the sheet hands back. A voice take also carries its duration and peaks. */
 export interface Chosen {
@@ -77,12 +78,15 @@ export function AttachSheet({
     setError(null);
     setPicking(true);
     try {
-      const picked = await DocumentPicker.getDocumentAsync({
-        type: [...types],
-        // Copied, because a content:// URI handed straight to the uploader can
-        // be revoked the moment the picker closes.
-        copyToCacheDirectory: true,
-      });
+      // Android's window, not ours — see `system-ui.ts`.
+      const picked = await aroundSystemUi(() =>
+        DocumentPicker.getDocumentAsync({
+          type: [...types],
+          // Copied, because a content:// URI handed straight to the uploader
+          // can be revoked the moment the picker closes.
+          copyToCacheDirectory: true,
+        }),
+      );
       if (picked.canceled || !picked.assets?.length) return;
 
       const asset = picked.assets[0]!;
