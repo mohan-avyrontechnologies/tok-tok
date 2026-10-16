@@ -42,6 +42,23 @@
  * A number a person maintains is worse than one a machine derives. It is
  * better than one a machine derives wrongly.
  *
+ * ## Bump it with the build, never before it
+ *
+ * Stated as a rule because breaking it has now cost real days. The number
+ * went to 18 ahead of build 32, which was correct in itself — build 32 has a
+ * native change in it. What followed was not: twelve files of pure
+ * JavaScript were then published at runtime 18, where the only installed
+ * build in the world, build 31, could never be *offered* them. The phone
+ * reported itself up to date and was missing the fix for every bug it was
+ * being asked to test — a place-reminder control that was not there, a
+ * delete action that was not there — and each absence looked like a fresh
+ * bug rather than an undelivered one.
+ *
+ * So: the bump and the build go together, in that order, and nothing is
+ * published in between. If an update is pure JavaScript and works on the
+ * installed build, it belongs at the installed build's runtime. Back to 17
+ * for exactly that reason, until a native change actually needs an APK.
+ *
  * The rule it enforces is narrow and worth stating plainly. A debug build
  * run from Expo Go may fall back to the emulator's loopback alias, because
  * that is where a developer's API actually is. A build that produces an
