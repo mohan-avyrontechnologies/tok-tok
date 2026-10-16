@@ -35,9 +35,9 @@ from toktok.core import obligations as machine
 from toktok.core import task_triggers as triggers
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Obligation, ObligationEvent, Profile, Reminder
+from toktok.db.models import Obligation, ObligationEvent, Place, Profile, Reminder
 from toktok.logging import get_logger
-from toktok.modules.obligations.schemas import ViewItem, label_for, passes
+from toktok.modules.obligations.schemas import FenceOut, ViewItem, label_for, passes
 
 log = get_logger(__name__)
 
@@ -565,6 +565,51 @@ class ObligationService:
             raise ValidationError("That is not a suggestion.")
         return await self.apply(obligation, "dismissed", actor="person", actor_id=user_id)
 
+    async def fences(self, *, user_id: str) -> list[FenceOut]:
+        """The places worth watching, and which edges matter at each.
+
+        Only places with a live place-triggered task. A saved place nobody has
+        tied a reminder to is a label rather than a fence, and handing it to
+        the OS would cost battery for nothing — which matters more here than
+        usual, because the whole argument for OS geofencing over watching
+        positions is that it is nearly free.
+
+        One query and one pass. The grouping is done here rather than in SQL
+        because a place with both an arriving and a leaving task is one fence
+        with two interesting edges, and expressing that as a `GROUP BY` with
+        two conditional aggregates is harder to read than the loop.
+        """
+        rows = await self.db.execute(
+            select(Obligation.place_id, Obligation.trigger, Place)
+            .join(Place, Place.id == Obligation.place_id)
+            .where(
+                Obligation.owner_id == user_id,
+                Obligation.state.in_(tuple(machine.LIVE)),
+                Obligation.trigger.in_(("arrive", "leave")),
+            )
+        )
+
+        by_place: dict[str, FenceOut] = {}
+        for place_id, trigger, place in rows:
+            if place_id is None:
+                continue
+            fence = by_place.get(place_id)
+            if fence is None:
+                fence = FenceOut(
+                    place_id=place.id,
+                    label=place.label,
+                    latitude=place.latitude,
+                    longitude=place.longitude,
+                    radius_m=place.radius_m,
+                )
+                by_place[place_id] = fence
+            if trigger == "arrive":
+                fence.arrive = True
+            elif trigger == "leave":
+                fence.leave = True
+
+        return list(by_place.values())
+
     async def crossed(
         self, *, user_id: str, place_id: str, crossing: str, now: dt.datetime | None = None
     ) -> list[Obligation]:
@@ -824,6 +869,7 @@ class ObligationService:
             conversation_id=obligation.conversation_id,
             importance=obligation.importance,
             trigger=obligation.trigger,
+            place_id=obligation.place_id,
             place_text=obligation.place_text,
         )
 

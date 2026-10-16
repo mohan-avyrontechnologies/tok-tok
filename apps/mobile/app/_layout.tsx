@@ -26,6 +26,11 @@ import { loadPlayback } from '@/lib/playback-store';
 // a live share that works while the app is open and silently stops the
 // moment it is backgrounded.
 import '@/lib/location/live-share-task';
+// Same reason, same placement: Android loads this bundle to deliver a
+// geofence crossing, and a task defined behind a screen does not exist yet
+// when it looks. The symptom is a feature that works with the app open and
+// never fires when it is closed, which is the only case it is for.
+import '@/lib/location/place-fence-task';
 import { AlertsProvider } from '@/lib/alerts';
 import { AppLockProvider } from '@/lib/app-lock-context';
 import { AuthProvider, useAuth } from '@/lib/auth';

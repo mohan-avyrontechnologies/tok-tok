@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { components } from '@toktok/api-client';
 
 import { api } from './api';
+import { syncFences } from './location/place-fences';
 import type { ViewKey } from './obligation-views';
 
 export type ViewItem = components['schemas']['ViewItem'];
@@ -51,7 +52,10 @@ export interface ObligationFlow {
    * be able to fix *before* agreeing. A wrong `medical` caught here costs a
    * tap; caught at three in the morning it costs the feature.
    */
-  confirmTask: (item: ViewItem, fields?: { importance?: string }) => Promise<void>;
+  confirmTask: (
+    item: ViewItem,
+    fields?: { importance?: string; trigger?: string; place_id?: string | null },
+  ) => Promise<void>;
   detail: (id: string) => Promise<ObligationDetail | null>;
 }
 
@@ -142,7 +146,10 @@ export function useObligations(): ObligationFlow {
   );
 
   const confirmTask = useCallback(
-    async (item: ViewItem, fields: { importance?: string } = {}) => {
+    async (
+      item: ViewItem,
+      fields: { importance?: string; trigger?: string; place_id?: string | null } = {},
+    ) => {
       // A reminder set by hand is never a suggestion, so it can never be
       // confirmed. Refused rather than mapped onto something else.
       if (item.source === 'reminder') return;
@@ -157,6 +164,11 @@ export function useObligations(): ObligationFlow {
         return;
       }
       await refresh();
+      // A confirmation is one of the three moments the set of fences can
+      // change — the others are launch and coming back to the foreground.
+      // Syncing here rather than on a timer means a task confirmed at the
+      // kitchen table is already being watched for before the phone leaves.
+      void syncFences();
     },
     [refresh],
   );

@@ -28,6 +28,7 @@ from toktok.modules.obligations.schemas import (
     ConfirmTaskRequest,
     CrossingRequest,
     CrossingResponse,
+    FenceListResponse,
     ObligationEventOut,
     ObligationListResponse,
     ObligationOut,
@@ -275,6 +276,30 @@ async def update_obligation(
     )
     await _changed(sio, obligation, "updated", actor_id=user_id)
     return _out(obligation)
+
+
+@router.get(
+    "/fences",
+    response_model=FenceListResponse,
+    summary="Places this phone should watch",
+)
+async def list_fences(service: ServiceDep, user_id: CurrentUserId) -> FenceListResponse:
+    """The boundaries worth handing to Android's geofencing.
+
+    Declared before `/{obligation_id}` so the matcher cannot read "fences" as
+    an obligation id.
+
+    Computed on the server rather than assembled on the phone, because the
+    join is tasks-to-places and the phone has the tasks in five separate
+    lists. It would have to filter on state, filter on trigger, group by
+    place, and then look each place up — four chances to disagree with the
+    server about which fences exist, on the one decision where disagreeing
+    means a reminder that never fires.
+
+    An empty list is a normal answer and means "watch nothing": every place
+    reminder has been done, or none was ever set.
+    """
+    return FenceListResponse(fences=await service.fences(user_id=user_id))
 
 
 @router.post(

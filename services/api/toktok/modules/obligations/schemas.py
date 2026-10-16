@@ -279,6 +279,9 @@ class ViewItem(BaseModel):
     #: confirming four items from a meeting four round trips.
     importance: str = "normal"
     trigger: str = "none"
+    #: The saved place a trigger watches. On the row because the confirm card
+    #: has to show which place is chosen and offer a different one.
+    place_id: str | None = None
     #: In the words that were used, which is what makes it recognisable
     #: before any saved place has been matched to it.
     place_text: str | None = None
@@ -353,6 +356,34 @@ class ConfirmTaskRequest(BaseModel):
     trigger: str | None = None
     place_id: str | None = None
     place_text: Annotated[str, Field(max_length=200)] | None = None
+
+
+class FenceOut(BaseModel):
+    """A circle this phone should watch, because a task is waiting at it.
+
+    Sent to the phone so it can hand the boundary to Android's own geofencing,
+    which does the watching in the OS rather than in this app. Only places
+    with a live place-triggered task appear: a saved place nobody has tied a
+    reminder to is a label, not a fence, and registering it would cost battery
+    for nothing.
+    """
+
+    place_id: str
+    label: str
+    latitude: float
+    longitude: float
+    radius_m: int
+    #: Which edges matter here. A place can have an arriving task and a
+    #: leaving task at once, and the phone needs both registered — but a
+    #: place with only one wants only one reported.
+    arrive: bool = False
+    leave: bool = False
+
+
+class FenceListResponse(BaseModel):
+    """What to watch. An empty list is the normal answer and means stop."""
+
+    fences: list[FenceOut] = []
 
 
 class CrossingRequest(BaseModel):

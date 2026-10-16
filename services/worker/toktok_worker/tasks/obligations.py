@@ -116,6 +116,29 @@ OBLIGATION_CHANNEL = "obligations-v1"
 # remote payload — see `REMINDER_CATEGORY` in tasks/reminders.py.
 OBLIGATION_CATEGORY = "obligation-actions-v1"
 
+# Where an insistent task arrives instead.
+#
+# The reminder channel, which carries sixty seconds of alarm at
+# `IMPORTANCE_MAX` — the same one a reminder the person set themselves uses,
+# and the closest thing to "nag with the native alarm" that is actually
+# reliable.
+#
+# ## Why not the native ringer
+#
+# It was asked for, and the honest answer is that the mechanism it needs has
+# just been measured failing. Starting the native alarm from a push requires a
+# data-only message, and those are dropped by Samsung's battery manager for a
+# sleeping app *and* demoted by Firebase's own rule about high-priority
+# messages that never produce a visible notification. That is what made spoken
+# announcements silent for three days.
+#
+# A `notification` push on a loud channel goes through the path that is
+# proven: the system draws it and plays the channel's sound whether or not any
+# of this app can run. It is one sixty-second alarm rather than a loop the app
+# controls, and the loop is supplied by the sweep coming round again — every
+# five minutes for an important or medical task.
+NAGGING_ALARM_CHANNEL = "reminders-v3"
+
 #: What a nudge is titled, by why it is being sent. The title is the whole of
 #: what most people read, so it says what has happened rather than naming the
 #: product: "Due soon" is information, "Tok-Tok" is not.
@@ -140,6 +163,23 @@ def _title(nudge: Nudge) -> str:
             return f"{who} has not replied"
         return f"Waiting on {who}"
     return _TITLES.get(nudge.reason, "Tok-Tok")
+
+
+def _channel_for(nudge: Nudge) -> str:
+    """Which channel this nudge arrives on, and therefore how loud it is.
+
+    Only a firing task gets the alarm, and only an insistent one. Everything
+    else — a deadline approaching, an escalation, a nudge for an unanswered
+    question — is information rather than an interruption, and putting any of
+    it on sixty seconds of alarm would teach somebody to turn the channel off.
+    """
+    if nudge.reason != "nagging":
+        return OBLIGATION_CHANNEL
+    return (
+        NAGGING_ALARM_CHANNEL
+        if nudge.importance in ("important", "medical")
+        else OBLIGATION_CHANNEL
+    )
 
 
 def _body(nudge: Nudge) -> str:
@@ -268,7 +308,7 @@ async def _push_nudge(provider: PushProvider, redis: Redis, nudge: Nudge) -> Non
             "reason": nudge.reason,
             "categoryId": OBLIGATION_CATEGORY,
         },
-        channel=OBLIGATION_CHANNEL,
+        channel=_channel_for(nudge),
         tag=nudge.obligation_id,
     )
     await prune(result.invalid_tokens)

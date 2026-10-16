@@ -19,7 +19,7 @@
  * rendered — the same backend the web app uses, through the same generated
  * client.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -40,6 +40,8 @@ import { useObligations, useObligationsUi } from '@/lib/obligations';
 import { useSocketEvent } from '@/lib/socket';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { useReminders, type Reminder, type ReminderPreview } from '@/lib/reminders';
+import { useAppForeground } from '@/lib/foreground';
+import { syncFences } from '@/lib/location/place-fences';
 
 function formatDuration(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -55,6 +57,18 @@ export default function RemindersScreen() {
   // Which list this account gets. Null until the answer arrives, so the
   // seven chips are not drawn for a frame and then replaced.
   const fourViews = useObligationsUi();
+
+  // The set of fences changes when a task is confirmed, completed or
+  // cancelled, and the first two can happen on another device. Synced on
+  // mount and on every return to the app rather than on a timer: those are
+  // the moments the phone can learn something changed, and a timer would be
+  // a wake-up for a question whose answer is almost always "no change".
+  useEffect(() => {
+    void syncFences();
+  }, []);
+  useAppForeground(() => {
+    void syncFences();
+  });
   const obligations = useObligations();
 
   const buckets = {

@@ -43,6 +43,7 @@ import { Pressable, Text, View } from 'react-native';
 
 import { SUGGESTED } from '@/lib/obligation-views';
 import type { ObligationFlow, ViewItem } from '@/lib/obligations';
+import { usePlaces, type Place } from '@/lib/places';
 import {
   IMPORTANCE_EFFECTS,
   IMPORTANCE_LABELS,
@@ -50,11 +51,24 @@ import {
   importanceOf,
   type Importance,
 } from '@/lib/task-importance';
+import {
+  TRIGGERS,
+  canOffer,
+  needsPlace,
+  readyToConfirm,
+  triggerLabel,
+  triggerOf,
+  type Trigger,
+} from '@/lib/task-triggers';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 export function Suggestions({ flow }: { flow: ObligationFlow }) {
   const theme = useTheme();
   const items = flow.views.suggested ?? [];
+  // Fetched once for the section rather than per row. Four suggestions out of
+  // one meeting is four cards, and four identical requests for the same list
+  // of places would be three too many.
+  const places = usePlaces();
 
   // Nothing to decide, nothing on screen. No empty state, because an empty
   // state here would be a permanent explanation of a feature most people are
@@ -69,19 +83,42 @@ export function Suggestions({ flow }: { flow: ObligationFlow }) {
       <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{SUGGESTED.explain}</Text>
 
       {items.map((item) => (
-        <SuggestionRow key={item.id} item={item} flow={flow} />
+        <SuggestionRow key={item.id} item={item} flow={flow} places={places.places} />
       ))}
     </View>
   );
 }
 
-function SuggestionRow({ item, flow }: { item: ViewItem; flow: ObligationFlow }) {
+function SuggestionRow({
+  item,
+  flow,
+  places,
+}: {
+  item: ViewItem;
+  flow: ObligationFlow;
+  places: Place[];
+}) {
   const theme = useTheme();
   // What will be sent, starting from what the agent decided. Local to the
   // row, because changing it is part of confirming rather than a separate
   // edit: nothing is written until Confirm is pressed.
   const [importance, setImportance] = useState<Importance>(() => importanceOf(item.importance));
   const [picking, setPicking] = useState(false);
+
+  // What will remind them, and where. Starts from what the agent proposed,
+  // which for a recording is almost always nothing — the extraction fills in
+  // `where` as words when somebody said a place, and matching those words to
+  // a saved place is a decision for the person rather than the model.
+  const [trigger, setTrigger] = useState<Trigger>(() => triggerOf(item.trigger));
+  const [placeId, setPlaceId] = useState<string | null>(item.place_id ?? null);
+  const [choosingWhen, setChoosingWhen] = useState(false);
+
+  const hasDeadline = item.deadline_at !== null && item.deadline_at !== undefined;
+  const offered = TRIGGERS.filter((option) =>
+    canOffer(option, { placeCount: places.length, hasDeadline }),
+  );
+  const chosenPlace = places.find((place) => place.id === placeId) ?? null;
+  const sendable = readyToConfirm(trigger, { placeId, hasDeadline });
 
   return (
     <View
@@ -99,6 +136,141 @@ function SuggestionRow({ item, flow }: { item: ViewItem; flow: ObligationFlow })
           wrap into a second row and start to look like controls, and none of
           this is tappable. */}
       <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{contextOf(item)}</Text>
+
+      {/* When it should remind them. Collapsed to a badge like the importance
+          below it, and for the same reason: four suggestions out of one
+          meeting is four cards, and two expanded pickers on each would be a
+          settings screen rather than a list.
+
+          "No reminder" is the default, and it is the honest one. Most of what
+          this feature produces is a line in a list somebody reads tomorrow;
+          attaching a notification to every one by default would be the agent
+          choosing to interrupt on its own, which is what the gate exists to
+          prevent. */}
+      {choosingWhen ? (
+        <View style={{ gap: theme.space[2] }}>
+          {offered.map((option) => {
+            const on = option === trigger;
+            return (
+              <Pressable
+                key={option}
+                onPress={() => {
+                  setTrigger(option);
+                  // One saved place is not a choice. Picking it for them is
+                  // the difference between two taps and four, and being
+                  // wrong costs one more tap rather than a wrong reminder.
+                  if (needsPlace(option) && places.length === 1) {
+                    setPlaceId(places[0]!.id);
+                  }
+                  if (!needsPlace(option)) setPlaceId(null);
+                  setChoosingWhen(needsPlace(option) && places.length > 1);
+                }}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: on }}
+                style={{
+                  minHeight: 44,
+                  justifyContent: 'center',
+                  paddingHorizontal: theme.space[3],
+                  borderRadius: theme.radius.sm,
+                  borderWidth: 1.5,
+                  borderColor: on ? theme.color.accent : theme.color.rule,
+                  backgroundColor: on ? theme.color.surface : 'transparent',
+                }}
+              >
+                <Text
+                  style={[
+                    typeScale.body,
+                    {
+                      color: on ? theme.color.accent : theme.color.ink,
+                      fontWeight: on ? '600' : '400',
+                    },
+                  ]}
+                >
+                  {triggerLabel(option, null)}
+                </Text>
+              </Pressable>
+            );
+          })}
+
+          {/* Which place, only when there is more than one to choose from. */}
+          {needsPlace(trigger) && places.length > 1 && (
+            <View style={{ gap: theme.space[2] }}>
+              <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>
+                Which place
+              </Text>
+              {places.map((place) => {
+                const on = place.id === placeId;
+                return (
+                  <Pressable
+                    key={place.id}
+                    onPress={() => {
+                      setPlaceId(place.id);
+                      setChoosingWhen(false);
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: on }}
+                    style={{
+                      minHeight: 44,
+                      justifyContent: 'center',
+                      paddingHorizontal: theme.space[3],
+                      borderRadius: theme.radius.sm,
+                      borderWidth: 1.5,
+                      borderColor: on ? theme.color.accent : theme.color.rule,
+                    }}
+                  >
+                    <Text
+                      style={[
+                        typeScale.body,
+                        { color: on ? theme.color.accent : theme.color.ink },
+                      ]}
+                    >
+                      {place.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      ) : (
+        <Pressable
+          onPress={() => setChoosingWhen(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`Remind me: ${triggerLabel(
+            trigger,
+            chosenPlace?.label ?? null,
+          )}. Tap to change.`}
+          hitSlop={6}
+          style={{ alignSelf: 'flex-start' }}
+        >
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: theme.space[2],
+              paddingVertical: theme.space[1],
+              paddingHorizontal: theme.space[3],
+              borderRadius: theme.radius.sm,
+              borderWidth: 1,
+              borderColor: theme.color.rule,
+              backgroundColor: theme.color.surface,
+            }}
+          >
+            <Text style={[typeScale.caption, { color: theme.color.ink, fontWeight: '600' }]}>
+              {triggerLabel(trigger, chosenPlace?.label ?? null)}
+            </Text>
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>Change</Text>
+          </View>
+        </Pressable>
+      )}
+
+      {/* Only when a place trigger is chosen and nowhere has been saved. The
+          fix is on another screen, so it says which one. */}
+      {needsPlace(trigger) && places.length === 0 && (
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          Save a place first — Profile, under Saved places.
+        </Text>
+      )}
 
       {/* What it will do if confirmed, and the way to change it. Collapsed to
           one badge by default: three segmented buttons on every row would
@@ -181,10 +353,22 @@ function SuggestionRow({ item, flow }: { item: ViewItem; flow: ObligationFlow })
         <Choice
           label="Confirm"
           tone="accent"
-          // The chosen importance travels with the confirmation rather than
-          // as a separate edit, so there is no instant in which a confirmed
-          // task carries a label the person has just rejected.
-          onPress={() => void flow.confirmTask(item, { importance })}
+          // Everything chosen on the card travels with the confirmation
+          // rather than as separate edits, so there is no instant in which a
+          // confirmed task carries a label or a trigger somebody has just
+          // changed — and no window in which it is live with neither.
+          disabled={!sendable}
+          onPress={() =>
+            void flow.confirmTask(item, {
+              importance,
+              trigger,
+              // Sent explicitly as null when there is no place, so switching
+              // from "when I reach Home" back to "no reminder" clears the
+              // place rather than leaving it attached to a trigger that
+              // ignores it.
+              place_id: needsPlace(trigger) ? placeId : null,
+            })
+          }
         />
         <Choice
           label="Not a task"
@@ -241,10 +425,12 @@ function Choice({
   label,
   tone,
   onPress,
+  disabled = false,
 }: {
   label: string;
   tone: 'accent' | 'quiet';
   onPress: () => void;
+  disabled?: boolean;
 }) {
   const theme = useTheme();
   const accent = tone === 'accent';
@@ -252,10 +438,13 @@ function Choice({
   return (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled }}
       style={{
         flex: 1,
+        opacity: disabled ? 0.4 : 1,
         minHeight: 44,
         alignItems: 'center',
         justifyContent: 'center',

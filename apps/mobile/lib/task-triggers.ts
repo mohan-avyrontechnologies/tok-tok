@@ -1,0 +1,83 @@
+/**
+ * When a confirmed task should start reminding, as the confirm card offers it.
+ *
+ * The vocabulary mirrors `core/task_triggers.py`, deliberately as two small
+ * files rather than a shared package: what has to match across the two
+ * runtimes is the words, and a package for thirty lines buys indirection
+ * rather than safety. The same arrangement the categories and the obligation
+ * views already use.
+ */
+
+export type Trigger = 'none' | 'arrive' | 'leave' | 'time';
+
+export const TRIGGERS: readonly Trigger[] = ['none', 'arrive', 'leave', 'time'] as const;
+
+export const DEFAULT_TRIGGER: Trigger = 'none';
+
+/** Whichever triggers are meaningless without somewhere to happen. */
+export function needsPlace(trigger: Trigger): boolean {
+  return trigger === 'arrive' || trigger === 'leave';
+}
+
+/** Whatever arrived, as something this module knows. */
+export function triggerOf(raw: string | null | undefined): Trigger {
+  return TRIGGERS.includes(raw as Trigger) ? (raw as Trigger) : DEFAULT_TRIGGER;
+}
+
+/**
+ * What a chosen trigger says on the card, with the place named.
+ *
+ * The place's label rather than its id, and the label rather than "a place",
+ * because "When I reach Home" is checkable at a glance and "When I arrive"
+ * is not — somebody with a home and an office needs to see which one they
+ * just picked.
+ */
+export function triggerLabel(trigger: Trigger, placeLabel: string | null): string {
+  switch (trigger) {
+    case 'none':
+      return 'No reminder';
+    case 'arrive':
+      return placeLabel ? `When I reach ${placeLabel}` : 'When I arrive';
+    case 'leave':
+      return placeLabel ? `When I leave ${placeLabel}` : 'When I leave';
+    case 'time':
+      return 'At the time it is due';
+  }
+}
+
+/**
+ * Whether this trigger can be offered at all, given what is available.
+ *
+ * Two things can make an option impossible, and both are worth hiding rather
+ * than showing greyed out:
+ *
+ * - a place trigger with no saved places is a choice that leads nowhere, and
+ *   the fix is on a different screen;
+ * - a time trigger with no deadline has no time to fire at. The extraction
+ *   only sets one when somebody actually said a time, and inventing one here
+ *   would be inventing the deadline too.
+ */
+export function canOffer(
+  trigger: Trigger,
+  options: { placeCount: number; hasDeadline: boolean },
+): boolean {
+  if (needsPlace(trigger)) return options.placeCount > 0;
+  if (trigger === 'time') return options.hasDeadline;
+  return true;
+}
+
+/**
+ * Whether a choice is complete enough to send.
+ *
+ * Mirrors `is_ready_to_confirm` on the server, which refuses the same
+ * combinations — and the table refuses them too. Three checks of one rule,
+ * each for a different reason: this one decides whether to enable a button.
+ */
+export function readyToConfirm(
+  trigger: Trigger,
+  options: { placeId: string | null; hasDeadline: boolean },
+): boolean {
+  if (needsPlace(trigger)) return options.placeId !== null;
+  if (trigger === 'time') return options.hasDeadline;
+  return true;
+}

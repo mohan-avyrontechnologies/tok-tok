@@ -1706,6 +1706,65 @@
         "title": "EditMessageRequest",
         "type": "object"
       },
+      "FenceListResponse": {
+        "description": "What to watch. An empty list is the normal answer and means stop.",
+        "properties": {
+          "fences": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FenceOut"
+            },
+            "title": "Fences",
+            "type": "array"
+          }
+        },
+        "title": "FenceListResponse",
+        "type": "object"
+      },
+      "FenceOut": {
+        "description": "A circle this phone should watch, because a task is waiting at it.\n\nSent to the phone so it can hand the boundary to Android's own geofencing,\nwhich does the watching in the OS rather than in this app. Only places\nwith a live place-triggered task appear: a saved place nobody has tied a\nreminder to is a label, not a fence, and registering it would cost battery\nfor nothing.",
+        "properties": {
+          "arrive": {
+            "default": false,
+            "title": "Arrive",
+            "type": "boolean"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "leave": {
+            "default": false,
+            "title": "Leave",
+            "type": "boolean"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          },
+          "place_id": {
+            "title": "Place Id",
+            "type": "string"
+          },
+          "radius_m": {
+            "title": "Radius M",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "place_id",
+          "label",
+          "latitude",
+          "longitude",
+          "radius_m"
+        ],
+        "title": "FenceOut",
+        "type": "object"
+      },
       "ForgotPasswordRequest": {
         "additionalProperties": false,
         "description": "\"I cannot sign in.\" The only thing the server needs is where to write.\n\nNo password field, deliberately: somebody who knew their password would not\nbe here, and accepting one would invite a client to send the old one.",
@@ -5706,6 +5765,17 @@
             ],
             "title": "Other Party Name"
           },
+          "place_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Id"
+          },
           "place_text": {
             "anyOf": [
               {
@@ -9532,6 +9602,33 @@
           }
         ],
         "summary": "This phone arrived somewhere, or left",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/fences": {
+      "get": {
+        "description": "The boundaries worth handing to Android's geofencing.\n\nDeclared before `/{obligation_id}` so the matcher cannot read \"fences\" as\nan obligation id.\n\nComputed on the server rather than assembled on the phone, because the\njoin is tasks-to-places and the phone has the tasks in five separate\nlists. It would have to filter on state, filter on trigger, group by\nplace, and then look each place up — four chances to disagree with the\nserver about which fences exist, on the one decision where disagreeing\nmeans a reminder that never fires.\n\nAn empty list is a normal answer and means \"watch nothing\": every place\nreminder has been done, or none was ever set.",
+        "operationId": "list_fences_v1_obligations_fences_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FenceListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Places this phone should watch",
         "tags": [
           "obligations"
         ]

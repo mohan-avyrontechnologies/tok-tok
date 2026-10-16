@@ -120,6 +120,12 @@ class Nudge:
     #: Read off the recipient's own preferences by the sweep, so the delivery
     #: half does not need a second query to find out whether to stay quiet.
     notify_obligations: bool = True
+    #: How insistent this task is, which decides which channel it arrives on.
+    #:
+    #: Carried on the nudge rather than re-read by the worker, because the
+    #: worker has a `Nudge` and not a row — and because the channel decision
+    #: belongs with the decision that produced the nudge.
+    importance: str = "normal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -792,6 +798,7 @@ class ObligationEngine:
             # turned obligation nudges off should not start receiving them
             # because a task they assigned went late.
             notify_obligations=prefs.get(recipient, DEFAULT_PREFS).notify_obligations,
+            importance=obligation.importance,
         )
 
     async def _escalation(

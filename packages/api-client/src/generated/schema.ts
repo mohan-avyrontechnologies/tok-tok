@@ -1582,6 +1582,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/fences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Places this phone should watch
+         * @description The boundaries worth handing to Android's geofencing.
+         *
+         *     Declared before `/{obligation_id}` so the matcher cannot read "fences" as
+         *     an obligation id.
+         *
+         *     Computed on the server rather than assembled on the phone, because the
+         *     join is tasks-to-places and the phone has the tasks in five separate
+         *     lists. It would have to filter on state, filter on trigger, group by
+         *     place, and then look each place up — four chances to disagree with the
+         *     server about which fences exist, on the one decision where disagreeing
+         *     means a reminder that never fires.
+         *
+         *     An empty list is a normal answer and means "watch nothing": every place
+         *     reminder has been done, or none was ever set.
+         */
+        get: operations["list_fences_v1_obligations_fences_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/views": {
         parameters: {
             query?: never;
@@ -2735,6 +2768,49 @@ export interface components {
         EditMessageRequest: {
             /** Body */
             body: string;
+        };
+        /**
+         * FenceListResponse
+         * @description What to watch. An empty list is the normal answer and means stop.
+         */
+        FenceListResponse: {
+            /**
+             * Fences
+             * @default []
+             */
+            fences: components["schemas"]["FenceOut"][];
+        };
+        /**
+         * FenceOut
+         * @description A circle this phone should watch, because a task is waiting at it.
+         *
+         *     Sent to the phone so it can hand the boundary to Android's own geofencing,
+         *     which does the watching in the OS rather than in this app. Only places
+         *     with a live place-triggered task appear: a saved place nobody has tied a
+         *     reminder to is a label, not a fence, and registering it would cost battery
+         *     for nothing.
+         */
+        FenceOut: {
+            /**
+             * Arrive
+             * @default false
+             */
+            arrive: boolean;
+            /** Label */
+            label: string;
+            /** Latitude */
+            latitude: number;
+            /**
+             * Leave
+             * @default false
+             */
+            leave: boolean;
+            /** Longitude */
+            longitude: number;
+            /** Place Id */
+            place_id: string;
+            /** Radius M */
+            radius_m: number;
         };
         /**
          * ForgotPasswordRequest
@@ -4282,6 +4358,8 @@ export interface components {
             other_party_id?: string | null;
             /** Other Party Name */
             other_party_name?: string | null;
+            /** Place Id */
+            place_id?: string | null;
             /** Place Text */
             place_text?: string | null;
             /**
@@ -6977,6 +7055,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_fences_v1_obligations_fences_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FenceListResponse"];
                 };
             };
         };

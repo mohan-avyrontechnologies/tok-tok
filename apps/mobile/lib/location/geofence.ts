@@ -1,6 +1,36 @@
 /**
  * Deciding that somebody has arrived somewhere, or left it.
  *
+ * ## Most of this is not used, and that is worth knowing before reading it
+ *
+ * `Fix`, `Coordinates` and `metresBetween` are used — by `capture.ts` and by
+ * the live-share throttle. The presence machine below them is not:
+ * `presenceFor`, `advance`, `INITIAL_STATE`, `GeofenceState`,
+ * `GeofenceResult`, `GeofenceOptions`, `DEFAULT_OPTIONS` and
+ * `accuracyIsUsable` have no callers.
+ *
+ * They were written before the platform API had been read properly. Place
+ * triggers are handed to `Location.startGeofencingAsync`, which gives the
+ * circles to Android and lets the OS notice crossings using radios it is
+ * already using — nearly free, and it works with the app killed, which is the
+ * only case a place reminder is for. Watching positions ourselves to run the
+ * machine below would mean waking this app for every fix all day to answer a
+ * question the platform answers for nothing.
+ *
+ * The machine also cannot be layered on top of OS geofencing even as a
+ * filter, which is the thing I expected to be able to do: a geofence event
+ * carries the region that was crossed and *not* a position, so there is
+ * nothing for hysteresis or accuracy gating to be applied to.
+ *
+ * Left in place rather than deleted, as a decision for somebody rather than
+ * one taken quietly in a feature commit — it is two hundred lines and thirty
+ * tests, and if Android's geofencing turns out too noisy on the phones this
+ * ships to, this is what would replace it. Everything below the next heading
+ * describes that unused design, and the reasoning in it is still correct
+ * about the problem; it is only wrong about who solves it.
+ *
+ * ## The reasoning, which still holds
+ *
  * Pure — no native import, no clock, no storage. The platform tells us where
  * the phone is; everything about what that *means* is here, because it is the
  * part that can be got wrong in ways nobody notices until a reminder fires in
