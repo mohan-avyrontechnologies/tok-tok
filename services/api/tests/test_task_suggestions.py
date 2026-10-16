@@ -400,6 +400,8 @@ class TestEveryChangeTheAppEmitsCanBeBroadcast:
         "overdue",
         "abandoned",
         "unacknowledged",
+        # Off the list for good.
+        "deleted",
     )
 
     def test_each_one_validates(self) -> None:
@@ -426,6 +428,22 @@ class TestEveryChangeTheAppEmitsCanBeBroadcast:
 
     def test_the_three_that_broke_are_among_them(self) -> None:
         assert {"confirmed", "dismissed", "triggered"} <= set(self.EMITTED)
+
+    def test_and_the_fourth(self) -> None:
+        """`deleted` went the same way, and this list did not catch it.
+
+        Which is the honest verdict on two hand-maintained lists: the second
+        one only helps if whoever adds an event remembers to update it, and
+        that is the same memory the first list needed. So the real fix went
+        in with this test — `change` is now the named `ObligationChange`
+        everywhere it is passed, including the router's `_changed`, instead of
+        a bare `str`. A value missing from the list is a type error at the
+        call site now, which no amount of remembering is required for.
+
+        This test stays because it checks something typing cannot: that the
+        payload Pydantic actually builds accepts the value at runtime.
+        """
+        assert "deleted" in self.EMITTED
 
 
 class TestACommitmentNeedsNoDeadline:

@@ -325,24 +325,31 @@ class ReminderDuePayload(SocketPayload):
     recurring: bool
 
 
+#: What happened to a reminder.
+#:
+#: A named alias rather than an inline `Literal`, so that
+#: `broadcast_reminder_changed` can take *this* type instead of `str` and a
+#: value missing from the list becomes a type error at the call site rather
+#: than a 500 at runtime. See `ObligationChange`.
+ReminderChange = Literal[
+    "created",
+    "updated",
+    "snoozed",
+    "completed",
+    "cancelled",
+    "paused",
+    "resumed",
+    # Taken off the list for good, as opposed to `cancelled`, which stays
+    # visible under Done.
+    "deleted",
+]
+
+
 class ReminderChangedPayload(SocketPayload):
     """A reminder moved, on this device or another one."""
 
     reminder_id: str
-    change: Literal[
-        "created",
-        "updated",
-        "snoozed",
-        "completed",
-        "cancelled",
-        "paused",
-        "resumed",
-        # Taken off the list for good, as opposed to `cancelled`, which stays
-        # visible under Done. Added here at the same time as the operation
-        # rather than after a 500, which is what happened the first time this
-        # pattern caught me — see the note on `ObligationChangedPayload`.
-        "deleted",
-    ]
+    change: ReminderChange
 
 
 class ObligationDuePayload(SocketPayload):
@@ -383,6 +390,40 @@ class ObligationDuePayload(SocketPayload):
     counterparty: str | None = None
 
 
+#: What happened to an obligation.
+#:
+#: The machine's own vocabulary plus the two the engine reports for rows
+#: appearing and being corrected.
+#:
+#: A named alias, and both `broadcast_obligation_changed` and the router's
+#: `_changed` take it rather than `str`. That is the fix for the trap
+#: described on the payload below: while those took `str`, a value missing
+#: from this list was invisible to mypy and only failed when Pydantic
+#: validated the payload — inside the broadcast, after the work had
+#: committed. It is now a type error at the call site.
+ObligationChange = Literal[
+    "created",
+    "updated",
+    "accepted",
+    "promised",
+    "declined",
+    "completed",
+    "cancelled",
+    "reassigned",
+    "snoozed",
+    "due_soon",
+    "overdue",
+    "abandoned",
+    "unacknowledged",
+    # The confirmation gate and the nag loop.
+    "confirmed",
+    "dismissed",
+    "triggered",
+    # Off the list for good.
+    "deleted",
+]
+
+
 class ObligationChangedPayload(SocketPayload):
     """An obligation moved, here or on another device or by the sweep.
 
@@ -408,25 +449,7 @@ class ObligationChangedPayload(SocketPayload):
     """
 
     obligation_id: str
-    change: Literal[
-        "created",
-        "updated",
-        "accepted",
-        "promised",
-        "declined",
-        "completed",
-        "cancelled",
-        "reassigned",
-        "snoozed",
-        "due_soon",
-        "overdue",
-        "abandoned",
-        "unacknowledged",
-        # The confirmation gate and the nag loop.
-        "confirmed",
-        "dismissed",
-        "triggered",
-    ]
+    change: ObligationChange
     # Where it ended up, so a client can move the row between the four views
     # without refetching all of them.
     state: str

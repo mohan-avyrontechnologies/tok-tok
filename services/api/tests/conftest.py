@@ -281,8 +281,22 @@ async def second_device(client: AsyncClient) -> AsyncIterator[AsyncClient]:
 
     This is what "signs in on a second device" actually means: a different
     browser with no knowledge of the first one's session.
+
+    Built with the same settings override as `client`, and that is not a
+    detail. Without it this app honoured `TOKTOK_RUN_WORKER_IN_API`, which is
+    `true` in a normal development `.env` — so every test that signed in on a
+    second device started a real arq worker inside the test process. It polled
+    Redis, picked up whatever job the suite had enqueued, and opened its own
+    session; when the test ended the task was cancelled mid-transaction and
+    the connection sat `idle in transaction` holding locks. The next test's
+    `TRUNCATE` then blocked on it, which deadlocks the run against itself, and
+    in the luckier case the truncate landed *during* the following test and
+    deleted rows it had just written. The symptom was a `201` for a row that
+    was not in the database afterwards: a suite that failed in a different
+    place each time and never in the one that was wrong.
     """
-    app = create_app(sio=sio)
+    settings = get_settings().model_copy(update={"run_worker_in_api": False})
+    app = create_app(settings=settings, sio=sio)
     async with LifespanManager(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http:

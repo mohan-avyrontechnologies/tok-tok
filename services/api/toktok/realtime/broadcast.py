@@ -24,10 +24,12 @@ from toktok.realtime.events import (
     LocationUpdatedPayload,
     MessageNewPayload,
     MessageUpdatedPayload,
+    ObligationChange,
     ObligationChangedPayload,
     ObligationDuePayload,
     PresenceUpdatePayload,
     ReceiptUpdatePayload,
+    ReminderChange,
     ReminderChangedPayload,
     ReminderDuePayload,
     ServerEvent,
@@ -211,7 +213,11 @@ async def broadcast_reminder_due(
 
 
 async def broadcast_reminder_changed(
-    sio: socketio.AsyncServer, *, user_id: str, reminder_id: str, change: str
+    sio: socketio.AsyncServer,
+    *,
+    user_id: str,
+    reminder_id: str,
+    change: ReminderChange,
 ) -> None:
     """A reminder moved; any list this user has open is stale.
 
@@ -284,7 +290,7 @@ async def broadcast_obligation_changed(
     *,
     user_ids: list[str],
     obligation_id: str,
-    change: str,
+    change: ObligationChange,
     state: str,
 ) -> None:
     """An obligation moved; every list showing it is stale.

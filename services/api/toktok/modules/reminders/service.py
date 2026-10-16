@@ -574,8 +574,19 @@ class ReminderService:
 
         Idempotent. Deleting twice is one answer arriving twice, which happens
         with a double tap and is not an error.
+
+        The one read in this module that deliberately does not go through
+        `_owned`, because `_owned` excludes deleted rows and this is the one
+        operation whose subject may already be one. Routed through it, the
+        guard below was unreachable and the second tap got a 404 — an error on
+        the card for an operation that had in fact succeeded. Ownership is
+        still checked, which is the part `_owned` exists for.
         """
-        reminder = await self.load(reminder_id, user_id)
+        reminder = await self.db.scalar(
+            select(Reminder).where(Reminder.id == reminder_id, Reminder.user_id == user_id)
+        )
+        if reminder is None:
+            raise NotFoundError("That reminder no longer exists.")
         if reminder.deleted_at is None:
             reminder.deleted_at = dt.datetime.now(dt.UTC)
             await self.db.flush()

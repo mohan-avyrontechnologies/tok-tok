@@ -45,6 +45,7 @@ from toktok.modules.reminders.service import ReminderService
 from toktok.providers.interfaces import LlmProvider
 from toktok.providers.registry import get_llm_provider
 from toktok.realtime.broadcast import broadcast_obligation_changed
+from toktok.realtime.events import ObligationChange
 
 router = APIRouter(prefix="/obligations", tags=["obligations"])
 
@@ -81,7 +82,7 @@ def _audience(obligation: Obligation, *, actor_id: str | None = None) -> list[st
 async def _changed(
     sio: socketio.AsyncServer,
     obligation: Obligation,
-    change: str,
+    change: ObligationChange,
     *,
     actor_id: str | None = None,
 ) -> None:

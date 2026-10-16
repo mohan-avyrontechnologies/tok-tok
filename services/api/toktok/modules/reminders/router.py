@@ -246,10 +246,16 @@ async def delete_reminder(
     there about why the method does not match the noun.
     """
     reminder = await service.delete(reminder_id=reminder_id, user_id=user_id)
+    # `to_out`, like every other endpoint here, and built before the
+    # broadcast. `ReminderOut` carries three fields the row does not have —
+    # `recurrence`, `due_label`, `snoozed` — so validating the model directly
+    # off the ORM object raises, and raising *after* the delete committed is
+    # the worst shape available: the work is done and the caller sees a 500.
+    out = service.to_out(reminder)
     await broadcast_reminder_changed(
         sio, user_id=user_id, reminder_id=reminder.id, change="deleted"
     )
-    return ReminderOut.model_validate(reminder, from_attributes=True)
+    return out
 
 
 @router.delete(
