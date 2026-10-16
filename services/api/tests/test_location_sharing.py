@@ -20,6 +20,7 @@ real conversation, because that is the layer the bug lived at.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import pytest
@@ -161,7 +162,17 @@ class TestSharingLive:
         published = await client.post(
             f"/v1/location/shares/{share_id}/points",
             headers=auth_headers(abhilash),
-            json={"latitude": 17.386, "longitude": 78.487, "accuracy_m": 20.0},
+            # `recorded_at` is required and the phone sends it: a point can sit
+            # in the queue for minutes before it uploads, so the moment it was
+            # taken is the point's own fact and not the moment it arrived.
+            # This test predated the field and had been failing ever since,
+            # unseen because the integration suite skips without Docker.
+            json={
+                "latitude": 17.386,
+                "longitude": 78.487,
+                "accuracy_m": 20.0,
+                "recorded_at": dt.datetime.now(dt.UTC).isoformat(),
+            },
         )
 
         assert published.status_code == 200, published.text

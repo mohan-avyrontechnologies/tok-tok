@@ -396,7 +396,16 @@ class TestAMeetingBecomesObligations:
         assert len(created) == 3
         assert {o.owner_id for o in created} == {p["user"]["id"] for p in people.values()}
         assert all(o.source_kind == "recording" for o in created)
-        assert all(o.state == "waiting_for_response" for o in created)
+        # `suggested`, not `waiting_for_response`.
+        #
+        # This assertion used to read `waiting_for_response`, which was right
+        # when a recording's action items became obligations directly. They go
+        # through the confirmation gate now: the model proposes, the person
+        # confirms, and only then does anything remind anybody. Nothing is
+        # scheduled for a suggestion, which is the property that makes the
+        # gate worth having and is asserted here rather than assumed.
+        assert all(o.state == "suggested" for o in created)
+        assert all(o.next_reminder_at is None for o in created)
         # Each one is answerable on its own — the independence that makes this
         # worth more than three lines of summary text.
         assert len({o.id for o in created}) == 3
@@ -462,7 +471,8 @@ class TestAMeetingBecomesObligations:
         assert created[0].owner_id == owner["user"]["id"]
         assert created[0].assigner_id is None
         assert created[0].kind == "promise"
-        assert created[0].state == "accepted"
+        # A suggestion until the owner confirms it; see the note above.
+        assert created[0].state == "suggested"
 
     async def test_a_stranger_cannot_be_given_work_by_a_transcript(
         self, client: AsyncClient
@@ -512,10 +522,15 @@ class TestAMeetingBecomesObligations:
 
         assert created[0].deadline_at is not None
         assert created[0].deadline_text == "Friday at 5"
-        # With a deadline it is a promise that is actually remindable, which is
-        # the whole reason `due_at` was added beside the words.
-        assert created[0].state == "promised"
-        assert created[0].next_reminder_at is not None
+        # The deadline is kept on the suggestion, which is the whole reason
+        # `due_at` was added beside the words — the confirm card shows "by
+        # Friday at 5" instead of asking somebody to type it again.
+        #
+        # But nothing is scheduled yet. A suggestion that already had a
+        # `next_reminder_at` would nag about a task nobody had agreed to,
+        # which is the one outcome the gate exists to prevent.
+        assert created[0].state == "suggested"
+        assert created[0].next_reminder_at is None
 
 
 async def db_state(obligation_id: str) -> str:

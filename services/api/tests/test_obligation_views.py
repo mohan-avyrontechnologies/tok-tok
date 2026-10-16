@@ -472,7 +472,9 @@ class TestTheRoutesDoNotCollide:
         response = await client.get("/v1/obligations/views", headers=auth_headers(b))
 
         assert response.status_code == 200
-        assert set(response.json()) == {"today", "mine", "theirs", "done"}
+        # Five views now: `suggested` is the confirmation gate, and it is
+        # first because it is the one view that asks something of the reader.
+        assert set(response.json()) == {"suggested", "today", "mine", "theirs", "done"}
 
 
 @pytest.mark.integration
