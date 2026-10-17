@@ -42,8 +42,14 @@ import {
   formatTime,
   highestSeq,
   mergeMessages,
+  nothingLoaded,
   otherMember,
+  resolve,
+  shownFor,
+  writeLoaded,
   type ConversationSummary,
+  type Loaded,
+  type Next,
   type PendingMessage,
 } from '@/lib/chat';
 import { useAppForeground } from '@/lib/foreground';
@@ -69,13 +75,42 @@ export default function Thread() {
   const { emit, state, epoch } = useSocket();
   const { id } = useLocalSearchParams<{ id: string }>();
 
-  const [conversation, setConversation] = useState<ConversationSummary | null>(null);
-  const [messages, setMessages] = useState<PendingMessage[]>([]);
-  const [loading, setLoading] = useState(true);
+  /**
+   * Everything loaded for one conversation, tagged with which one.
+   *
+   * ## Why the tag exists
+   *
+   * This screen is **not remounted** when you open a different chat. It is a
+   * route in the tab navigator — `<Tabs.Screen name="thread/[id]" />` in
+   * `(app)/_layout.tsx` — and a tab navigator keeps its screens mounted. So
+   * `router.push` to another thread changes the `id` param on the *same*
+   * component instance, with all of its state intact.
+   *
+   * The state was a bare `messages` array and `load()` merged each page into
+   * it. Opening a second chat therefore merged that chat's page into the
+   * first chat's messages, and the busiest conversation dominated every
+   * thread: three different chats all showing the same eighty-seven
+   * messages, while the chat list — a different screen, correctly remounted
+   * — showed three correct previews. The read ticks differed per chat
+   * because the conversation summary *was* replaced wholesale; only the
+   * message list was merged.
+   *
+   * Keyed rather than cleared in an effect, because an effect runs after the
+   * render: a reset there still paints the previous conversation's messages
+   * for one frame. Derived from the tag, there is no such frame.
+   */
+  const [loaded, setLoaded] = useState<Loaded>(() => nothingLoaded(id));
+  const [fetching, setFetching] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
   const [peerTyping, setPeerTyping] = useState(false);
-  const [assistOn, setAssistOn] = useState(false);
+  /**
+   * The assist switch while a tap is in flight, else null for "whatever the
+   * server last said" — which lives on the conversation summary and so
+   * resets itself when the conversation changes. An optimistic `boolean`
+   * here kept the previous chat's answer for a frame: the same class of bug
+   * as the messages, one control smaller.
+   */
+  const [assistPending, setAssistPending] = useState<boolean | null>(null);
   /**
    * The message currently being corrected, held here rather than in the
    * composer because the long-press that starts an edit happens in a bubble and
@@ -96,6 +131,94 @@ export default function Thread() {
   const [uploading, setUploading] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
+  const [online, setOnline] = useState<boolean | undefined>(undefined);
+  const [speaking, setSpeaking] = useState(false);
+
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readSent = useRef(0);
+
+  /**
+   * What this render shows: the loaded data, but only when it belongs here.
+   *
+   * The line that fixes the bug. Everything below reads `messages`,
+   * `conversation` and `hasMore` from this, so a conversation whose page has
+   * not arrived yet shows nothing rather than somebody else's words.
+   */
+  const shown = shownFor(loaded, id);
+  const { conversation, messages, hasMore } = shown;
+  // Skeletons until this conversation has something, rather than an empty
+  // thread: switching chats must not read as "no messages here".
+  const loading = loaded.for !== id || (fetching && messages.length === 0);
+  const assistOn = assistPending ?? Boolean(conversation?.assist_enabled);
+
+  /**
+   * Which conversation is on screen *now*, for code about to apply something
+   * it asked for earlier.
+   *
+   * A request started in one chat can resolve after another is open — the
+   * fetch does not know you moved. Without this, a slow page for the chat
+   * you just left would land tagged with that chat and blank the thread you
+   * are looking at until its own request arrived.
+   */
+  const live = useRef(id);
+  useEffect(() => {
+    live.current = id;
+  }, [id]);
+
+  /**
+   * Change this conversation's loaded state, ignoring anything for another.
+   *
+   * `forId` is the conversation the caller was looking at when it started,
+   * captured in its closure. Two things are refused: a change for a chat
+   * that is no longer open, and a change applied on top of a different
+   * chat's data — the second starts from nothing instead, which is what
+   * merging across conversations should always have done.
+   */
+  const writeFor = useCallback((forId: string, change: (prev: Loaded) => Partial<Loaded>) => {
+    setLoaded((prev) => {
+      if (forId !== live.current) return prev;
+      return writeLoaded(prev, forId, change);
+    });
+  }, []);
+
+  // Same signatures the plain `useState` setters had, so every call site
+  // below reads as it did — and now cannot write to the wrong conversation.
+  const setMessages = useCallback(
+    (next: Next<PendingMessage[]>) =>
+      writeFor(id, (prev) => ({ messages: resolve(next, prev.messages) })),
+    [id, writeFor],
+  );
+  const setConversation = useCallback(
+    (next: Next<ConversationSummary | null>) =>
+      writeFor(id, (prev) => ({ conversation: resolve(next, prev.conversation) })),
+    [id, writeFor],
+  );
+  const setHasMore = useCallback(
+    (next: Next<boolean>) => writeFor(id, (prev) => ({ hasMore: resolve(next, prev.hasMore) })),
+    [id, writeFor],
+  );
+
+  /**
+   * Everything else that belongs to one conversation and not the next.
+   *
+   * An effect is right for these, unlike for the messages: none can be acted
+   * on before it runs, and none of them was being *shown* wrongly. `editing`
+   * is the one that matters — a half-finished edit carried into another chat
+   * would `PATCH` a message you are no longer looking at.
+   */
+  useEffect(() => {
+    setEditing(null);
+    setPeerTyping(false);
+    setSendError(null);
+    setOnline(undefined);
+    setAssistPending(null);
+    setAttaching(false);
+    setSharingLocation(false);
+    // Which sequence has been reported read. Per conversation: carrying a
+    // high number into a quieter chat would mark nothing read there.
+    readSent.current = 0;
+  }, [id]);
+
   /**
    * Flip the switch, showing the new state immediately.
    *
@@ -106,23 +229,18 @@ export default function Thread() {
    */
   const toggleAssist = useCallback(async () => {
     const next = !assistOn;
-    setAssistOn(next);
+    setAssistPending(next);
     try {
       const result = await api.PUT('/v1/conversations/{conversation_id}/assist', {
         params: { path: { conversation_id: id } },
         body: { enabled: next },
       });
-      if (result.data) setAssistOn(Boolean(result.data.assist_enabled));
-      else setAssistOn(!next);
+      if (result.data) setAssistPending(Boolean(result.data.assist_enabled));
+      else setAssistPending(!next);
     } catch {
-      setAssistOn(!next);
+      setAssistPending(!next);
     }
   }, [assistOn, id]);
-  const [online, setOnline] = useState<boolean | undefined>(undefined);
-  const [speaking, setSpeaking] = useState(false);
-
-  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const readSent = useRef(0);
 
   const viewerId = user?.id ?? '';
   const title = conversation ? conversationTitle(conversation, viewerId) : '';
@@ -140,11 +258,12 @@ export default function Thread() {
       ]);
       if (details.data) {
         const summary = details.data as ConversationSummary;
-        setConversation(summary);
         // The server resolves the three-valued column into a yes or a no,
-        // so this is what is actually happening rather than what was
-        // stored — a direct chat with NULL reads as on.
-        setAssistOn(Boolean(summary.assist_enabled));
+        // so the summary says what is actually happening rather than what
+        // was stored — a direct chat with NULL reads as on — and `assistOn`
+        // is derived from it rather than copied into a second state that
+        // could disagree.
+        setConversation(summary);
       }
       if (page.data) {
         setMessages((current) => mergeMessages(current, page.data.messages as PendingMessage[]));
@@ -153,7 +272,7 @@ export default function Thread() {
     } catch {
       // Keep whatever is already rendered rather than blanking the thread.
     } finally {
-      setLoading(false);
+      setFetching(false);
     }
   }, [id]);
 

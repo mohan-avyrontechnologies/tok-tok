@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -302,6 +303,172 @@ class TestSync:
         body = response.json()
         assert [m["seq"] for m in body["messages"]] == [2, 3]
         assert body["has_more"] is True
+
+
+class TestEachPageIsOneConversation:
+    """Checked because the alternative explanation had to be ruled out.
+
+    Three chats on a phone all showed the same conversation's messages. That
+    is either a client reusing state or a server answering with the wrong
+    rows, and the two are indistinguishable from the screen — so this pins
+    the server end rather than reasoning about it from the query.
+
+    The cause turned out to be the client: the thread screen is a tab route
+    and so is never remounted, and it merged each page into the array it
+    already held. These stay anyway. "The server is obviously fine" is what
+    anybody would have said about the fence endpoint that was returning 404
+    for two days.
+    """
+
+    async def test_two_conversations_do_not_share_their_messages(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        abhilash, _uday, with_uday = await two_people(client, second_device)
+        hari = await register(second_device, email="hari@example.com", display_name="Hari")
+        with_hari = (await open_direct(client, abhilash, hari["user"]["id"]))["id"]
+
+        for i in range(1, 4):
+            await send(client, abhilash, with_hari, f"hari {i}")
+        await send(client, abhilash, with_uday, "uday only")
+
+        busy = await client.get(
+            f"/v1/conversations/{with_hari}/messages", headers=auth_headers(abhilash)
+        )
+        quiet = await client.get(
+            f"/v1/conversations/{with_uday}/messages", headers=auth_headers(abhilash)
+        )
+
+        assert [m["body"] for m in busy.json()["messages"]] == ["hari 1", "hari 2", "hari 3"]
+        assert [m["body"] for m in quiet.json()["messages"]] == ["uday only"]
+        # And every row says which conversation it is from, which is what
+        # lets the client's socket handlers and its state refuse the rest.
+        for message in quiet.json()["messages"]:
+            assert message["conversation_id"] == with_uday
+
+    async def test_the_sequence_numbers_are_per_conversation(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """Which is why a client must never merge two of them by `seq`.
+
+        Both conversations start at 1. A client holding one array keyed on
+        sequence has two different messages claiming the same place in it.
+        """
+        abhilash, _uday, with_uday = await two_people(client, second_device)
+        hari = await register(second_device, email="hari2@example.com", display_name="Hari")
+        with_hari = (await open_direct(client, abhilash, hari["user"]["id"]))["id"]
+
+        first = await send(client, abhilash, with_hari, "hello Hari")
+        second = await send(client, abhilash, with_uday, "hello Uday")
+
+        assert first.json()["seq"] == 1
+        assert second.json()["seq"] == 1
+
+    async def test_the_last_seq_is_the_asked_for_conversation_s(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The watermark the read ticks are drawn from.
+
+        This one *was* right, which is why the ticks differed per chat while
+        the messages did not — the detail that identified the bug as the
+        client's message list rather than anything here.
+        """
+        abhilash, _uday, with_uday = await two_people(client, second_device)
+        hari = await register(second_device, email="hari3@example.com", display_name="Hari")
+        with_hari = (await open_direct(client, abhilash, hari["user"]["id"]))["id"]
+        for i in range(5):
+            await send(client, abhilash, with_hari, f"hari {i}")
+        await send(client, abhilash, with_uday, "uday")
+
+        quiet = await client.get(
+            f"/v1/conversations/{with_uday}/messages", headers=auth_headers(abhilash)
+        )
+
+        assert quiet.json()["conversation_last_seq"] == 1
+
+    async def test_a_conversation_you_are_not_in_is_not_readable(
+        self, client: AsyncClient, second_device: AsyncClient
+    ) -> None:
+        """The other way this symptom could have been caused, and worse.
+
+        A thread showing somebody else's messages is a bug. A thread showing
+        them from a conversation the reader is not a member of is a leak.
+        """
+        _abhilash, uday, _with_uday = await two_people(client, second_device)
+        outsider = await register(second_device, email="nosy@example.com", display_name="Nosy")
+        theirs = await open_direct(client, _abhilash, uday["user"]["id"])
+
+        response = await second_device.get(
+            f"/v1/conversations/{theirs['id']}/messages", headers=auth_headers(outsider)
+        )
+
+        assert response.status_code in (403, 404)
+
+
+class TestNeitherClientMergesTwoConversations:
+    """The bug was in the clients, so this is where it is pinned.
+
+    Both thread views are long-lived components that are **not** remounted
+    when another chat is opened: the phone's is a route in the tab navigator,
+    the web's is one element in one place in the tree with a changing prop.
+    Both held a bare array of messages and merged each page into it, so
+    opening a second chat merged that page into the first chat's messages and
+    the busiest conversation dominated every thread.
+
+    Read from Python because the web app has no test runner — the same
+    arrangement `test_transcript_language.py` uses, and the reason it exists:
+    a rule that has to hold in two codebases is checked from the one place
+    that can see both.
+    """
+
+    MOBILE = (
+        Path(__file__).resolve().parents[3]
+        / "apps"
+        / "mobile"
+        / "app"
+        / "(app)"
+        / "thread"
+        / "[id].tsx"
+    )
+    WEB = (
+        Path(__file__).resolve().parents[3]
+        / "apps"
+        / "web"
+        / "components"
+        / "chat"
+        / "thread.tsx"
+    )
+
+    def test_both_render_from_the_tagged_view(self) -> None:
+        for path in (self.MOBILE, self.WEB):
+            source = path.read_text(encoding="utf-8")
+            assert "shownFor(loaded," in source, (
+                f"{path.name} renders from raw state again, which is the bug"
+            )
+
+    def test_neither_holds_an_untagged_message_list(self) -> None:
+        """A `useState<PendingMessage[]>` here is the bug by definition."""
+        for path in (self.MOBILE, self.WEB):
+            source = path.read_text(encoding="utf-8")
+            assert "useState<PendingMessage[]>" not in source, (
+                f"{path.name} holds a message list with no conversation on it"
+            )
+
+    def test_both_libraries_carry_the_rule(self) -> None:
+        """Two copies, deliberately, and each says so.
+
+        `mergeMessages` has been duplicated between the clients since the
+        beginning — the cost of that arrangement is that a fix has to be made
+        twice, and this is what notices when it was only made once.
+        """
+        root = Path(__file__).resolve().parents[3] / "apps"
+        for path in (root / "mobile" / "lib" / "chat.ts", root / "web" / "lib" / "chat.ts"):
+            source = path.read_text(encoding="utf-8")
+            for name in (
+                "export interface Loaded",
+                "export function shownFor",
+                "export function writeLoaded",
+            ):
+                assert name in source, f"{path.parts[-3]}/{path.name} is missing {name}"
 
 
 class TestReadState:

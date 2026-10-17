@@ -18,8 +18,12 @@ import {
   formatTime,
   highestSeq,
   mergeMessages,
+  nothingLoaded,
   readBy,
+  shownFor,
+  writeLoaded,
   type ConversationSummary,
+  type Loaded,
   type PendingMessage,
 } from "@/lib/chat";
 import { CategoryLabel } from "@/components/chat/category-label";
@@ -53,7 +57,15 @@ export function Thread({
   // the message: the sender's words are unchanged for everyone else.
   const [translations, setTranslations] = useState<Record<string, string>>({});
 
-  const [messages, setMessages] = useState<PendingMessage[]>([]);
+  /**
+   * The loaded messages, tagged with the conversation they are from.
+   *
+   * This component is not remounted when another chat is selected — it is
+   * the same instance with a different `conversation` prop — so an untagged
+   * array here is the previous chat's messages waiting to be merged into the
+   * next one's. See `Loaded` in `lib/chat.ts`.
+   */
+  const [loaded, setLoaded] = useState<Loaded>(() => nothingLoaded(conversation.id));
   const [error, setError] = useState<string | null>(null);
   const [typingUsers, setTypingUsers] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -62,6 +74,26 @@ export function Thread({
   const typingSentAt = useRef(0);
   const conversationId = conversation.id;
   const viewerId = user?.id ?? "";
+
+  /** What this render may show: nothing, until this chat's page arrives. */
+  const messages = shownFor(loaded, conversationId).messages;
+
+  /**
+   * Change this conversation's messages, ignoring anything for another.
+   *
+   * Same signature `setMessages` had, so the call sites below read as they
+   * did — and now cannot write into the wrong conversation.
+   */
+  const setMessages = useCallback(
+    (update: (current: PendingMessage[]) => PendingMessage[]) => {
+      setLoaded((prev) =>
+        writeLoaded(prev, conversationId, (base) => ({
+          messages: update(base.messages),
+        })),
+      );
+    },
+    [conversationId],
+  );
 
   const members = useMemo(
     () => Object.fromEntries(conversation.members.map((m) => [m.user_id, m])),

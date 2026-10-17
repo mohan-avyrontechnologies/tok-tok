@@ -19,6 +19,66 @@ export interface PendingMessage extends Message {
 }
 
 /**
+ * Everything a thread has loaded for one conversation, tagged with which.
+ *
+ * ## Why the tag is not optional
+ *
+ * `<Thread conversation={selected} />` sits in one place in the tree, so
+ * selecting another chat does **not** remount it — React reuses the instance
+ * and every piece of its state survives, with one prop changed. State that
+ * does not say which conversation it belongs to is therefore state that will
+ * eventually be shown under the wrong one.
+ *
+ * Which happened. The thread held a bare array and merged each page into it,
+ * so opening a second chat merged that page into the first chat's messages
+ * and the busiest conversation dominated every thread opened after it. It
+ * was reported on the phone, whose thread screen is a tab route and has the
+ * same shape for a different reason; this half had the same defect waiting.
+ *
+ * Kept in step with `apps/mobile/lib/chat.ts`, which carries the same four
+ * functions. Two copies of one rule is the standing arrangement for this
+ * module — see `mergeMessages` below — and the cost of it is exactly this:
+ * a fix has to be made twice.
+ */
+export interface Loaded {
+  /** The conversation id this data is about. The point of the whole type. */
+  for: string;
+  messages: PendingMessage[];
+}
+
+/** A conversation with nothing fetched for it yet. */
+export function nothingLoaded(forId: string): Loaded {
+  return { for: forId, messages: [] };
+}
+
+/**
+ * What a view showing `id` may render out of `loaded`.
+ *
+ * Nothing, when the data is about another conversation. Derived rather than
+ * cleared in an effect, because an effect runs after the render — a reset
+ * there still paints the previous conversation's messages for one frame,
+ * which is long enough to read.
+ */
+export function shownFor(loaded: Loaded, id: string): Loaded {
+  return loaded.for === id ? loaded : nothingLoaded(id);
+}
+
+/**
+ * Apply a change belonging to `forId`.
+ *
+ * When the held data is about a different conversation the change starts
+ * from nothing rather than being merged on top of it.
+ */
+export function writeLoaded(
+  prev: Loaded,
+  forId: string,
+  change: (base: Loaded) => Partial<Loaded>,
+): Loaded {
+  const base = prev.for === forId ? prev : nothingLoaded(forId);
+  return { ...base, ...change(base) };
+}
+
+/**
  * Merge incoming messages into a list, keyed by id.
  *
  * Keyed by id rather than seq because an optimistic message has no seq yet —

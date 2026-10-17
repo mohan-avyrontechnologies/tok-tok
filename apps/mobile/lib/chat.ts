@@ -23,6 +23,73 @@ export interface PendingMessage extends Message {
 }
 
 /**
+ * Everything a thread has loaded for one conversation, tagged with which.
+ *
+ * ## Why the tag is not optional
+ *
+ * The thread screen is a route in the tab navigator, so it is **not
+ * remounted** when a different chat is opened — `router.push` changes the
+ * `id` param on the same component instance and every piece of its state
+ * survives. State that does not say which conversation it belongs to is
+ * therefore state that will eventually be shown under the wrong one.
+ *
+ * That is not hypothetical. The thread held a bare array and merged each
+ * page into it, so opening a second chat merged that page into the first
+ * chat's messages: three different chats all showed the same eighty-seven
+ * messages from the busiest of them, while the chat list — a screen that
+ * *is* remounted — showed three correct previews.
+ */
+export interface Loaded {
+  /** The conversation id this data is about. The point of the whole type. */
+  for: string;
+  conversation: ConversationSummary | null;
+  messages: PendingMessage[];
+  hasMore: boolean;
+}
+
+/** A conversation with nothing fetched for it yet. */
+export function nothingLoaded(forId: string): Loaded {
+  return { for: forId, conversation: null, messages: [], hasMore: false };
+}
+
+/**
+ * What a screen showing `id` may render out of `loaded`.
+ *
+ * Nothing, when the data is about another conversation. Derived rather than
+ * reset in an effect, because an effect runs after the render — a reset
+ * there still paints the previous conversation's messages for one frame,
+ * which is long enough to read and exactly the bug.
+ */
+export function shownFor(loaded: Loaded, id: string): Loaded {
+  return loaded.for === id ? loaded : nothingLoaded(id);
+}
+
+/**
+ * Apply a change belonging to `forId`.
+ *
+ * When the held data is about a different conversation the change starts
+ * from nothing instead of being merged on top — which is what merging
+ * across conversations should always have done. The caller is responsible
+ * for not applying changes for a chat that has been left; see `writeFor` in
+ * the thread screen.
+ */
+export function writeLoaded(
+  prev: Loaded,
+  forId: string,
+  change: (base: Loaded) => Partial<Loaded>,
+): Loaded {
+  const base = prev.for === forId ? prev : nothingLoaded(forId);
+  return { ...base, ...change(base) };
+}
+
+/** What React's state setters accept: a value, or a function of the old one. */
+export type Next<T> = T | ((current: T) => T);
+
+export function resolve<T>(next: Next<T>, current: T): T {
+  return typeof next === 'function' ? (next as (current: T) => T)(current) : next;
+}
+
+/**
  * Merge incoming messages into a list, keyed by id.
  *
  * Keyed by id rather than seq because an optimistic message has no seq yet —
