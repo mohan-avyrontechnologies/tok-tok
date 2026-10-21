@@ -28,6 +28,7 @@
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 
+import { usePlaceConsent } from '@/components/location/place-consent';
 import { Button } from '@/components/ui';
 import { forgetWarning, PLACE_KINDS, usePlaces, type Place, type PlaceKind } from '@/lib/places';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -35,6 +36,7 @@ import { useTheme, type as typeScale } from '@/lib/theme';
 export function PlacesSettings() {
   const theme = useTheme();
   const flow = usePlaces();
+  const consent = usePlaceConsent();
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
 
@@ -53,6 +55,39 @@ export function PlacesSettings() {
         Tie a task to a place and Tok-Tok reminds you when you get there or leave. Save a place
         while you are standing in it — it records where this phone is right now.
       </Text>
+
+      {consent.element}
+
+      {/* The missing sentence.
+
+          This screen said "Home · Within 150 m · 1 waiting here" while the
+          phone was watching nothing at all, because background location had
+          never been granted and nothing in this half of the app had ever
+          asked for it. Every word was true and the thing a reader took from
+          them was false. A place that cannot be watched has to say so where
+          the place is, which is here. */}
+      {!consent.watching && flow.places.length > 0 && (
+        <Pressable
+          onPress={() => consent.ask()}
+          accessibilityRole="button"
+          accessibilityLabel="Allow location all the time, so place reminders can fire"
+          style={{
+            gap: theme.space[1],
+            padding: theme.space[3],
+            borderRadius: theme.radius.sm,
+            backgroundColor: theme.color.accentWash,
+          }}
+        >
+          <Text style={[typeScale.body, { color: theme.color.ink }]}>
+            Place reminders are not running
+          </Text>
+          <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>
+            {consent.grant === 'whenInUse'
+              ? 'Tok-Tok can only watch a place if location is allowed all the time. Tap to allow it.'
+              : 'Tok-Tok needs your location to watch a place. Tap to allow it.'}
+          </Text>
+        </Pressable>
+      )}
 
       {flow.loading ? (
         <ActivityIndicator size="small" color={theme.color.inkSoft} />

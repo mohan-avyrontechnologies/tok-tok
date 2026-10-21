@@ -30,6 +30,7 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
+import { usePlaceConsent } from '@/components/location/place-consent';
 import type { ObligationFlow, ViewItem } from '@/lib/obligations';
 import type { PlacesFlow } from '@/lib/places';
 import {
@@ -62,6 +63,10 @@ export function RemindWhere({
   places: PlacesFlow;
 }) {
   const theme = useTheme();
+  // A place trigger is the one thing in this app that needs location *all the
+  // time*, and until now nothing in this path asked for it. See
+  // `place-consent.tsx`: the reminder was unreachable by construction.
+  const consent = usePlaceConsent();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
@@ -113,11 +118,23 @@ export function RemindWhere({
     if (why === null) {
       setOpen(false);
       setPending(null);
+      // Saved first, then the permission. In that order deliberately: if the
+      // ask is declined the trigger is still recorded, the row says what it
+      // is waiting for, and the line below says why nothing will happen yet.
+      // Asking first and refusing to save would lose the decision as well as
+      // the permission.
+      if (needsPlace(option) && !consent.watching) consent.ask();
     }
   }
 
+  // Set to fire at a place, and the phone cannot watch one. The honest
+  // version of "Reminds you · When I leave Home", which on its own reads as
+  // a promise the app is in no position to keep.
+  const setButNotWatching = needsPlace(current) && !consent.watching;
+
   return (
     <View style={{ gap: theme.space[2] }}>
+      {consent.element}
       <Pressable
         onPress={() => setOpen((shown) => !shown)}
         disabled={busy}
@@ -200,6 +217,21 @@ export function RemindWhere({
               </Pressable>
             ))}
         </View>
+      )}
+
+      {setButNotWatching && (
+        <Pressable
+          onPress={() => consent.ask()}
+          accessibilityRole="button"
+          accessibilityLabel="Allow location all the time, so this reminder can fire"
+          hitSlop={6}
+        >
+          <Text style={[typeScale.caption, { color: theme.color.danger }]}>
+            {consent.grant === 'whenInUse'
+              ? 'Not watching yet — Tok-Tok needs location all the time. Tap to allow.'
+              : 'Not watching yet — Tok-Tok needs your location. Tap to allow.'}
+          </Text>
+        </Pressable>
       )}
 
       {refused && (
