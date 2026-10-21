@@ -26,10 +26,11 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from tests.conftest import auth_headers, register
 from toktok.config import get_settings
-from toktok.db.models import Obligation
+from toktok.db.models import Obligation, ObligationEvent
 from toktok.db.session import session_scope
 from toktok.modules.obligations.engine import ObligationEngine
 from toktok.modules.obligations.service import ObligationService
@@ -456,3 +457,107 @@ class TestATriggerThatCouldNeverFireIsRefused:
 
         assert response.status_code == 200, response.text
         assert response.json()["trigger"] == "time"
+
+
+class TestTheSameArrivalReportedTwice:
+    """Android delivers an arrival the moment a fence is registered.
+
+    Which is reasonable — the answer to "am I inside this?" is yes — and it
+    means a phone that re-registers its fences reports arriving at a place it
+    never left. Seen on a real device: two arrivals six seconds apart, one
+    per foreground sync.
+
+    For a task that fires on *arriving* that is not cosmetic. A crossing
+    starts the chase and resets its patience, so the task would start nagging
+    again every time the app was opened at that place:
+    chase-until-done becoming chase-whenever-you-open-the-app.
+
+    Fixed on both sides. The client no longer re-registers an unchanged set;
+    this is the half that does not depend on the client being well behaved,
+    because the next handset will have its own quirk.
+    """
+
+    async def test_it_does_not_restart_the_chase(self, client: AsyncClient) -> None:
+        me = await person(client)
+        place_id = await a_saved_place(client, me)
+        task_id = await a_suggestion(me=me, task="Water the plants", source_id="01RECARRIVE")
+        await client.post(
+            f"/v1/obligations/{task_id}/confirm",
+            headers=auth_headers(me),
+            json={"trigger": "arrive", "place_id": place_id},
+        )
+
+        first = await client.post(
+            "/v1/obligations/crossings",
+            headers=auth_headers(me),
+            json={"place_id": place_id, "crossing": "arrive"},
+        )
+        # The sweep nags once, so the episode is underway.
+        async with session_scope() as db:
+            await ObligationEngine(db, _llm()).sweep(
+                settings=get_settings().model_copy(update={"obligations_notify": True})
+            )
+        after_one = await state_of(task_id)
+
+        second = await client.post(
+            "/v1/obligations/crossings",
+            headers=auth_headers(me),
+            json={"place_id": place_id, "crossing": "arrive"},
+        )
+
+        assert [i["id"] for i in first.json()["started"]] == [task_id]
+        # Not an error, and not a second start.
+        assert second.status_code == 200, second.text
+        assert second.json()["started"] == []
+
+        after_two = await state_of(task_id)
+        # The patience that had been spent stays spent. A restart would put
+        # `nag_count` back to zero and the escalation clock with it.
+        assert after_two.nag_count == after_one.nag_count == 1
+        assert after_two.state == "nagging"
+
+    async def test_a_real_second_arrival_still_starts_a_new_episode(
+        self, client: AsyncClient
+    ) -> None:
+        """The window is two minutes, and it is a window rather than a latch.
+
+        Somebody who arrives, is reminded, leaves without doing it and comes
+        back an hour later is arriving again — and should be chased again,
+        with their full patience. Pinned because the obvious implementation of
+        the fix above is "never trigger twice", which would quietly turn every
+        repeat visit into silence.
+        """
+        me = await person(client)
+        place_id = await a_saved_place(client, me)
+        task_id = await a_suggestion(me=me, task="Collect the parcel", source_id="01RECAGAIN")
+        await client.post(
+            f"/v1/obligations/{task_id}/confirm",
+            headers=auth_headers(me),
+            json={"trigger": "arrive", "place_id": place_id},
+        )
+        await client.post(
+            "/v1/obligations/crossings",
+            headers=auth_headers(me),
+            json={"place_id": place_id, "crossing": "arrive"},
+        )
+
+        # An hour on, which is what the event log will say.
+        async with session_scope() as db:
+            row = await db.get(Obligation, task_id)
+            assert row is not None
+            row.nag_count = 3
+            for event in await db.scalars(
+                select(ObligationEvent).where(ObligationEvent.obligation_id == task_id)
+            ):
+                event.created_at = event.created_at - dt.timedelta(hours=1)
+
+        again = await client.post(
+            "/v1/obligations/crossings",
+            headers=auth_headers(me),
+            json={"place_id": place_id, "crossing": "arrive"},
+        )
+
+        assert [i["id"] for i in again.json()["started"]] == [task_id]
+        # A new episode: patience restored, which is the whole reason
+        # `triggered` is allowed from `nagging` at all.
+        assert (await state_of(task_id)).nag_count == 0

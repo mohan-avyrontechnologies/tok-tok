@@ -44,6 +44,38 @@ import { currentGrant } from './capture';
 export const PLACE_FENCE_TASK = 'toktok.location.place-fences';
 
 /**
+ * The set last handed to the OS, as a string, for this process only.
+ *
+ * ## Why re-registering is not free
+ *
+ * Android delivers an **enter event immediately** when a fence is registered
+ * around somewhere the phone already is. That is reasonable behaviour — the
+ * answer to "am I inside this?" is yes — but it means every call to
+ * `startGeofencingAsync` produces a fresh `arrive` for every fence you are
+ * standing in. Seen on the device: two arrivals six seconds apart, one per
+ * foreground sync.
+ *
+ * For a task set to fire on *arriving* that is not cosmetic. A crossing
+ * starts the chase and resets its patience, so an "arrive at Home" task
+ * would start nagging again every single time the app was opened at home.
+ * Chase-until-done becomes chase-whenever-you-open-the-app.
+ *
+ * Per process on purpose, and that is what makes it safe. The two things
+ * that drop fences — a reboot and a force-stop — also end the process, so a
+ * new one starts with no memory and registers properly. There is no state
+ * here that can outlive the thing it describes.
+ */
+let registered: string | null = null;
+
+/** The fences as a comparable string. Order-independent. */
+function fingerprint(regions: Location.LocationRegion[]): string {
+  return regions
+    .map((r) => `${r.identifier}@${r.latitude},${r.longitude}/${r.radius}`)
+    .sort()
+    .join('|');
+}
+
+/**
  * Hand the current set of fences to the OS, or stop watching.
  *
  * Idempotent and safe to call often: it is called on launch, after a task is
@@ -107,10 +139,23 @@ export async function syncFences(): Promise<number> {
     return 0;
   }
 
+  // Unchanged, and already with the OS: leave it alone. Re-registering an
+  // identical set would deliver another arrival for wherever the phone is
+  // standing — see `registered`.
+  //
+  // The task registration is checked rather than assumed, because the set
+  // being unchanged is not evidence that the OS still holds it: location can
+  // be switched off and on again inside one process.
+  const wanted = fingerprint(regions);
+  if (wanted === registered && (await TaskManager.isTaskRegisteredAsync(PLACE_FENCE_TASK))) {
+    return regions.length;
+  }
+
   try {
     // Replaces the whole set rather than adding to it, which is what
     // `startGeofencingAsync` does when called again with the same task name.
     await Location.startGeofencingAsync(PLACE_FENCE_TASK, regions);
+    registered = wanted;
     // The ids as well as the count. A count answers "is anything watched";
     // the ids answer "is the thing I am standing in one of them", which is
     // the question somebody debugging a reminder that did not arrive is
@@ -123,6 +168,7 @@ export async function syncFences(): Promise<number> {
     );
     return regions.length;
   } catch (error) {
+    registered = null;
     // eslint-disable-next-line no-console
     console.warn(`[fences] could not register: ${String(error)}`);
     return -1;
@@ -130,6 +176,7 @@ export async function syncFences(): Promise<number> {
 }
 
 export async function stopFences(): Promise<void> {
+  registered = null;
   try {
     if (await TaskManager.isTaskRegisteredAsync(PLACE_FENCE_TASK)) {
       await Location.stopGeofencingAsync(PLACE_FENCE_TASK);

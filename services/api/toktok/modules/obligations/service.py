@@ -85,6 +85,24 @@ def _require_what_the_trigger_needs(obligation: Obligation) -> None:
         )
 
 
+#: How soon a repeat of the same crossing is treated as the same arrival.
+#:
+#: Android delivers an enter event the moment a fence is registered around
+#: somewhere the phone already is, so a phone that re-registers its fences —
+#: on launch, on a foreground, after a reboot — reports arriving at a place it
+#: never left. The client no longer re-registers an unchanged set, which stops
+#: most of it; this stops the rest, including whatever other handsets do.
+#:
+#: Two minutes, which is longer than any burst of registrations and far
+#: shorter than a real second arrival. The cost of being wrong in one
+#: direction is a chase restarted for nothing — patience reset, the escalation
+#: clock back to zero — and in the other, a genuine re-arrival inside two
+#: minutes of leaving being treated as the same visit. The first is worse: it
+#: is the difference between chase-until-done and chase-whenever-the-app-is-
+#: opened.
+RETRIGGER_WINDOW = dt.timedelta(minutes=2)
+
+
 class ObligationService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -749,6 +767,19 @@ class ObligationService:
                 continue
             if not machine.can(machine.state_of(obligation.state), "triggered"):
                 continue
+            if await self._just_triggered(obligation, now=now):
+                # The same arrival arriving twice. `triggered` from `nagging`
+                # deliberately restarts the episode — a task triggered on the
+                # way out this morning and again this evening should get its
+                # full patience both times — and that is exactly why a
+                # duplicate must not reach it.
+                log.info(
+                    "obligation.crossing_ignored",
+                    obligation_id=obligation.id,
+                    crossing=edge,
+                    reason="already triggered moments ago",
+                )
+                continue
 
             moved = await self.apply(obligation, "triggered", actor="device", now=now)
             # The episode starts here, which is what makes a cap per-episode
@@ -767,6 +798,28 @@ class ObligationService:
             considered=len(started),
         )
         return started
+
+    async def _just_triggered(self, obligation: Obligation, *, now: dt.datetime) -> bool:
+        """Whether this task started chasing within the last two minutes.
+
+        Read from the event log rather than from a column, because the log is
+        already the record of when a trigger happened and a second copy of
+        that fact could disagree with it. One query, and only for a row that
+        is already `nagging` — every other state cannot be a duplicate.
+        """
+        if machine.state_of(obligation.state) != "nagging":
+            return False
+
+        last = await self.db.scalar(
+            select(ObligationEvent.created_at)
+            .where(
+                ObligationEvent.obligation_id == obligation.id,
+                ObligationEvent.event == "triggered",
+            )
+            .order_by(ObligationEvent.created_at.desc())
+            .limit(1)
+        )
+        return last is not None and now - last < RETRIGGER_WINDOW
 
     async def reassign(self, *, user_id: str, obligation_id: str, new_owner_id: str) -> Obligation:
         """Close this one and open its replacement.
