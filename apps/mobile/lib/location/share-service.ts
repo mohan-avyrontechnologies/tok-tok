@@ -23,6 +23,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 import { api } from '../api';
+import { backgroundApi } from '../background-api';
 import {
   cachedFix,
   currentFix,
@@ -253,7 +254,14 @@ export async function onFix(fix: Fix): Promise<void> {
 
   if (!shouldPublish(state, candidate, moved, DEFAULT_PUBLISH)) return;
 
-  const { error } = await api.POST('/v1/location/shares/{share_id}/points', {
+  // `backgroundApi`, because the fix that reaches here was usually delivered
+  // by the OS to a process with no app in it — and the app's client waits for
+  // a session gate that nothing in such a process will ever open. That is why
+  // a live share went dead the moment the phone was pocketed: Android kept
+  // delivering fixes and every upload waited at the gate until the process
+  // was killed. It takes the in-memory token when there is one, so a fix
+  // arriving while the app is open costs nothing extra.
+  const { error } = await backgroundApi.POST('/v1/location/shares/{share_id}/points', {
     params: { path: { share_id: stored.shareId } },
     body: {
       latitude: fix.latitude,
@@ -301,7 +309,9 @@ async function finish(state: ShareState, reason: ShareEnd): Promise<void> {
 
   if (state.status === 'sharing') {
     try {
-      await api.POST('/v1/location/shares/{share_id}/stop', {
+      // Also reachable from the background: a share can run out while the
+      // app is closed, and `onFix` is what notices.
+      await backgroundApi.POST('/v1/location/shares/{share_id}/stop', {
         params: { path: { share_id: state.shareId } },
         // `expired` is the server's word, not a client's: it works that out
         // from the instant. A client reporting it would be telling the

@@ -48,6 +48,42 @@ export function openSessionGate(): void {
 }
 
 /**
+ * How long a request will wait at the gate before going out as it is.
+ *
+ * The gate is opened by `AuthProvider`, and **there are contexts with no
+ * provider in them**: Android wakes this app for a geofence crossing or a
+ * batch of location fixes, loads the bundle, and runs a registered task with
+ * no React tree at all. Nothing in that process will ever call
+ * `openSessionGate`, so a bare `await gate` there waits until the OS kills
+ * the process — which is what happened. The crossing was never reported and
+ * nothing was logged, because every line after the await was unreachable.
+ *
+ * Longer than the provider's own deadline, so in a normal launch the
+ * provider still decides; this only ends a wait nobody is going to end.
+ */
+const GATE_DEADLINE_MS = 25_000;
+
+async function waitForGate(): Promise<void> {
+  if (gateOpen) return;
+  // The timer is cleared when the gate wins, rather than left to fire into
+  // nothing: every request that arrives during launch waits here, and an
+  // uncleared twenty-five-second timer each is a handful of handles kept
+  // alive for no reason — which also keeps a test runner's worker from
+  // exiting, as this one did.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      gate,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, GATE_DEADLINE_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
  * When the access token stops being accepted, as a wall-clock instant.
  *
  * `null` means unknown, which is treated as "do not second-guess it" rather
@@ -81,7 +117,7 @@ export function setTokenRefresher(fn: (() => Promise<boolean>) | null): void {
 export async function getAccessToken(): Promise<string | null> {
   // The check keeps the common case synchronous in spirit: after launch this
   // never awaits anything.
-  if (!gateOpen) await gate;
+  await waitForGate();
 
   // Renew on the way out, not on a timer.
   //
@@ -108,6 +144,89 @@ export async function getAccessToken(): Promise<string | null> {
 /** The token as it stands, without waiting. For callers that cannot await. */
 export function peekAccessToken(): string | null {
   return accessToken;
+}
+
+/** Whether the in-memory token is present and not about to expire. */
+function tokenIsUsable(): boolean {
+  if (!accessToken) return false;
+  return expiresAt === null || Date.now() < expiresAt - EXPIRY_MARGIN_MS;
+}
+
+/**
+ * A token for work that runs with no React tree.
+ *
+ * ## Why this exists
+ *
+ * `getAccessToken` is written for the app: it waits for `AuthProvider` to
+ * settle the session, and the provider refreshes the token when it ages out.
+ * Android's background tasks have no provider. When a geofence is crossed or
+ * a batch of fixes is delivered, the OS creates a process, loads this
+ * bundle, and calls the registered task — and that is all. No component
+ * mounts, no provider runs, nobody opens the gate, nobody registers a
+ * refresher.
+ *
+ * So the in-memory access token is empty in that process and no amount of
+ * waiting will fill it. Both background features were broken by this and in
+ * the same silent way: the place-reminder crossing was never reported, and
+ * live-share points were never uploaded. Each had a log line to say what
+ * happened, and each was after the await that never returned.
+ *
+ * ## What it does instead
+ *
+ * The refresh token is in the keychain, readable after first unlock, so the
+ * background process can get an access token the same way the provider does
+ * — by spending it. Done with `fetch` directly rather than through the
+ * generated client, because that client's authentication is
+ * `getAccessToken`, which is the thing that cannot work here.
+ *
+ * ## The in-memory token comes first, and that is the safety
+ *
+ * Refresh tokens are single-use and rotate, so two contexts spending the
+ * same one would sign the person out. A foreground app always has a usable
+ * token in memory, so a crossing arriving while the app is open takes that
+ * and refreshes nothing. The exchange below only happens in a process that
+ * has no session at all, which is a process the provider is not running in.
+ */
+export async function tokenForBackgroundWork(apiUrl: string): Promise<string | null> {
+  if (tokenIsUsable()) return accessToken;
+
+  const stored = await getRefreshToken();
+  if (!stored) return null;
+
+  try {
+    const response = await fetch(`${apiUrl}/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refresh_token: stored, platform: 'android' }),
+    });
+    if (!response.ok) {
+      // Deliberately *not* clearing the session here. A refresh refused in a
+      // background process is as likely to be a server hiccup as a dead
+      // token, and signing somebody out of their phone because a geofence
+      // fired during a deploy would be a far worse bug than the one this
+      // fixes. The app's own refresh, next time it opens, is where that
+      // decision belongs — it has a person in front of it.
+      return null;
+    }
+    const body = (await response.json()) as {
+      access_token?: string;
+      expires_in?: number;
+      refresh_token?: string;
+    };
+    if (!body.access_token) return null;
+    setAccessToken(body.access_token, body.expires_in);
+    // The rotated refresh token has to be stored or the next exchange sends
+    // one the server has already spent.
+    if (body.refresh_token) await setRefreshToken(body.refresh_token);
+    // Nothing is waiting on the gate in this process, but a task that runs
+    // long enough to make a second request should not wait at it either.
+    openSessionGate();
+    return body.access_token;
+  } catch {
+    // No network in a process the OS woke for a few seconds. The next
+    // crossing tries again.
+    return null;
+  }
 }
 
 /**

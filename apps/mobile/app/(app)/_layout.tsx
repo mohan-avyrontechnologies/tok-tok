@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Announcer } from '@/components/announcer';
 import { AppLockGate } from '@/components/app-lock-gate';
+import { FenceWatcher } from '@/components/fence-watcher';
 import { Waveform } from '@/components/brand';
 import { useAppLock } from '@/lib/app-lock-context';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -148,6 +149,12 @@ export default function AppLayout() {
           the whole app, because an announcement is for the person and not
           for whichever screen happens to be on top. */}
       <Announcer />
+      {/* Also renders nothing. Here rather than on the Notes tab, which is
+          where it was: Android drops registered geofences on reboot and on
+          force-stop — the second being exactly what somebody does to take an
+          update — and re-registering is the only repair. Tied to one tab, that
+          repair only happened if the person happened to open that tab. */}
+      <FenceWatcher />
       <AppTabs />
     </AppLockGate>
   );

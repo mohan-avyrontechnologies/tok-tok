@@ -37,6 +37,7 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 
 import { api } from '../api';
+import { backgroundApi } from '../background-api';
 import { currentGrant } from './capture';
 
 /** The geofencing task. One for every fence; Android keys them by name. */
@@ -55,7 +56,14 @@ export async function syncFences(): Promise<number> {
   // Background permission, not foreground. A geofence that only fires while
   // the app is open is not a geofence — the whole point is the reminder that
   // arrives when somebody walks in with the phone in their pocket.
-  if ((await currentGrant()) !== 'always') {
+  const grant = await currentGrant();
+  if (grant !== 'always') {
+    // Said out loud, because this is the most common reason for a place
+    // reminder never arriving and it is invisible from the app: "Allow all
+    // the time" is a separate decision from "Allow while using the app", and
+    // Android asks for it on its own screen.
+    // eslint-disable-next-line no-console
+    console.log(`[fences] not watching: background location is '${grant}', not 'always'`);
     await stopFences();
     return 0;
   }
@@ -63,7 +71,11 @@ export async function syncFences(): Promise<number> {
   let regions: Location.LocationRegion[] = [];
   try {
     const { data, error } = await api.GET('/v1/obligations/fences', {});
-    if (error || !data) return -1;
+    if (error || !data) {
+      // eslint-disable-next-line no-console
+      console.warn(`[fences] could not read the list: ${JSON.stringify(error)}`);
+      return -1;
+    }
     regions = data.fences.map((fence) => ({
       identifier: fence.place_id,
       latitude: fence.latitude,
@@ -77,13 +89,20 @@ export async function syncFences(): Promise<number> {
       notifyOnEnter: true,
       notifyOnExit: true,
     }));
-  } catch {
+  } catch (error) {
     // Offline. Whatever was registered keeps running, which is the right
     // failure: a fence already with the OS does not need this app to work.
+    // eslint-disable-next-line no-console
+    console.warn(`[fences] could not reach the server: ${String(error)}`);
     return -1;
   }
 
   if (regions.length === 0) {
+    // Not an error: no live task has a place trigger. Logged all the same,
+    // because "watching 0" and "could not find out" are different answers
+    // and the difference is the whole of this feature.
+    // eslint-disable-next-line no-console
+    console.log('[fences] watching 0: no live task is waiting at a place');
     await stopFences();
     return 0;
   }
@@ -92,8 +111,16 @@ export async function syncFences(): Promise<number> {
     // Replaces the whole set rather than adding to it, which is what
     // `startGeofencingAsync` does when called again with the same task name.
     await Location.startGeofencingAsync(PLACE_FENCE_TASK, regions);
+    // The ids as well as the count. A count answers "is anything watched";
+    // the ids answer "is the thing I am standing in one of them", which is
+    // the question somebody debugging a reminder that did not arrive is
+    // actually asking. No coordinates: a log line is the wrong place for
+    // where somebody lives, and the id is enough to join against the
+    // server's own list.
     // eslint-disable-next-line no-console
-    console.log(`[fences] watching ${regions.length}`);
+    console.log(
+      `[fences] watching ${regions.length}: ${regions.map((r) => r.identifier).join(', ')}`,
+    );
     return regions.length;
   } catch (error) {
     // eslint-disable-next-line no-console
@@ -126,13 +153,25 @@ export async function stopFences(): Promise<void> {
  * a few seconds, there is nobody to tell, and the next crossing will try
  * again. A missed crossing costs one reminder; a crash in a background task
  * costs the OS's willingness to wake this app at all.
+ *
+ * ## `backgroundApi`, and this was the bug
+ *
+ * The app's client waits at the session gate for `AuthProvider` to settle.
+ * There is no provider in the process Android wakes for a crossing, so
+ * nothing ever opened that gate and this function waited there until the OS
+ * killed it. No request was made and nothing was logged — the log line is
+ * after the await.
+ *
+ * So place reminders could not fire when the app was closed, which is the
+ * only case they exist for, and the symptom was indistinguishable from the
+ * geofence never being registered at all. See `lib/background-api.ts`.
  */
 export async function reportCrossing(
   placeId: string,
   crossing: 'arrive' | 'leave',
 ): Promise<void> {
   try {
-    const { data, error } = await api.POST('/v1/obligations/crossings', {
+    const { data, error } = await backgroundApi.POST('/v1/obligations/crossings', {
       body: { place_id: placeId, crossing },
     });
     const started = data?.started?.length ?? 0;

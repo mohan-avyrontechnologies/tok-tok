@@ -33,6 +33,19 @@ TaskManager.defineTask(PLACE_FENCE_TASK, async ({ data, error }) => {
     | { eventType?: Location.LocationGeofencingEventType; region?: { identifier?: string } }
     | undefined;
 
+  // Logged before anything can fail, and that is deliberate.
+  //
+  // Every other line in this file used to come after an await that never
+  // returned — the crossing report waited on a session gate nothing in this
+  // process opens — so a geofence that fired perfectly produced no evidence
+  // whatsoever. "Android is not firing" and "the report hung" looked
+  // identical from a logcat, and two days went into the wrong one of them.
+  // This line separates them for ever.
+  // eslint-disable-next-line no-console
+  console.log(
+    `[fences] woken: event=${String(payload?.eventType)} region=${String(payload?.region?.identifier)}`,
+  );
+
   const crossing = payload?.eventType === undefined ? null : crossingFor(payload.eventType);
   // The identifier is the saved place's id, set when the fence was
   // registered. It is the whole payload we need — no coordinate is read here
