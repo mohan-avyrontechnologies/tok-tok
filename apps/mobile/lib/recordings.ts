@@ -73,6 +73,14 @@ export interface Reading {
   // model, and losing the summary over that would be the wrong trade. Absent
   // means "show the words that were spoken".
   segments?: Segment[];
+  /**
+   * The titles of the tasks this recording created, by obligation id.
+   *
+   * Keyed by id rather than positional: the roster and the action items are
+   * two different lists, and a task can be dismissed or deleted between the
+   * two being read. Absent means the roster shows what its rows hold.
+   */
+  tasks?: Record<string, string>;
 }
 
 export interface Recording {

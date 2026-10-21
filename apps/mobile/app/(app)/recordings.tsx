@@ -499,6 +499,21 @@ function Detail({
    * switching language replaces the words rather than briefly emptying the
    * screen.
    */
+  /**
+   * The language this recording actually is, as far as anything on screen is
+   * concerned.
+   *
+   * `spoken_language` when it is known, and the chip it was read under when
+   * it is not. Everything below measures against *this* rather than against
+   * `recording.language`, which is only ever a statement about the summary.
+   *
+   * Getting that wrong produced both halves of the bug: an English reading
+   * left the Telugu action items alone because "en-IN is already English",
+   * and a Telugu reading offered to show "what was actually said in తెలుగు"
+   * above a Telugu transcript it had round-tripped through Telugu.
+   */
+  const original = recording.spoken_language ?? recording.language;
+
   const reading = useMemo(() => {
     const translated = recording.translations?.[shown];
     return {
@@ -510,6 +525,10 @@ function Detail({
       // translation — not yet fetched, or too long to translate — which is
       // the behaviour that used to be the only behaviour.
       segments: translated?.segments ?? recording.segments ?? [],
+      // Keyed by obligation id, for the roster below. Empty when this
+      // language has not been fetched, which the roster reads as "show the
+      // words the row holds".
+      tasks: translated?.tasks ?? {},
     };
   }, [recording, shown]);
 
@@ -517,7 +536,12 @@ function Detail({
   // that were spoken. Drives the toggle, and is false when `shown` is the
   // language it was recorded in, so the control never offers to show the
   // original of the original.
-  const transcriptIsTranslated = Boolean(recording.translations?.[shown]?.segments);
+  // Showing the original is only an option when what is on screen is not it.
+  // Measured against the spoken language, so a bundle that should never have
+  // existed — a translation into the language it was spoken in — cannot make
+  // this true.
+  const transcriptIsTranslated =
+    !sameLanguage(shown, original) && Boolean(recording.translations?.[shown]?.segments);
   const [spokenTranscript, setSpokenTranscript] = useState(false);
   const segments =
     spokenTranscript || !transcriptIsTranslated ? (recording.segments ?? []) : reading.segments;
@@ -545,16 +569,18 @@ function Detail({
       // not spend a model call on a transcript that is probably already
       // right; re-reading the recording is the way to find out, and the
       // button for that is below.
-      const spoken = recording.spoken_language;
-      if (sameLanguage(tag, recording.language) && (!spoken || sameLanguage(spoken, tag))) {
-        return;
-      }
+      // Nothing to fetch when the chip is the language it was spoken in: the
+      // recording already is that, and asking would round-trip it through
+      // itself. When the spoken language is unknown, `recording.language` is
+      // the best available answer and a matching chip still means no work.
+      if (sameLanguage(tag, original)) return;
+      if (!recording.spoken_language && sameLanguage(tag, recording.language)) return;
 
       setTranslating(true);
       await flow.translate(recording.id, tag);
       setTranslating(false);
     },
-    [flow, recording.id, recording.language, recording.spoken_language, recording.translations],
+    [flow, original, recording.id, recording.language, recording.spoken_language, recording.translations],
   );
 
   /**
@@ -585,18 +611,12 @@ function Detail({
   useEffect(() => {
     if (followedProfile.current) return;
     const mine = normaliseLanguage(user?.default_recording_language ?? user?.preferred_language);
-    // Nothing to fetch when the reading is already in their language *and*
-    // the conversation was too. The second half is the addition: a reading
-    // in English over a Telugu transcript still needs the transcript.
-    if (
-      sameLanguage(mine, recording.language) &&
-      (!recording.spoken_language || sameLanguage(recording.spoken_language, mine))
-    ) {
-      return;
-    }
+    // Nothing to fetch when their language is the one it was spoken in.
+    if (sameLanguage(mine, original)) return;
+    if (!recording.spoken_language && sameLanguage(mine, recording.language)) return;
     followedProfile.current = true;
     void chooseLanguage(mine);
-  }, [chooseLanguage, recording.language, recording.spoken_language, user]);
+  }, [chooseLanguage, original, recording.language, recording.spoken_language, user]);
 
 
   /**
@@ -830,7 +850,12 @@ function Detail({
           </Section>
         ) : null}
 
-        <TrackedRoster recordingId={recording.id} />
+        {/* The titles follow the chip too. They come from the obligation
+            rows rather than from the summary, so nothing in the reading
+            covered them: an English reading showed "Being tracked: ఒక థమ్స్
+            అప్ తీసుకోరావాలి", which was the one line on the screen somebody
+            reading in English could not read. */}
+        <TrackedRoster recordingId={recording.id} titles={reading.tasks} />
 
         {segments.length ? (
           <Section title="Transcript">
@@ -845,11 +870,7 @@ function Detail({
                          English rendering of a Telugu conversation wants to
                          know that the other version is the Telugu, rather
                          than guessing what "original" means here. */
-                      `Show what was said${
-                        recording.spoken_language
-                          ? ` in ${languageLabel(recording.spoken_language)}`
-                          : ''
-                      }`}
+                      `Show what was said in ${languageLabel(original)}`}
                 </Text>
               </Pressable>
             )}
@@ -926,7 +947,14 @@ function Section({ title, children }: { title: string; children: React.ReactNode
  * reading produced some — a heading over an empty list would suggest the
  * extraction failed, when most meetings commit nobody to anything.
  */
-function TrackedRoster({ recordingId }: { recordingId: string }) {
+function TrackedRoster({
+  recordingId,
+  titles,
+}: {
+  recordingId: string;
+  /** Translated task text by obligation id, for whichever chip is selected. */
+  titles: Record<string, string>;
+}) {
   const enabled = useObligationsUi();
   const [items, setItems] = useState<ObligationDetail[]>([]);
 
@@ -950,5 +978,12 @@ function TrackedRoster({ recordingId }: { recordingId: string }) {
   }, [enabled, recordingId]);
 
   if (!enabled) return null;
-  return <Roster items={items} />;
+  // Keyed by id rather than by position: this list and the action items are
+  // two different lists, and a task can be dismissed or deleted between the
+  // two being read — a positional map would then put one task's words under
+  // another's.
+  const shown = items.map((item) =>
+    titles[item.id] ? { ...item, task: titles[item.id] as string } : item,
+  );
+  return <Roster items={shown} />;
 }

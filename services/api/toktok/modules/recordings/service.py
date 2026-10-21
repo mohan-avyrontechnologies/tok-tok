@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core.errors import NotFoundError, ProviderError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Profile, Recording
+from toktok.db.models import Obligation, Profile, Recording
 from toktok.logging import get_logger
 from toktok.providers.interfaces import LlmProvider, StorageProvider
 
@@ -220,6 +220,49 @@ SUMMARY_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["summary", "key_points", "action_items"],
+}
+
+
+#: The action items, translated, and nothing else.
+#:
+#: Its own schema rather than `SUMMARY_SCHEMA` so that a translation of the
+#: items cannot carry a second opinion about the summary with it. Only the
+#: three fields that are prose are asked for; `due_at`, `importance` and
+#: `for_me` are decisions and are copied from the original, because a model
+#: asked to repeat a decision has a chance to change it.
+ITEMS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string", "description": "The task, translated."},
+                    "who": {
+                        "type": ["string", "null"],
+                        "description": "The same person. Names are never translated.",
+                    },
+                    "due": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "The deadline in the speaker's words, translated. "
+                            "Null stays null — an unstated deadline must not "
+                            "become a translated guess at one."
+                        ),
+                    },
+                },
+                "required": ["what"],
+            },
+            "description": (
+                "One entry per entry in, in the same order. These line up "
+                "positionally with deadlines and flags that are not sent, so "
+                "a list of the wrong length attaches one person's commitment "
+                "to another person's name."
+            ),
+        }
+    },
+    "required": ["action_items"],
 }
 
 
@@ -611,6 +654,112 @@ class RecordingService:
             for turn, text in zip(turns, translated, strict=True)
         ]
 
+    async def _translate_items(
+        self, recording: Recording, language: str
+    ) -> list[dict[str, Any]] | None:
+        """The action items, translated, or None if that could not be done.
+
+        Only the words. `due_at`, `importance` and `for_me` are decisions
+        rather than prose and are carried over from the original — a model
+        asked to repeat them has a chance to change them, and a changed
+        `importance` is a reminder that wakes somebody at three in the
+        morning.
+        """
+        items = [item for item in (recording.action_items or []) if isinstance(item, dict)]
+        if not items:
+            return None
+
+        try:
+            result = await self.llm.extract(
+                system=_translate_system(language),
+                prompt=json.dumps({"action_items": items}, ensure_ascii=False),
+                schema=ITEMS_SCHEMA,
+                max_tokens=4096,
+            )
+        except Exception as exc:
+            log.warning(
+                "recordings.items_not_translated",
+                recording_id=recording.id,
+                language=language,
+                error=type(exc).__name__,
+            )
+            return None
+
+        translated = result.data.get("action_items")
+        if not isinstance(translated, list) or len(translated) != len(items):
+            # Positional, like the transcript's turns: a short list would
+            # attach one person's commitment to another person's name.
+            log.warning(
+                "recordings.items_misaligned",
+                recording_id=recording.id,
+                language=language,
+                sent=len(items),
+                received=len(translated) if isinstance(translated, list) else None,
+            )
+            return None
+
+        return [
+            {
+                **original,
+                "what": str(new.get("what") or original.get("what") or ""),
+                "who": new.get("who") if isinstance(new, dict) else original.get("who"),
+                "due": new.get("due") if isinstance(new, dict) else original.get("due"),
+            }
+            for original, new in zip(items, translated, strict=True)
+            if isinstance(new, dict)
+        ]
+
+    async def _translate_tracked(
+        self, recording: Recording, language: str
+    ) -> dict[str, str] | None:
+        """The titles of the tasks this recording created, by obligation id.
+
+        The roster under a recording reads from the obligation rows, not from
+        the summary, so nothing in the translation bundle covered it: an
+        English reading showed "Being tracked: ఒక థమ్స్ అప్ తీసుకోరావాలి".
+
+        Keyed by id rather than positional, because the roster is a different
+        list from the action items — a task can be dismissed, deleted or
+        confirmed between the two being read, and a positional map would then
+        put one task's words under another's.
+
+        The rows themselves are untouched. The obligation's `task` is what
+        somebody said they would do, in the language they said it in, and
+        that is the record; this is a rendering of it for one reader.
+        """
+        rows = list(
+            await self.db.scalars(
+                select(Obligation).where(
+                    Obligation.source_kind == "recording",
+                    Obligation.source_id == recording.id,
+                    Obligation.deleted_at.is_(None),
+                )
+            )
+        )
+        if not rows:
+            return None
+
+        try:
+            result = await self.llm.extract(
+                system=_translate_system(language),
+                prompt=json.dumps({"segments": [row.task for row in rows]}, ensure_ascii=False),
+                schema=TRANSCRIPT_SCHEMA,
+                max_tokens=4096,
+            )
+        except Exception as exc:
+            log.warning(
+                "recordings.tasks_not_translated",
+                recording_id=recording.id,
+                language=language,
+                error=type(exc).__name__,
+            )
+            return None
+
+        translated = result.data.get("segments")
+        if not isinstance(translated, list) or len(translated) != len(rows):
+            return None
+        return {row.id: str(text) for row, text in zip(rows, translated, strict=True)}
+
     async def translate(self, *, owner_id: str, recording_id: str, language: str) -> Recording:
         """The same recording, read in another language.
 
@@ -641,6 +790,26 @@ class RecordingService:
         if language in recording.translations:
             return recording
 
+        # Asked for the language it was spoken in. There is nothing to do and
+        # nothing to store: the recording *is* that language.
+        #
+        # Storing one anyway is not harmless, which is why this is a guard and
+        # not an optimisation. A bundle whose `segments` exist tells the
+        # clients the transcript on screen is a rendering, so they offer
+        # "show what was actually said" — on a Telugu transcript, in Telugu,
+        # beside a Telugu heading. Which is what happened: a Telugu
+        # conversation recorded under the English chip, read in Telugu, came
+        # back through a Telugu-to-Telugu round trip and then announced
+        # itself as a translation of itself.
+        if _same_language(recording.spoken_language, language):
+            log.info(
+                "recordings.translation_skipped",
+                recording_id=recording.id,
+                language=language,
+                reason="that is the language it was spoken in",
+            )
+            return recording
+
         # Asked for the language the reading is already written in.
         #
         # Usually nothing to do. But the summary being in English says
@@ -661,15 +830,30 @@ class RecordingService:
             if _same_language(recording.spoken_language, language):
                 return recording
             segments = await self._translate_segments(recording, language)
-            if segments is None:
+            # The action items as well, and that was the gap.
+            #
+            # The summary and the key points come back in the chip's language
+            # because the model was told to write them that way. The action
+            # items do not: `what` is the commitment as it was *said*, which
+            # is the right thing to extract — "ఒక థమ్స్ అప్ తీసుకోరావాలి" is
+            # what somebody actually asked for — and the wrong thing to leave
+            # on a screen somebody is reading in English. So an English
+            # summary sat above a Telugu action item, and the Telugu was the
+            # one line that mattered.
+            items = await self._translate_items(recording, language)
+            tasks = await self._translate_tracked(recording, language)
+            if segments is None and items is None and tasks is None:
                 return recording
             recording.translations = {
                 **recording.translations,
                 language: {
                     "summary": recording.summary or "",
                     "key_points": list(recording.key_points or []),
-                    "action_items": list(recording.action_items or []),
-                    "segments": segments,
+                    "action_items": items
+                    if items is not None
+                    else list(recording.action_items or []),
+                    **({"segments": segments} if segments is not None else {}),
+                    **({"tasks": tasks} if tasks is not None else {}),
                 },
             }
             await self.db.flush()
@@ -678,6 +862,8 @@ class RecordingService:
                 recording_id=recording.id,
                 language=language,
                 spoken=recording.spoken_language,
+                items=0 if items is None else len(items),
+                tasks=0 if tasks is None else len(tasks),
             )
             return recording
 
@@ -705,6 +891,9 @@ class RecordingService:
         # transcript that could not be translated falls back to the spoken
         # words — which is exactly what used to be shown always.
         segments = await self._translate_segments(recording, language)
+        # And the titles of the tasks this recording created, which live in
+        # their own rows and so are not in the payload above.
+        tasks = await self._translate_tracked(recording, language)
 
         # Reassigned rather than mutated: SQLAlchemy does not see an in-place
         # change to a JSONB dict, and the write would be silently dropped.
@@ -719,6 +908,7 @@ class RecordingService:
                 # Absent when the transcript could not be translated, which
                 # the clients read as "show the spoken words".
                 **({"segments": segments} if segments is not None else {}),
+                **({"tasks": tasks} if tasks is not None else {}),
             },
         }
         await self.db.flush()

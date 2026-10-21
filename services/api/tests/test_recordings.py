@@ -20,8 +20,9 @@ from httpx import AsyncClient
 
 from tests.conftest import auth_headers, register
 from toktok.core.errors import ProviderError
-from toktok.db.models import Recording
+from toktok.db.models import Obligation, Recording
 from toktok.db.session import session_scope
+from toktok.modules.obligations.service import ObligationService
 from toktok.modules.recordings.service import RecordingService
 from toktok.providers.interfaces import StructuredResult
 from toktok.providers.registry import get_storage_provider
@@ -877,3 +878,200 @@ class _RefusingLlm:
 
     async def read_file(self, *args: Any, **kwargs: Any) -> str:
         raise AssertionError("no")
+
+
+class TestEverythingWrittenFollowsTheChip:
+    """Summary, points, action items and tracked task titles. All of them.
+
+    The partial version of this shipped and was worse than none, because it
+    looked right at a glance: an English chip gave an English summary and
+    English key points above an action item reading
+    "ఒక థమ్స్ అప్ తీసుకోరావాలి", and a "Being tracked" row saying the
+    same. The one line that mattered was the one line the reader could not
+    read.
+
+    Two reasons, in two places. The model writes the summary in the chip's
+    language because it is told to, but an action item's `what` is the
+    commitment *as it was said* — the right thing to extract and the wrong
+    thing to leave on screen. And the tracked titles come from the obligation
+    rows, which no translation bundle covered at all.
+    """
+
+    SPOKEN_TELUGU: ClassVar[dict[str, Any]] = {
+        "summary": "Somebody was asked to bring a Thums Up.",
+        "key_points": ["A Thums Up is wanted"],
+        "action_items": [
+            {"what": "ఒక థమ్స్ అప్ తీసుకోరావాలి", "who": "Sharath", "due": None}
+        ],
+        "spoken_language": "te-IN",
+    }
+
+    async def test_the_action_items_are_translated_into_the_chip(
+        self, client: AsyncClient
+    ) -> None:
+        session = await register(client, email="chip5@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(recording["id"], FakeLlm(summary=self.SPOKEN_TELUGU))
+
+        async with session_scope() as db:
+            service = RecordingService(
+                db,
+                get_storage_provider(),
+                FakeLlm(
+                    summary={"action_items": [{"what": "Bring a Thums Up", "who": "Sharath"}]}
+                ),
+            )
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        english = detail.json()["translations"]["en-IN"]
+        assert english["action_items"][0]["what"] == "Bring a Thums Up"
+        # The summary is copied, not re-judged: it was already English.
+        assert english["summary"] == self.SPOKEN_TELUGU["summary"]
+
+    async def test_the_decisions_on_an_item_are_not_re_judged(
+        self, client: AsyncClient
+    ) -> None:
+        """Only the prose is translated.
+
+        `importance` decides whether a reminder may override somebody's quiet
+        hours and `due_at` decides when it fires. A model asked to repeat
+        either has a chance to change it, and a changed importance is a
+        notification at three in the morning about a soft drink.
+        """
+        session = await register(client, email="chip6@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(
+            recording["id"],
+            FakeLlm(
+                summary={
+                    **self.SPOKEN_TELUGU,
+                    "action_items": [
+                        {
+                            "what": "మందులు తీసుకోవాలి",
+                            "who": "Sharath",
+                            "due": "రాత్రి",
+                            "due_at": "2026-10-22T18:00:00Z",
+                            "importance": "medical",
+                            "for_me": True,
+                        }
+                    ],
+                }
+            ),
+        )
+
+        async with session_scope() as db:
+            service = RecordingService(
+                db,
+                get_storage_provider(),
+                # A translation that also tries to downgrade the importance
+                # and move the deadline. Neither is a field it was asked for.
+                FakeLlm(
+                    summary={
+                        "action_items": [
+                            {
+                                "what": "Take the medicines",
+                                "who": "Sharath",
+                                "due": "tonight",
+                                "importance": "normal",
+                                "due_at": "2027-01-01T00:00:00Z",
+                            }
+                        ]
+                    }
+                ),
+            )
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        item = detail.json()["translations"]["en-IN"]["action_items"][0]
+        assert item["what"] == "Take the medicines"
+        assert item["importance"] == "medical"
+        assert item["due_at"] == "2026-10-22T18:00:00Z"
+
+    async def test_nothing_is_translated_into_the_language_it_was_spoken_in(
+        self, client: AsyncClient
+    ) -> None:
+        """And this is the header that gave it away.
+
+        A Telugu conversation recorded under the English chip, read in
+        Telugu, used to be translated *into Telugu* — the comparison was
+        against `recording.language`, which was English. The round trip
+        produced a bundle whose `segments` exist, and `segments` existing is
+        what tells the clients that the transcript on screen is a rendering.
+        So the Telugu transcript announced itself as a Telugu translation of
+        itself.
+        """
+        session = await register(client, email="chip7@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(recording["id"], FakeLlm(summary=self.SPOKEN_TELUGU))
+
+        async with session_scope() as db:
+            service = RecordingService(db, get_storage_provider(), _RefusingLlm())
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="te-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        # Nothing stored, and nothing spent finding that out.
+        assert "te-IN" not in detail.json()["translations"]
+
+    async def test_the_tracked_task_titles_follow_the_chip(self, client: AsyncClient) -> None:
+        """The roster reads obligation rows, so it needs its own map.
+
+        Keyed by id rather than by position: the roster and the action items
+        are two different lists, and a task can be dismissed or deleted
+        between the two being read.
+        """
+        session = await register(client, email="chip8@example.com", display_name="Chip")
+        recording = await a_recording(client, session)
+        await transcribe(recording["id"], FakeLlm(summary=self.SPOKEN_TELUGU))
+
+        async with session_scope() as db:
+            created = await ObligationService(db).create(
+                kind="promise",
+                owner_id=session["user"]["id"],
+                assigner_id=None,
+                task="ఒక థమ్స్ అప్ తీసుకోరావాలి",
+                source_kind="recording",
+                source_id=recording["id"],
+                deadline_at=None,
+                deadline_text=None,
+                evidence="asked for a Thums Up",
+                confidence=0.9,
+                suggested=True,
+            )
+            assert created is not None
+            task_id = created.id
+
+        async with session_scope() as db:
+            service = RecordingService(
+                db,
+                get_storage_provider(),
+                FakeLlm(summary={"segments": ["Bring a Thums Up"]}),
+            )
+            await service.translate(
+                owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
+            )
+
+        detail = await client.get(
+            f"/v1/recordings/{recording['id']}", headers=auth_headers(session)
+        )
+        tasks = detail.json()["translations"]["en-IN"]["tasks"]
+        assert tasks == {task_id: "Bring a Thums Up"}
+
+        # The row itself is untouched. What somebody said they would do, in
+        # the language they said it in, is the record.
+        async with session_scope() as db:
+            row = await db.get(Obligation, task_id)
+            assert row is not None
+            assert row.task.startswith("ఒక")

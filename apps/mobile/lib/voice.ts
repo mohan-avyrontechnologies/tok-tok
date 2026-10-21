@@ -270,6 +270,8 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
         bodySerializer: () => form,
       });
       if (result.error || !result.data) {
+        // eslint-disable-next-line no-console
+        console.warn(`[voice] transcribe refused: ${JSON.stringify(result.error) ?? 'no body'}`);
         setStage('idle');
         setError(errorMessage(result.error, 'Those words could not be made out.'));
         return;
@@ -317,8 +319,26 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
         body: { transcript: english, language: heard.language },
       });
       if (result.error || !result.data) {
+        // Logged, because the sentence on screen is a fallback and a
+        // fallback hides which of several things went wrong. This failed in
+        // the field and the error body was the one thing nobody had — the
+        // same shape of gap as the geofence crossing that logged nothing
+        // until after the await.
+        // eslint-disable-next-line no-console
+        console.warn(`[voice] route refused: ${JSON.stringify(result.error) ?? 'no body'}`);
         setStage('idle');
-        setError(errorMessage(result.error, 'Could not work out who that was for.'));
+        // Two different sentences, because they are two different problems
+        // and the first report of this could not tell them apart. Every
+        // refusal this server makes carries a `message`; no error *and* no
+        // data means the answer itself could not be read — a gateway page, an
+        // empty body, a status the schema does not describe — and "could not
+        // work out who that was for" sends somebody to check their contacts
+        // for a fault that is nothing to do with them.
+        setError(
+          result.error
+            ? errorMessage(result.error, 'Could not work out who that was for.')
+            : 'Tok-Tok could not read the answer to that. Try once more.',
+        );
         return;
       }
       next = result.data as Routing;

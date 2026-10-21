@@ -128,34 +128,38 @@ export function VoiceSheet({
               }
             />
 
-            {/* The words, as soon as they exist.
-
-                These two stages are sequential calls to two different
-                models, a couple of seconds each, and until now both were
-                spent on a spinner — so the pipeline felt like the sum of
-                its parts. The transcript is known at the end of the first
-                one, and it is the thing the speaker actually wants to
-                check: a misheard name shows here, seconds before the
-                routing card would have shown it. */}
-            {flow.transcript && (
-              <View
-                style={{
-                  padding: theme.space[4],
-                  borderRadius: theme.radius.md,
-                  backgroundColor: theme.color.surfaceRaised,
-                  gap: theme.space[1],
-                }}
-              >
-                <Text style={[typeScale.label, { color: theme.color.inkMid }]}>
-                  What you said
-                </Text>
-                <Text style={[typeScale.body, { color: theme.color.ink }]}>
-                  {flow.transcript}
-                </Text>
-              </View>
-            )}
           </View>
         )}
+
+        {/* The words, as soon as they exist, and then for as long as the
+            sheet is open.
+
+            It used to be inside the two working stages, which meant it
+            vanished the moment anything failed — and failing is exactly when
+            it is wanted. "Could not work out who that was for" with nothing
+            else on screen gives somebody no way to tell a misheard name from
+            a name the resolver does not know, which are different problems
+            with different fixes: say it again, or add the contact.
+
+            The two stages are sequential calls to two different models, a
+            couple of seconds each, and the transcript is known at the end of
+            the first one. It is the thing the speaker actually wants to
+            check. */}
+        {flow.transcript ? (
+          <View
+            style={{
+              padding: theme.space[4],
+              borderRadius: theme.radius.md,
+              backgroundColor: theme.color.surfaceRaised,
+              gap: theme.space[1],
+            }}
+          >
+            <Text style={[typeScale.label, { color: theme.color.inkMid }]}>
+              {flow.error ? 'What it heard' : 'What you said'}
+            </Text>
+            <Text style={[typeScale.body, { color: theme.color.ink }]}>{flow.transcript}</Text>
+          </View>
+        ) : null}
 
         {(flow.stage === 'deciding' || flow.stage === 'sending') && flow.routing && (
           <ScrollView
