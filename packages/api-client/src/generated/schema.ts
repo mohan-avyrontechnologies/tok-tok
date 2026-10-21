@@ -1247,6 +1247,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/notifications/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Why recent messages made a sound, or did not
+         * @description The log for the signed-in person, newest first.
+         *
+         *     Scoped to the caller as recipient, which is the only scope that makes
+         *     sense: the rows say what reached *them*, and somebody else's delivery
+         *     says what reached a phone they do not hold.
+         *
+         *     `message_id` answers the single question this exists for — "why was that
+         *     one silent" — without the caller having to page through a list to find
+         *     it.
+         */
+        get: operations["list_deliveries_v1_notifications_deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/notifications/devices": {
         parameters: {
             query?: never;
@@ -1254,7 +1282,22 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * What is registered for push on this account
+         * @description Whether a token exists, and when the server last accepted it.
+         *
+         *     Read-only, and that is the point: the health screen needs to *check*
+         *     registration without changing it. The registering `PUT` would also answer
+         *     the question, by re-registering — which is a write on a diagnostic screen
+         *     and would mask exactly the fault being looked for, a token the server has
+         *     pruned.
+         *
+         *     The token itself is deliberately not returned. It is a bearer-ish string
+         *     for one phone's notifications, the screen only needs its age, and
+         *     nothing good comes of putting it on a display somebody is about to
+         *     screenshot.
+         */
+        get: operations["list_devices_v1_notifications_devices_get"];
         /**
          * Register this device for push, or refresh what is already registered
          * @description Claim a push token for the signed-in user.
@@ -1286,6 +1329,45 @@ export interface paths {
          *     confirm to a caller whether an arbitrary token exists.
          */
         delete: operations["unregister_device_v1_notifications_devices_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * This phone received a notification
+         * @description Complete the row with what happened at the other end.
+         *
+         *     ## Why the phone has to tell us
+         *
+         *     Everything before this point is what the *server* did. Whether a sound
+         *     came out of a phone is a fact only the phone has, and the gap between
+         *     those two is where this feature spent its worst days: a push the provider
+         *     accepted, a channel that existed, and silence in the room.
+         *
+         *     ## What it cannot cover, said plainly
+         *
+         *     A notification that arrives while the app is not running executes no
+         *     JavaScript, so nothing reports it. Those rows keep a null `received_at`
+         *     for ever, and that is honest — reading it as "lost" would mark every
+         *     closed-app delivery as a failure, which is most of them and the ones that
+         *     work best.
+         *
+         *     Idempotent, and first report wins: a notification can be delivered and
+         *     then tapped, and the interesting instant is the arrival rather than the
+         *     attention.
+         */
+        post: operations["record_receipt_v1_notifications_receipts_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2797,6 +2879,70 @@ export interface components {
              */
             started: components["schemas"]["ViewItem"][];
         };
+        /** DeliveryListResponse */
+        DeliveryListResponse: {
+            /**
+             * Deliveries
+             * @default []
+             */
+            deliveries: components["schemas"]["DeliveryOut"][];
+            /**
+             * Late After Ms
+             * @default 10000
+             */
+            late_after_ms: number;
+        };
+        /**
+         * DeliveryOut
+         * @description One person's path for one message.
+         */
+        DeliveryOut: {
+            /** Addressed */
+            addressed: boolean;
+            /** Announced */
+            announced: boolean;
+            /** Category */
+            category: string | null;
+            /** Client Detail */
+            client_detail: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Late */
+            late: boolean;
+            /** Latency Ms */
+            latency_ms: number | null;
+            /** Message Id */
+            message_id: string;
+            /** Push Channel */
+            push_channel: string | null;
+            /** Push Detail */
+            push_detail: string | null;
+            /** Push Ok */
+            push_ok: boolean | null;
+            /** Push Sent At */
+            push_sent_at: string | null;
+            /** Received At */
+            received_at: string | null;
+            /** Route */
+            route: string;
+            /** Speak Detail */
+            speak_detail: string | null;
+            /** Speak Ok */
+            speak_ok: boolean | null;
+            /** Speak Sent At */
+            speak_sent_at: string | null;
+        };
+        /** DeviceListResponse */
+        DeviceListResponse: {
+            /**
+             * Devices
+             * @default []
+             */
+            devices: components["schemas"]["DeviceOut"][];
+        };
         /** DeviceOut */
         DeviceOut: {
             /** Id */
@@ -3549,6 +3695,21 @@ export interface components {
         ReassignRequest: {
             /** Owner Id */
             owner_id: string;
+        };
+        /**
+         * ReceiptRequest
+         * @description What the phone did with a notification.
+         */
+        ReceiptRequest: {
+            /**
+             * Age Ms
+             * @default 0
+             */
+            age_ms: number;
+            /** Detail */
+            detail?: string | null;
+            /** Message Id */
+            message_id: string;
         };
         /** RecordingListResponse */
         RecordingListResponse: {
@@ -6714,6 +6875,58 @@ export interface operations {
             };
         };
     };
+    list_deliveries_v1_notifications_deliveries_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                message_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_devices_v1_notifications_devices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceListResponse"];
+                };
+            };
+        };
+    };
     register_device_v1_notifications_devices_put: {
         parameters: {
             query?: never;
@@ -6758,6 +6971,37 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_receipt_v1_notifications_receipts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceiptRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {

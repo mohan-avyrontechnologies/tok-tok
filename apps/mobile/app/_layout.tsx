@@ -18,6 +18,7 @@ import * as Linking from 'expo-linking';
 import { ShareIntentProvider, useShareIntentContext } from 'expo-share-intent';
 
 import * as alarms from '@/lib/alarms';
+import * as receipts from '@/lib/notification-receipts';
 import { loadPlayback } from '@/lib/playback-store';
 // Imported for its side effect, and at module scope deliberately. When
 // Android wakes this app to deliver a location fix it creates the process,
@@ -83,6 +84,31 @@ function RootNavigator() {
   // push about a message — and only the payload distinguishes them. Anything
   // unrecognised falls back to notes, which is where every notification
   // went before messages could arrive this way.
+  // Every notification this phone receives while any JavaScript is running,
+  // recorded before anything else happens to it.
+  //
+  // This is the half of the delivery log the server cannot write: it knows
+  // what Firebase accepted, not what arrived. A push that the provider
+  // delivered and the phone never saw is the exact shape of three of the
+  // failures in this project, and until now nothing anywhere could tell
+  // that apart from a push that arrived and made no sound.
+  //
+  // It cannot cover a notification that arrives with the app closed —
+  // nothing runs to see it — and that limit is stated where the row is read
+  // rather than papered over with a guess.
+  useEffect(() => {
+    const received = Notifications.addNotificationReceivedListener((notification) => {
+      const data = notification.request.content.data as Record<string, unknown> | null;
+      const messageId = typeof data?.message_id === 'string' ? data.message_id : null;
+      const channel =
+        typeof notification.request.content.data?.channel === 'string'
+          ? (notification.request.content.data.channel as string)
+          : (notification.request.trigger as { channelId?: string } | null)?.channelId;
+      void receipts.arrived(messageId, channel ? `shown on ${channel}` : 'shown');
+    });
+    return () => received.remove();
+  }, []);
+
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       // Only a tap on the notification *body* means "take me there". Done and

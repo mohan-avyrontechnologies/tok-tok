@@ -19,6 +19,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 
 import { Waveform } from '@/components/brand';
+import { NotificationBanner } from '@/components/notification-banner';
 import { Avatar, ConnectionBanner, Divider, EmptyState, Screen, Skeleton } from '@/components/ui';
 import { NewChatSheet } from '@/components/new-chat-sheet';
 import { NewGroupSheet } from '@/components/new-group-sheet';
@@ -185,6 +186,10 @@ export default function Chats() {
       </View>
 
       <ConnectionBanner state={state} />
+      {/* Unprompted, because the expensive case is a phone quietly mis-set
+          for a week with nobody suspecting anything. Only the states that
+          mean a notification *cannot* arrive — see the component. */}
+      <NotificationBanner />
 
       {loading ? (
         <ConversationSkeletons />

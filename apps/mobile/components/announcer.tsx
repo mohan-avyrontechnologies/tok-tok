@@ -64,6 +64,7 @@ import { AppState } from 'react-native';
 import * as Speech from 'expo-speech';
 
 import { hush, pickVoice, setJsAnnouncerActive, speak } from '@/lib/announce';
+import * as receipts from '@/lib/notification-receipts';
 import { useAuth } from '@/lib/auth';
 import { playback } from '@/lib/playback-store';
 import { useSocketEvent } from '@/lib/socket';
@@ -137,9 +138,17 @@ export function Announcer() {
     //
     // Only the person's own choice gates this now. If they asked for the
     // name and the app is open, the app says it.
-    if (!playback().speakAloud) return;
+    if (!playback().speakAloud) {
+      // Noted, because "the switch is off" and "the engine refused" are the
+      // two explanations for the same silence and they were indistinguishable
+      // from outside the app. Three days went into the second one while the
+      // first was also true.
+      void receipts.spoke(payload.message_id ?? null, 'not attempted: the switch is off');
+      return;
+    }
     // eslint-disable-next-line no-console
     console.log(`[announce] speaking: ${payload.line}`);
+    void receipts.spoke(payload.message_id ?? null, `attempted in ${payload.language ?? 'the default voice'}`);
     speak(payload.line, payload.language);
   });
 

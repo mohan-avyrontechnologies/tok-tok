@@ -878,6 +878,97 @@ class Reminder(Base, TimestampMixin):
 # ---------------------------------------------------------------------------
 # Delivery and oversight
 # ---------------------------------------------------------------------------
+class NotificationDelivery(Base):
+    """Why a message made a sound, or did not. One row per person per message.
+
+    ## Why this exists
+
+    "It was silent" and "it was late" have been debugged by hand, five times,
+    by plugging a phone into a laptop and reading a logcat — and three of
+    those turned out to be somewhere nobody had looked. The reason it took so
+    long each time is that the path has six places to fail and left no
+    evidence at any of them: the classifier, the announcement decision, the
+    presence check, the channel the push named, the provider's answer, and
+    whether the phone did anything when it arrived.
+
+    So the path records itself. One query answers "why was message X silent
+    for me", and the answer is a row rather than an inference.
+
+    ## One row per recipient, not per message
+
+    Because the interesting failures are per person: their phone was online
+    and somebody else's was not, their device asked for a hidden channel,
+    their announcement was the one that got a `speak` push. A row per message
+    would average all of that away.
+
+    ## What it deliberately does not hold
+
+    The message body. The log says a notification was sent on a named
+    channel, not what it said — the thread already holds the words, and a
+    diagnostic table is a bad place for a second copy of everybody's
+    messages.
+    """
+
+    __tablename__ = "notification_deliveries"
+
+    id: Mapped[str] = id_column()
+    message_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    recipient_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE")
+    )
+
+    # --- what was decided about it ---
+    #: 'work', 'personal', or null when the classifier found neither.
+    category: Mapped[str | None] = mapped_column(String(16))
+    #: Whether this person was named in the message.
+    addressed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: Whether they were given a spoken line of their own.
+    announced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    classified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: How it was meant to reach them: 'socket' when their app was open,
+    #: 'push' when it was not, 'none' when they are not a recipient of
+    #: anything audible. The presence check is the single most common reason
+    #: for an unexplained silence — a phone the server believed was online.
+    route: Mapped[str] = mapped_column(String(16), nullable=False)
+
+    # --- the notification the system draws ---
+    push_channel: Mapped[str | None] = mapped_column(String(64))
+    push_sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    push_ok: Mapped[bool | None] = mapped_column(Boolean)
+    #: The provider's own answer when it refused. Its words, not ours: "token
+    #: not registered" and "sender id mismatch" are different problems with
+    #: different fixes, and a generic failure message loses both.
+    push_detail: Mapped[str | None] = mapped_column(Text)
+
+    # --- the data-only push that wakes the native speaker ---
+    speak_sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    speak_ok: Mapped[bool | None] = mapped_column(Boolean)
+    speak_detail: Mapped[str | None] = mapped_column(Text)
+
+    # --- what the phone reported back ---
+    #: When the phone said it had the message. Null for a push that arrived
+    #: while the app was not running: nothing executes to report it, and
+    #: claiming otherwise would make every closed-app delivery look lost.
+    received_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Milliseconds from the message being accepted to the phone having it.
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    #: What the app did with it: shown, spoken, or the engine's refusal.
+    client_detail: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        # "My last twenty", which is what the health screen asks for.
+        Index("ix_deliveries_recipient_time", "recipient_id", "created_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
 class Device(Base, TimestampMixin):
     __tablename__ = "devices"
 

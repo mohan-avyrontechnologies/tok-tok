@@ -1510,6 +1510,214 @@
         "title": "CrossingResponse",
         "type": "object"
       },
+      "DeliveryListResponse": {
+        "properties": {
+          "deliveries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DeliveryOut"
+            },
+            "title": "Deliveries",
+            "type": "array"
+          },
+          "late_after_ms": {
+            "default": 10000,
+            "title": "Late After Ms",
+            "type": "integer"
+          }
+        },
+        "title": "DeliveryListResponse",
+        "type": "object"
+      },
+      "DeliveryOut": {
+        "description": "One person's path for one message.",
+        "properties": {
+          "addressed": {
+            "title": "Addressed",
+            "type": "boolean"
+          },
+          "announced": {
+            "title": "Announced",
+            "type": "boolean"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "client_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Detail"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "late": {
+            "title": "Late",
+            "type": "boolean"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "push_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Channel"
+          },
+          "push_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Detail"
+          },
+          "push_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Ok"
+          },
+          "push_sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Sent At"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Received At"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "speak_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speak Detail"
+          },
+          "speak_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speak Ok"
+          },
+          "speak_sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speak Sent At"
+          }
+        },
+        "required": [
+          "message_id",
+          "created_at",
+          "route",
+          "category",
+          "addressed",
+          "announced",
+          "push_channel",
+          "push_sent_at",
+          "push_ok",
+          "push_detail",
+          "speak_sent_at",
+          "speak_ok",
+          "speak_detail",
+          "received_at",
+          "latency_ms",
+          "client_detail",
+          "late"
+        ],
+        "title": "DeliveryOut",
+        "type": "object"
+      },
+      "DeviceListResponse": {
+        "properties": {
+          "devices": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DeviceOut"
+            },
+            "title": "Devices",
+            "type": "array"
+          }
+        },
+        "title": "DeviceListResponse",
+        "type": "object"
+      },
       "DeviceOut": {
         "properties": {
           "id": {
@@ -3360,6 +3568,42 @@
           "owner_id"
         ],
         "title": "ReassignRequest",
+        "type": "object"
+      },
+      "ReceiptRequest": {
+        "additionalProperties": false,
+        "description": "What the phone did with a notification.",
+        "properties": {
+          "age_ms": {
+            "default": 0,
+            "maximum": 3600000.0,
+            "minimum": 0.0,
+            "title": "Age Ms",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "message_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "ReceiptRequest",
         "type": "object"
       },
       "RecordingListResponse": {
@@ -9431,6 +9675,74 @@
         ]
       }
     },
+    "/v1/notifications/deliveries": {
+      "get": {
+        "description": "The log for the signed-in person, newest first.\n\nScoped to the caller as recipient, which is the only scope that makes\nsense: the rows say what reached *them*, and somebody else's delivery\nsays what reached a phone they do not hold.\n\n`message_id` answers the single question this exists for — \"why was that\none silent\" — without the caller having to page through a list to find\nit.",
+        "operationId": "list_deliveries_v1_notifications_deliveries_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "message_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Message Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Why recent messages made a sound, or did not",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
     "/v1/notifications/devices": {
       "delete": {
         "description": "Give up a token on sign-out.\n\nA query parameter rather than a body because ``DELETE`` bodies are\noptional in HTTP and dropped by enough proxies and client libraries to be\na poor place for the only field that matters.\n\nDeleting a token that is not there is a success, not a 404. The client\ncalls this while signing out and must not be left holding an error over a\nrow that is already in the state it asked for — and a 404 would also\nconfirm to a caller whether an arbitrary token exists.",
@@ -9471,6 +9783,31 @@
           }
         ],
         "summary": "Stop sending push to this device",
+        "tags": [
+          "notifications"
+        ]
+      },
+      "get": {
+        "description": "Whether a token exists, and when the server last accepted it.\n\nRead-only, and that is the point: the health screen needs to *check*\nregistration without changing it. The registering `PUT` would also answer\nthe question, by re-registering — which is a write on a diagnostic screen\nand would mask exactly the fault being looked for, a token the server has\npruned.\n\nThe token itself is deliberately not returned. It is a bearer-ish string\nfor one phone's notifications, the screen only needs its age, and\nnothing good comes of putting it on a display somebody is about to\nscreenshot.",
+        "operationId": "list_devices_v1_notifications_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What is registered for push on this account",
         "tags": [
           "notifications"
         ]
@@ -9516,6 +9853,46 @@
           }
         ],
         "summary": "Register this device for push, or refresh what is already registered",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/v1/notifications/receipts": {
+      "post": {
+        "description": "Complete the row with what happened at the other end.\n\n## Why the phone has to tell us\n\nEverything before this point is what the *server* did. Whether a sound\ncame out of a phone is a fact only the phone has, and the gap between\nthose two is where this feature spent its worst days: a push the provider\naccepted, a channel that existed, and silence in the room.\n\n## What it cannot cover, said plainly\n\nA notification that arrives while the app is not running executes no\nJavaScript, so nothing reports it. Those rows keep a null `received_at`\nfor ever, and that is honest — reading it as \"lost\" would mark every\nclosed-app delivery as a failure, which is most of them and the ones that\nwork best.\n\nIdempotent, and first report wins: a notification can be delivered and\nthen tapped, and the interesting instant is the arrival rather than the\nattention.",
+        "operationId": "record_receipt_v1_notifications_receipts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "This phone received a notification",
         "tags": [
           "notifications"
         ]

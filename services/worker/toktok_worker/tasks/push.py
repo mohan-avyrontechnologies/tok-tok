@@ -30,10 +30,11 @@ will be retried and send the notification twice.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import delete, select
+from sqlalchemy import Row, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core.announcements import announcement_line, clip_name
@@ -49,6 +50,7 @@ from toktok.realtime.events import (
     ServerEvent,
 )
 from toktok_worker import emit
+from toktok_worker.tasks.delivery_log import DeliveryLog, summarise
 
 log = get_logger(__name__)
 
@@ -167,6 +169,24 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             }
         offline = [user_id for user_id in recipient_ids if user_id not in online]
 
+        # The path records itself from here. See `delivery_log.py`: five of
+        # the six places this can fail have failed, and every investigation
+        # started with a USB cable because none of them left a trace.
+        deliveries = DeliveryLog(message_id=message_id)
+        classified_at = dt.datetime.now(dt.UTC) if category is not None else None
+        for recipient_id in recipient_ids:
+            deliveries.decided(
+                recipient_id,
+                # The presence check is the single most common explanation
+                # for an unexplained silence: a phone the server believed was
+                # online, so no push was ever sent.
+                route="socket" if recipient_id in online else "push",
+                category=category,
+                addressed=recipient_id in addressed,
+                announced=recipient_id in announced,
+                classified_at=classified_at,
+            )
+
         devices = (
             (
                 await db.execute(
@@ -272,6 +292,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
     ):
         if not tokens:
             continue
+        sent_at = dt.datetime.now(dt.UTC)
         result = await provider.send(
             tokens=tokens,
             title=title,
@@ -282,6 +303,14 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         )
         sent += len(result.delivered)
         invalid.extend(result.invalid_tokens)
+        _record(
+            deliveries,
+            devices=devices,
+            tokens=tokens,
+            result=result,
+            channel=channel,
+            at=sent_at,
+        )
 
     for user_id, (_name, language) in announced.items():
         mine = [(token, speaks) for owner, token, _, speaks in devices if owner == user_id]
@@ -310,6 +339,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             if not tokens:
                 continue
 
+            announced_at = dt.datetime.now(dt.UTC)
             result = await provider.send(
                 tokens=tokens,
                 # The announcement takes the title and the message keeps the
@@ -354,6 +384,14 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             )
             sent += len(result.delivered)
             invalid.extend(result.invalid_tokens)
+            _record(
+                deliveries,
+                devices=devices,
+                tokens=tokens,
+                result=result,
+                channel=clip,
+                at=announced_at,
+            )
 
             if not speaks:
                 continue
@@ -398,6 +436,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             # arrives four minutes late would have the phone announce a
             # message the person has already read, which is worse than not
             # announcing it. Sixty seconds, after which Firebase drops it.
+            spoke_at = dt.datetime.now(dt.UTC)
             speech = await provider.send(
                 tokens=tokens,
                 title="",
@@ -409,8 +448,24 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 ttl_seconds=60,
             )
             invalid.extend(speech.invalid_tokens)
+            deliveries.spoke(
+                user_id,
+                delivered=len(speech.delivered),
+                attempted=len(tokens),
+                invalid=len(speech.invalid_tokens),
+                at=spoke_at,
+            )
 
     await prune(invalid)
+    async with session_scope() as db:
+        # Its own session on purpose. The one above closed when the sends
+        # began — deliberately, so a slow provider holds no row locks — and
+        # the log is worth nothing if a failure to write it can fail the
+        # notification that already went out.
+        try:
+            await deliveries.write(db)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("push.delivery_log_failed", error=type(exc).__name__)
     log.info(
         "push.message",
         message_id=message_id,
@@ -420,6 +475,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         category=category,
         announced=len(announced),
         spoken=spoken,
+        **summarise(deliveries.entries),
     )
     return {
         "delivered": sent,
@@ -428,6 +484,40 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         "announced": len(announced),
         "spoken": spoken,
     }
+
+
+def _record(
+    deliveries: DeliveryLog,
+    *,
+    devices: Sequence[Row[tuple[str, str, bool, bool]]],
+    tokens: list[str],
+    result: Any,
+    channel: str | None,
+    at: dt.datetime,
+) -> None:
+    """Attribute one provider call to the people whose phones it was for.
+
+    A send goes to tokens; the log is per person. The device rows are the
+    only thing that knows which is whose, so the mapping happens here rather
+    than in the recorder — which then has nothing in it that knows what a
+    device is.
+    """
+    owners: dict[str, list[str]] = {}
+    for user_id, token, *_ in devices:
+        if token in tokens:
+            owners.setdefault(user_id, []).append(token)
+
+    delivered = set(result.delivered)
+    rejected = set(result.invalid_tokens)
+    for user_id, theirs in owners.items():
+        deliveries.pushed(
+            user_id,
+            channel=channel,
+            delivered=sum(1 for token in theirs if token in delivered),
+            attempted=len(theirs),
+            invalid=sum(1 for token in theirs if token in rejected),
+            at=at,
+        )
 
 
 async def _recipients(db: AsyncSession, message: Message) -> list[str]:

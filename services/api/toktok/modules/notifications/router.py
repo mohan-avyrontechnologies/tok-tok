@@ -27,12 +27,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete
+from sqlalchemy import delete, desc, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from toktok.api.deps import CurrentUserId, DbSession
 from toktok.core.ids import new_id
-from toktok.db.models import Device
+from toktok.db.models import Device, Message, NotificationDelivery
 from toktok.logging import get_logger
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -135,6 +135,42 @@ async def register_device(
     return DeviceOut(id=device.id, platform=device.platform, last_seen_at=device.last_seen_at)
 
 
+class DeviceListResponse(BaseModel):
+    devices: list[DeviceOut] = []
+
+
+@router.get(
+    "/devices",
+    response_model=DeviceListResponse,
+    summary="What is registered for push on this account",
+)
+async def list_devices(db: DbSession, user_id: CurrentUserId) -> DeviceListResponse:
+    """Whether a token exists, and when the server last accepted it.
+
+    Read-only, and that is the point: the health screen needs to *check*
+    registration without changing it. The registering `PUT` would also answer
+    the question, by re-registering — which is a write on a diagnostic screen
+    and would mask exactly the fault being looked for, a token the server has
+    pruned.
+
+    The token itself is deliberately not returned. It is a bearer-ish string
+    for one phone's notifications, the screen only needs its age, and
+    nothing good comes of putting it on a display somebody is about to
+    screenshot.
+    """
+    rows = await db.execute(
+        select(Device.id, Device.platform, Device.last_seen_at)
+        .where(Device.user_id == user_id)
+        .order_by(desc(Device.last_seen_at))
+    )
+    return DeviceListResponse(
+        devices=[
+            DeviceOut(id=row.id, platform=row.platform, last_seen_at=row.last_seen_at)
+            for row in rows
+        ]
+    )
+
+
 @router.delete(
     "/devices",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -162,3 +198,186 @@ async def unregister_device(
     await db.execute(
         delete(Device).where(Device.user_id == user_id, Device.push_token == push_token)
     )
+
+
+# ---------------------------------------------------------------------------
+# The delivery log
+#
+# "Why was message X silent" used to be answered with a USB cable and a
+# logcat, five times, and three of those turned out to be somewhere nobody
+# had looked. These two endpoints are the replacement: the worker records the
+# path as it walks it, the phone reports what it did when the push landed,
+# and the health screen reads the result.
+# ---------------------------------------------------------------------------
+
+#: Beyond this a message is late, not slow.
+#:
+#: Measured from the server accepting it to the phone having it. Production
+#: has been measured repeatedly at 260 to 520 milliseconds, so ten seconds is
+#: twenty times the normal case: not a threshold to tune, a line past which
+#: something is wrong. The fifteen-second delays reported in this project
+#: turned out to be a thread that never refetched rather than slow delivery,
+#: and this is what would have said so on the first report.
+LATE_AFTER_MS = 10_000
+
+
+class ReceiptRequest(BaseModel):
+    """What the phone did with a notification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: Annotated[str, Field(min_length=1, max_length=64)]
+    #: How long ago the phone received it, by its own clock.
+    #:
+    #: A duration rather than an instant, deliberately. A phone's absolute
+    #: clock can be minutes out — and a skewed clock would produce a latency
+    #: reading that is wrong in a way nobody could spot — while the gap
+    #: between two readings of the same clock is sound whatever it is set to.
+    age_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
+    #: Shown, spoken, or the engine's refusal. The app's own words.
+    detail: Annotated[str, Field(max_length=200)] | None = None
+
+
+class DeliveryOut(BaseModel):
+    """One person's path for one message."""
+
+    message_id: str
+    created_at: dt.datetime
+    route: str
+    category: str | None
+    addressed: bool
+    announced: bool
+    push_channel: str | None
+    push_sent_at: dt.datetime | None
+    push_ok: bool | None
+    push_detail: str | None
+    speak_sent_at: dt.datetime | None
+    speak_ok: bool | None
+    speak_detail: str | None
+    received_at: dt.datetime | None
+    latency_ms: int | None
+    client_detail: str | None
+    #: True when the phone had it more than `LATE_AFTER_MS` after the server
+    #: accepted it. Computed rather than stored: the threshold is a judgement
+    #: and judgements should not be frozen into old rows.
+    late: bool
+
+
+class DeliveryListResponse(BaseModel):
+    deliveries: list[DeliveryOut] = []
+    #: What counts as late, so the screen does not restate it independently.
+    late_after_ms: int = LATE_AFTER_MS
+
+
+def _delivery_out(row: NotificationDelivery) -> DeliveryOut:
+    return DeliveryOut(
+        message_id=row.message_id,
+        created_at=row.created_at,
+        route=row.route,
+        category=row.category,
+        addressed=row.addressed,
+        announced=row.announced,
+        push_channel=row.push_channel,
+        push_sent_at=row.push_sent_at,
+        push_ok=row.push_ok,
+        push_detail=row.push_detail,
+        speak_sent_at=row.speak_sent_at,
+        speak_ok=row.speak_ok,
+        speak_detail=row.speak_detail,
+        received_at=row.received_at,
+        latency_ms=row.latency_ms,
+        client_detail=row.client_detail,
+        late=row.latency_ms is not None and row.latency_ms > LATE_AFTER_MS,
+    )
+
+
+@router.get(
+    "/deliveries",
+    response_model=DeliveryListResponse,
+    summary="Why recent messages made a sound, or did not",
+)
+async def list_deliveries(
+    db: DbSession,
+    user_id: CurrentUserId,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    message_id: Annotated[str | None, Query(max_length=64)] = None,
+) -> DeliveryListResponse:
+    """The log for the signed-in person, newest first.
+
+    Scoped to the caller as recipient, which is the only scope that makes
+    sense: the rows say what reached *them*, and somebody else's delivery
+    says what reached a phone they do not hold.
+
+    `message_id` answers the single question this exists for — "why was that
+    one silent" — without the caller having to page through a list to find
+    it.
+    """
+    query = select(NotificationDelivery).where(NotificationDelivery.recipient_id == user_id)
+    if message_id:
+        query = query.where(NotificationDelivery.message_id == message_id)
+    rows = await db.scalars(query.order_by(desc(NotificationDelivery.created_at)).limit(limit))
+    return DeliveryListResponse(deliveries=[_delivery_out(row) for row in rows])
+
+
+@router.post(
+    "/receipts",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="This phone received a notification",
+)
+async def record_receipt(
+    body: ReceiptRequest, db: DbSession, user_id: CurrentUserId
+) -> None:
+    """Complete the row with what happened at the other end.
+
+    ## Why the phone has to tell us
+
+    Everything before this point is what the *server* did. Whether a sound
+    came out of a phone is a fact only the phone has, and the gap between
+    those two is where this feature spent its worst days: a push the provider
+    accepted, a channel that existed, and silence in the room.
+
+    ## What it cannot cover, said plainly
+
+    A notification that arrives while the app is not running executes no
+    JavaScript, so nothing reports it. Those rows keep a null `received_at`
+    for ever, and that is honest — reading it as "lost" would mark every
+    closed-app delivery as a failure, which is most of them and the ones that
+    work best.
+
+    Idempotent, and first report wins: a notification can be delivered and
+    then tapped, and the interesting instant is the arrival rather than the
+    attention.
+    """
+    # When the server accepted the message, which is the start of the clock.
+    accepted_at = await db.scalar(
+        select(Message.created_at).where(Message.id == body.message_id)
+    )
+    row = await db.scalar(
+        select(NotificationDelivery).where(
+            NotificationDelivery.message_id == body.message_id,
+            NotificationDelivery.recipient_id == user_id,
+        )
+    )
+    # No row is not an error. The worker writes after it sends, and a push
+    # that beats its own log — which happens, the provider is fast — would
+    # otherwise make the phone look wrong for being quick.
+    if row is None or row.received_at is not None:
+        return
+
+    now = dt.datetime.now(dt.UTC)
+    received_at = now - dt.timedelta(milliseconds=body.age_ms)
+    row.received_at = received_at
+    row.client_detail = body.detail
+    if accepted_at is not None:
+        row.latency_ms = max(0, int((received_at - accepted_at).total_seconds() * 1000))
+        if row.latency_ms > LATE_AFTER_MS:
+            # Worth a line in the server's own log as well as the column:
+            # somebody reading the logs for a bad hour should not have to
+            # know this table exists to notice that delivery was the problem.
+            log.warning(
+                "notification.late",
+                message_id=body.message_id,
+                latency_ms=row.latency_ms,
+                route=row.route,
+                channel=row.push_channel,
+            )
