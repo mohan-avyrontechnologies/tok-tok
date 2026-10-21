@@ -26,7 +26,12 @@ import Animated, {
 
 import { Button } from '@/components/ui';
 import { useTheme, type as typeScale } from '@/lib/theme';
-import { formatDuration, useVoiceFlow, type RoutingTarget } from '@/lib/voice';
+import {
+  formatDuration,
+  useVoiceFlow,
+  type KnownDestination,
+  type RoutingTarget,
+} from '@/lib/voice';
 
 const TITLES: Record<string, string> = {
   idle: 'Send by voice',
@@ -41,13 +46,23 @@ const TITLES: Record<string, string> = {
 export function VoiceSheet({
   onClose,
   onDelivered,
+  destination,
 }: {
   onClose: () => void;
   onDelivered: () => void;
+  /**
+   * Where this is going, when it is not a question.
+   *
+   * The thread screen passes it: being inside a conversation is the answer
+   * to "who is this for", and asking anyway put a card over a screen with
+   * the recipient's name at the top of it. It also skips the routing model,
+   * which is the slow half of the wait.
+   */
+  destination?: KnownDestination;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const flow = useVoiceFlow(onDelivered);
+  const flow = useVoiceFlow(onDelivered, destination);
 
   // The window has closed and the message stands, so the sheet goes. Done in
   // an effect rather than inside the countdown: closing is a side effect, and
@@ -158,6 +173,21 @@ export function VoiceSheet({
               {flow.error ? 'What it heard' : 'What you said'}
             </Text>
             <Text style={[typeScale.body, { color: theme.color.ink }]}>{flow.transcript}</Text>
+            {/* Per-stage timings, because "the voice pipeline is slow" is two
+                different complaints — the words took a while to come back, or
+                the decision about where they go did — and they have different
+                fixes. Shown rather than only logged so a report can say which
+                without anybody reading a logcat. */}
+            {flow.timing ? (
+              <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+                {`heard in ${(flow.timing.transcribeMs / 1000).toFixed(1)}s`}
+                {flow.timing.routeMs === null
+                  ? destination
+                    ? ` · straight to ${destination.label}`
+                    : ''
+                  : ` · recipient in ${(flow.timing.routeMs / 1000).toFixed(1)}s`}
+              </Text>
+            ) : null}
           </View>
         ) : null}
 

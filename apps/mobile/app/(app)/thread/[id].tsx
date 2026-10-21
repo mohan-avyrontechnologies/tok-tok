@@ -67,6 +67,17 @@ import { UploadError, uploadAttachment } from '@/lib/upload';
 /** How long a typing indicator survives without another ping. */
 const TYPING_TTL_MS = 4000;
 
+/**
+ * The tab bar's content height, as `(app)/_layout.tsx` sets it.
+ *
+ * Repeated rather than imported because the layout does not export it, and
+ * because the number this screen needs is "what is below me" — which happens
+ * to equal the bar's height and is a different fact from the bar's own
+ * styling. If the two ever disagree the symptom is a visible band, which is
+ * how this was found in the first place.
+ */
+const TAB_BAR_HEIGHT = 56;
+
 export default function Thread() {
   const theme = useTheme();
   const router = useRouter();
@@ -882,14 +893,39 @@ export default function Thread() {
           onCancelEdit={() => setEditing(null)}
           onAttach={() => setAttaching(true)}
           uploading={uploading}
+          // What the tab bar below already clears. Without this the composer
+          // pads for the gesture area a second time — the empty band between
+          // the message box and the bar — and with the keyboard up it lifts
+          // the input a tab bar's height too high. The height is the
+          // navigator's own: `TAB_CONTENT_HEIGHT + insets.bottom`.
+          clears={TAB_BAR_HEIGHT + insets.bottom}
         />
       </View>
 
-      {/* Voice routing addresses its own message, so it is not scoped to
-          this conversation — it may well end up somewhere else. The
-          reload afterwards picks up whatever it did. */}
+      {/* Addressed to *this* conversation, because that is what being in it
+          means.
+
+          It used to run the routing model and then ask "who is this for"
+          while the thread with that person's name on it was the screen
+          underneath — a question whose answer was already on display. Worse,
+          routing is the slow half: a second model call, seconds long, for a
+          decision nobody needed.
+
+          So from here the transcript is sent straight to this conversation.
+          The question is still asked from the Chats list, where there is
+          genuinely nothing to infer from. */}
       {speaking && (
-        <VoiceSheet onClose={() => setSpeaking(false)} onDelivered={() => void load()} />
+        <VoiceSheet
+          onClose={() => setSpeaking(false)}
+          onDelivered={() => void load()}
+          destination={{
+            // The same `send` the typed composer uses, so a spoken message
+            // takes the optimistic path, the retry and the error handling
+            // that one already has rather than a second copy of them.
+            send: send,
+            label: title || 'this chat',
+          }}
+        />
       )}
 
       {/* Closed before the upload starts, not after it finishes. The sheet's

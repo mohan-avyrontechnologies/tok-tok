@@ -49,8 +49,17 @@ export type VoiceStage =
 /** Android records AAC in an MPEG-4 container; the API allows this type. */
 const RECORDING_MIME = 'audio/mp4';
 
+/** How long each half took, for the sheet and for a bug report. */
+export interface VoiceTiming {
+  transcribeMs: number;
+  /** Null when there was nothing to route — a thread knows its recipient. */
+  routeMs: number | null;
+}
+
 export interface VoiceFlow {
   stage: VoiceStage;
+  /** Null until the words come back. */
+  timing: VoiceTiming | null;
   error: string | null;
   /** Peak level, 0–1, for the live waveform. */
   level: number;
@@ -80,7 +89,24 @@ export interface VoiceFlow {
   reset: () => void;
 }
 
-export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
+/**
+ * Where a spoken message is going, when that is not a question.
+ *
+ * Passed by the thread screen, which knows: being inside a conversation is
+ * what "who is this for" was asking about. From the Chats list there is
+ * nothing to infer and this is absent, so the routing model runs as before.
+ */
+export interface KnownDestination {
+  /** Send the transcript. Resolves when it is on its way. */
+  send: (text: string) => Promise<void>;
+  /** What to call it on screen, so the sheet can say where it went. */
+  label: string;
+}
+
+export function useVoiceFlow(
+  onDelivered: () => void,
+  destination?: KnownDestination,
+): VoiceFlow {
   // `isMeteringEnabled` is not part of `HIGH_QUALITY`, and Android's native
   // default is false — `AudioRecorder.kt` then returns no metering at all. So
   // `status.metering` below was always `undefined`, `level` was always 0, and
@@ -97,6 +123,7 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [routing, setRouting] = useState<Routing | null>(null);
   const [transcript, setTranscript] = useState<string | null>(null);
+  const [timing, setTiming] = useState<VoiceTiming | null>(null);
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [undoLeft, setUndoLeft] = useState(0);
   const [deliveredTo, setDeliveredTo] = useState<string[]>([]);
@@ -292,8 +319,9 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     }
 
     const heardAt = Date.now();
+    const transcribeMs = heardAt - startedAt;
     // eslint-disable-next-line no-console
-    console.log(`[voice] transcribe ${heardAt - startedAt}ms`);
+    console.log(`[voice] transcribe ${transcribeMs}ms`);
 
     const english = heard.text.trim();
     if (!english) {
@@ -302,14 +330,40 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
       return;
     }
 
+    // Shown before anything else happens to it, including before the
+    // decision about where it goes. The words are the thing the speaker
+    // wants to check, and a misheard name is visible here seconds before any
+    // card could show it.
+    setTranscript(english);
+    setTiming({ transcribeMs, routeMs: null });
+
+    // --- the short path ---
+    //
+    // Inside a thread there is no question to ask: this goes to the
+    // conversation that is on screen. That skips the routing call entirely,
+    // which is the slow half — a second model call, seconds long, for a
+    // decision already made by being in the thread.
+    if (destination) {
+      setStage('sending');
+      try {
+        await destination.send(english);
+      } catch {
+        setStage('idle');
+        setError('That could not be sent. The words are above; try again.');
+        return;
+      }
+      // eslint-disable-next-line no-console
+      console.log(`[voice] sent to ${destination.label} ${Date.now() - heardAt}ms`);
+      setStage('sent');
+      onDelivered();
+      return;
+    }
+
     // --- who is it for ---
     //
-    // Published before the second call starts, not after it finishes. The
-    // words are already known and they are the thing the speaker wants to
-    // check — a misheard name is visible here, seconds earlier than it used
-    // to be, and the wait for the model happens with something to read
-    // rather than with a spinner.
-    setTranscript(english);
+    // Only from the Chats list. The transcript is already on screen (above),
+    // so this wait happens with something to read rather than with a
+    // spinner.
     setStage('analysing');
     let next: Routing;
     try {
@@ -348,8 +402,10 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
       return;
     }
 
+    const routeMs = Date.now() - heardAt;
     // eslint-disable-next-line no-console
-    console.log(`[voice] route ${Date.now() - heardAt}ms`);
+    console.log(`[voice] route ${routeMs}ms`);
+    setTiming({ transcribeMs, routeMs });
 
     setRouting(next);
     // Pre-select the leading candidate so an ambiguous result is one tap from
@@ -454,6 +510,7 @@ export function useVoiceFlow(onDelivered: () => void): VoiceFlow {
     elapsedMs,
     routing,
     transcript,
+    timing,
     chosen,
     undoLeft,
     deliveredTo,

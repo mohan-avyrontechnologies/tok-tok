@@ -47,9 +47,31 @@ import { Keyboard, Platform } from 'react-native';
  *
  * Pure, so the rule can be tested without a keyboard, a screen or a phone —
  * which matters because the rule is the whole bug.
+ *
+ * ## `cleared`: what already sits below, and why it has to be subtracted
+ *
+ * The thread screen is a route in the tab navigator, so there is a tab bar
+ * beneath the composer — `56 + insets.bottom` tall — and the navigator has
+ * already inset the screen above it. The composer was then padding by
+ * `insets.bottom` again, for an area the tab bar was clearing twice over,
+ * which is the empty band between the message box and the tab bar.
+ *
+ * It matters with the keyboard up too, in the other direction. Under
+ * edge-to-edge the window is not resized, so the tab bar stays at the bottom
+ * of the screen *behind* the keyboard: the composer's own bottom edge is
+ * already a tab bar's height clear of it, and padding by the full keyboard
+ * height would push the input that far too high.
+ *
+ * So one subtraction covers both: clear whichever is taller, less whatever is
+ * already clearing it.
  */
-export function bottomInset(room: { keyboard: number; safeArea: number }): number {
-  return Math.max(room.keyboard, room.safeArea);
+export function bottomInset(room: {
+  keyboard: number;
+  safeArea: number;
+  /** How much is already cleared beneath this content. A tab bar, usually. */
+  cleared?: number;
+}): number {
+  return Math.max(Math.max(room.keyboard, room.safeArea) - (room.cleared ?? 0), 0);
 }
 
 /**

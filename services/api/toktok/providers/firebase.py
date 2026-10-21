@@ -61,7 +61,32 @@ _RENEW_MARGIN_SECONDS = 60
 # uninstalled, the token was regenerated, or it belongs to another sender.
 # Everything else — UNAVAILABLE, INTERNAL, QUOTA_EXCEEDED — is this minute's
 # problem, and the token stays.
-_DEAD_TOKEN_CODES = frozenset({"UNREGISTERED", "INVALID_ARGUMENT", "SENDER_ID_MISMATCH"})
+#: Codes that mean *this token* will never accept another message.
+#:
+#: `UNREGISTERED` is an uninstalled app or a token Firebase has replaced.
+#: `SENDER_ID_MISMATCH` is a token minted for a different Firebase project.
+#: Both are properties of the registration, and the only repair is for the
+#: phone to register again — so the row is deleted.
+_DEAD_TOKEN_CODES = frozenset({"UNREGISTERED", "SENDER_ID_MISMATCH"})
+
+#: Codes that mean *this message* was wrong, which is our fault and not the
+#: device's.
+#:
+#: `INVALID_ARGUMENT` used to be in the set above, and that was a category
+#: error with teeth. It says "the payload you sent is malformed"; treating it
+#: as "this phone is gone" turns any bug in an envelope into the silent,
+#: permanent destruction of somebody's push registration.
+#:
+#: Which is exactly what happened. The data-only envelope was missing its
+#: `message` wrapper, so every speak push came back `INVALID_ARGUMENT`, and
+#: every one of them deleted the device row. One announced message would
+#: arrive; the next had no device to send to and was silent with nothing
+#: anywhere saying why. Opening the app re-registered the token and bought
+#: exactly one more.
+#:
+#: So these are logged at error — somebody has to fix the payload — and the
+#: token is left alone.
+_OUR_BUG_CODES = frozenset({"INVALID_ARGUMENT", "THIRD_PARTY_AUTH_ERROR"})
 
 
 def load_credentials(raw: str) -> dict[str, Any]:
@@ -258,6 +283,19 @@ class FirebasePushProvider:
             log.info("firebase.token_dead", code=code)
             return token, True
 
+        if code in _OUR_BUG_CODES:
+            # Our payload, not their phone. At error level because nothing
+            # about this fixes itself and every send will fail the same way
+            # until somebody changes the envelope — which is precisely what
+            # went unnoticed while this was being read as a dead token.
+            log.error(
+                "firebase.payload_rejected",
+                status=response.status_code,
+                code=code,
+                data_only=data_only,
+            )
+            return token, None
+
         # Logged without the body: FCM echoes the request back in some error
         # shapes, and the request contains a registration token.
         log.warning("firebase.rejected", status=response.status_code, code=code)
@@ -316,7 +354,20 @@ class FirebasePushProvider:
                 # Firebase wants a duration string. Seconds with an `s` is
                 # the documented form.
                 android["ttl"] = f"{ttl_seconds}s"
-            return {"token": token, "data": data or {}, "android": android}
+            # Wrapped in `message`, like every other call, and that wrapping
+            # is the whole of this bug.
+            #
+            # This branch returned the message *unenveloped* —
+            # `{"token": ..., "data": ..., "android": ...}` — and the v1 API
+            # requires `{"message": {...}}`. So every speak push ever sent
+            # was answered with `INVALID_ARGUMENT`: not one of them reached a
+            # phone. Three days went into why the native speaker "never ran"
+            # on Samsung, and the answer was that it was never asked.
+            #
+            # See `send` for the second half of the damage: that error code
+            # was in the dead-token set, so each failure also deleted the
+            # device row, and the *next* message had nowhere to go at all.
+            return {"message": {"token": token, "data": data or {}, "android": android}}
 
         notification: dict[str, Any] = {"sound": "default"}
         # Android 8 and later take sound, vibration and whether a notification

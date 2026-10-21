@@ -52,6 +52,7 @@ export function Composer({
   onCancelEdit,
   onAttach,
   uploading = false,
+  clears = 0,
 }: {
   onSend: (body: string) => void | Promise<void>;
   onTyping?: () => void;
@@ -77,6 +78,15 @@ export function Composer({
    * This attaches a file to the conversation already on screen.
    */
   onAttach?: () => void;
+  /**
+   * How much of the bottom of the screen is already cleared below this.
+   *
+   * The thread screen passes its tab bar's height. Without it the composer
+   * pads for the gesture area a second time and leaves an empty band between
+   * itself and the bar — and with the keyboard up it lifts the input a tab
+   * bar's height too high. See `bottomInset`.
+   */
+  clears?: number;
   /** Shown instead of the paperclip while a file is on its way to storage. */
   uploading?: boolean;
 }) {
@@ -184,7 +194,8 @@ export function Composer({
           paddingHorizontal: theme.space[3],
           paddingTop: theme.space[3],
           paddingBottom:
-            bottomInset({ keyboard, safeArea: insets.bottom }) + theme.space[3],
+            bottomInset({ keyboard, safeArea: insets.bottom, cleared: clears }) +
+            theme.space[3],
         }}
       >
         {/* Hidden while editing: an edit changes words that were already sent,

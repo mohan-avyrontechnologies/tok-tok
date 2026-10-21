@@ -466,7 +466,18 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 data_only=True,
                 ttl_seconds=60,
             )
-            invalid.extend(speech.invalid_tokens)
+            # Deliberately *not* added to `invalid`.
+            #
+            # This message is unreliable by design — Firebase demotes
+            # high-priority messages that draw nothing, and Samsung drops
+            # them for a sleeping app — so a failure here is information, not
+            # evidence about the device. Feeding it to `prune` meant the
+            # least reliable thing in the system could delete the
+            # registration that the *visible* notification depends on, and
+            # for weeks it did: one announced message arrived, the next had
+            # no device at all.
+            #
+            # Whatever Firebase says about this push, the token stays.
             deliveries.spoke(
                 user_id,
                 delivered=len(speech.delivered),

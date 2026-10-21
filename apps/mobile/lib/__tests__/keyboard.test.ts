@@ -35,6 +35,38 @@ describe('bottomInset', () => {
     expect(bottomInset({ keyboard: 0, safeArea: 0 })).toBe(0);
   });
 
+  describe('when something below already clears the bottom', () => {
+    // The thread screen sits in the tab navigator, so a 56pt bar plus the
+    // gesture inset is beneath the composer and the navigator has already
+    // inset the screen above it. Padding for the gesture area again is the
+    // empty band between the message box and the tab bar.
+    const TAB_BAR = 56 + 48;
+
+    it('adds nothing when the bar already covers the gesture area', () => {
+      expect(bottomInset({ keyboard: 0, safeArea: 48, cleared: TAB_BAR })).toBe(0);
+    });
+
+    it('clears only the part of the keyboard the bar does not', () => {
+      // Under edge-to-edge the window is not resized, so the bar stays at the
+      // bottom of the screen behind the keyboard: the composer is already a
+      // bar's height clear of it. Padding by the full height would lift the
+      // input that much too high — the same bug in the other direction.
+      expect(bottomInset({ keyboard: 312, safeArea: 48, cleared: TAB_BAR })).toBe(208);
+    });
+
+    it('never goes negative', () => {
+      // A keyboard shorter than the bar, which a floating one can be.
+      expect(bottomInset({ keyboard: 40, safeArea: 48, cleared: TAB_BAR })).toBe(0);
+    });
+
+    it('behaves as before when nothing is below', () => {
+      // The notes and document screens, where the content reaches the
+      // bottom of the screen itself.
+      expect(bottomInset({ keyboard: 0, safeArea: 48 })).toBe(48);
+      expect(bottomInset({ keyboard: 312, safeArea: 48 })).toBe(312);
+    });
+  });
+
   it('still clears a keyboard shorter than the inset', () => {
     // A floating or split keyboard can report less than the gesture bar. The
     // content must clear whichever is taller, which is the whole point of

@@ -324,3 +324,127 @@ class TestSend:
         await provider.send(tokens=["a"], title="R", body="B")
 
         assert fcm.token_exchanges == 1
+
+
+class TestTheDataOnlyEnvelope:
+    """The bug that cost three days and every spoken announcement.
+
+    This branch returned its message *unenveloped* —
+    `{"token": ..., "data": ..., "android": ...}` — while the v1 API requires
+    `{"message": {...}}`. Every speak push ever sent came back
+    `INVALID_ARGUMENT`; not one reached a phone. The investigation went into
+    Samsung's battery manager, the foreground-service allowlist and the
+    high-priority quota, all of which are real and none of which was it: the
+    native speaker never ran because it was never asked.
+    """
+
+    async def test_it_is_wrapped_in_message_like_every_other_call(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        fcm = patched(FakeFcm())
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        await provider.send(
+            tokens=["a"],
+            title="",
+            body="",
+            data={"speak": "1"},
+            data_only=True,
+            ttl_seconds=60,
+        )
+
+        sent = fcm.sends[0]
+        assert "message" in sent, "the v1 API requires a `message` envelope"
+        assert sent["message"]["token"] == "a"
+        assert sent["message"]["data"] == {"speak": "1"}
+
+    async def test_it_carries_no_notification_key_at_all(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        """Its mere presence is what routes a message to the tray.
+
+        The whole purpose of this shape is to reach the app's own service on
+        a phone with no app alive, which a notification message cannot do.
+        """
+        fcm = patched(FakeFcm())
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        await provider.send(
+            tokens=["a"], title="", body="", data={"speak": "1"}, data_only=True
+        )
+
+        assert "notification" not in fcm.sends[0]["message"]
+        assert "notification" not in fcm.sends[0]["message"]["android"]
+
+    async def test_the_ttl_is_a_duration_string(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        """Seconds with an `s`. An integer is another `INVALID_ARGUMENT`."""
+        fcm = patched(FakeFcm())
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        await provider.send(
+            tokens=["a"], title="", body="", data_only=True, ttl_seconds=60
+        )
+
+        assert fcm.sends[0]["message"]["android"]["ttl"] == "60s"
+
+    async def test_high_priority_so_doze_does_not_defer_it(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        fcm = patched(FakeFcm())
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        await provider.send(tokens=["a"], title="", body="", data_only=True)
+
+        assert fcm.sends[0]["message"]["android"]["priority"] == "high"
+
+
+class TestWhatAPayloadErrorMayCost:
+    """`INVALID_ARGUMENT` is about the message, never about the phone.
+
+    It was in the dead-token set, and that was a category error with teeth: a
+    malformed envelope deleted the device row, so one announced message would
+    arrive and the next had nowhere to go — silently, with nothing anywhere
+    saying why. Opening the app re-registered the token and bought exactly one
+    more message. Six of eight silent in one evening, and the two that worked
+    were the two straight after a re-registration.
+    """
+
+    async def test_a_malformed_payload_does_not_kill_the_token(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        patched(FakeFcm(unregistered("INVALID_ARGUMENT")))
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        result = await provider.send(tokens=["a"], title="x", body="y")
+
+        assert result.delivered == []
+        # The token survives. Somebody has to fix the payload; nobody has to
+        # sign in again.
+        assert result.invalid_tokens == []
+
+    async def test_an_unregistered_token_still_does(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        """The distinction has to stay sharp in both directions.
+
+        An uninstalled app will never accept another notification, and
+        keeping its token means paying for a call that cannot succeed.
+        """
+        patched(FakeFcm(unregistered()))
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        result = await provider.send(tokens=["a"], title="x", body="y")
+
+        assert result.invalid_tokens == ["a"]
+
+    async def test_a_token_from_another_project_does_too(
+        self, service_account: dict[str, str], patched: InstallTransport
+    ) -> None:
+        patched(FakeFcm(unregistered("SENDER_ID_MISMATCH")))
+        provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
+
+        result = await provider.send(tokens=["a"], title="x", body="y")
+
+        assert result.invalid_tokens == ["a"]
