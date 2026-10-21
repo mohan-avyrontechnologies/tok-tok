@@ -252,11 +252,30 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         spoken += 1
 
     if not devices:
+        # Nobody offline has a phone registered, so there is nothing to send
+        # to — and this is the single most valuable row in the table.
+        #
+        # "The provider refused" and "there was nothing to send to" produce
+        # the same silence and have opposite fixes: wait, versus get the
+        # phone to register again. A reinstall, a sign-out, or a token the
+        # server pruned all land here, and until now the only trace was a
+        # count in a log line.
+        await _store(deliveries, message_id=message_id)
+        log.info(
+            "push.message",
+            message_id=message_id,
+            skipped="no devices",
+            offline=len(offline),
+            category=category,
+            spoken=spoken,
+            **summarise(deliveries.entries),
+        )
         return {
             "skipped": "no devices",
             "offline": len(offline),
             "category": category,
             "spoken": spoken,
+            **summarise(deliveries.entries),
         }
 
     title = _title(sender_name, conversation)
@@ -457,15 +476,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             )
 
     await prune(invalid)
-    async with session_scope() as db:
-        # Its own session on purpose. The one above closed when the sends
-        # began — deliberately, so a slow provider holds no row locks — and
-        # the log is worth nothing if a failure to write it can fail the
-        # notification that already went out.
-        try:
-            await deliveries.write(db)
-        except Exception as exc:  # pragma: no cover - defensive
-            log.warning("push.delivery_log_failed", error=type(exc).__name__)
+    await _store(deliveries, message_id=message_id)
     log.info(
         "push.message",
         message_id=message_id,
@@ -483,7 +494,25 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
         "category": category,
         "announced": len(announced),
         "spoken": spoken,
+        # The same counts the log line carries, so the job's result and its
+        # log cannot disagree — and so a test can assert on one of them.
+        **summarise(deliveries.entries),
     }
+
+
+async def _store(deliveries: DeliveryLog, *, message_id: str) -> None:
+    """Write the log, in its own session, never failing the job.
+
+    Its own session because the one that read the message closed before the
+    provider was called — deliberately, so a slow vendor holds no row locks.
+    And wrapped, because the log is worth nothing if failing to write it can
+    fail a notification that has already gone out.
+    """
+    try:
+        async with session_scope() as db:
+            await deliveries.write(db)
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("push.delivery_log_failed", message_id=message_id, error=type(exc).__name__)
 
 
 def _record(
