@@ -5,9 +5,45 @@ import { useState, type FormEvent } from 'react';
 import { api, errorMessage } from '@/lib/api';
 import type { ConversationSummary } from '@/lib/chat';
 import { formatTime } from '@/lib/chat';
-import { useT } from '@/lib/i18n';
+import { useT, type Translator } from '@/lib/i18n';
 import { useSocket } from '@/lib/socket';
 import { Button } from '@/components/ui/button';
+
+/**
+ * What a conversation's last message reads as in the list.
+ *
+ * A message with no body is not an empty conversation, and saying "No
+ * messages yet" over one is the kind of wrong that makes somebody think the
+ * app lost something. Each type that carries no text gets a word.
+ *
+ * Deliberately not reading `meta`: the sentence a system message turns into
+ * needs the event, which only the thread has. "Group updated" is the honest
+ * summary here and is what the phone says too.
+ */
+function previewOf(conversation: ConversationSummary, t: Translator): string {
+  const last = conversation.last_message;
+  if (last?.deleted_at) return 'Message deleted';
+  switch (last?.type) {
+    case 'system':
+      return 'Group updated';
+    case 'voice':
+      return 'Voice message';
+    case 'image':
+      return 'Photo';
+    case 'file':
+      return 'Document';
+    case 'location':
+      return 'Location';
+    default:
+      break;
+  }
+  if (last?.body) return last.body;
+  // A brand-new group has no messages at all. Its size is more use than "No
+  // messages yet", and it says the group is real.
+  return conversation.type === 'group'
+    ? t('chat.memberCount', { count: conversation.members.length })
+    : 'No messages yet';
+}
 
 export function ConversationList({
   conversations,
@@ -184,14 +220,15 @@ export function ConversationList({
                     </span>
                     <span className="flex items-center justify-between gap-2">
                       <span className="truncate text-[13px] text-ink-soft">
-                        {conversation.last_message?.deleted_at
-                          ? 'Message deleted'
-                          : conversation.last_message?.type === 'system'
-                            ? 'Group updated'
-                            : (conversation.last_message?.body ??
-                              (conversation.type === 'group'
-                                ? t('chat.memberCount', { count: conversation.members.length })
-                                : 'No messages yet'))}
+                        {/* Every type that carries no body needs a word of
+                            its own. This handled `system` and then fell
+                            through to the body — which a voice message, a
+                            photo, a document and a shared location all lack,
+                            so every one of them read "No messages yet" over a
+                            message that had just arrived. The phone had the
+                            same gap for locations; this half had it for four
+                            types. */}
+                        {previewOf(conversation, t)}
                       </span>
                       {conversation.unread_count > 0 && (
                         <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">

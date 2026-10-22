@@ -30,6 +30,7 @@ import {
   conversationTitle,
   formatListTime,
   otherMember,
+  previewOf,
   type ConversationSummary,
 } from '@/lib/chat';
 import { useSocket, useSocketEvent } from '@/lib/socket';
@@ -278,28 +279,13 @@ function ConversationRow({
   const other = otherMember(conversation, viewerId);
   const unread = conversation.unread_count > 0;
 
-  const preview = conversation.last_message;
-  // `MessagePreview` carries no `meta`, so the sentence a system message turns
-  // into cannot be built here — only in the thread, which has the event. A
-  // generic label is the honest answer, and the same one the web list gives.
-  // Without it a group whose last event was "Abhilash added Uday" read as "No
-  // messages yet", because the server writes `body: null` on a system message.
-  const previewText = preview?.deleted_at
-    ? 'Message deleted'
-    : preview?.type === 'system'
-      ? 'Group updated'
-      : preview?.type === 'voice'
-        ? 'Voice message'
-        : preview?.type === 'image'
-          ? 'Photo'
-          : preview?.type === 'file'
-            ? 'Document'
-            : (preview?.body ??
-              // A brand-new group has no messages at all. Its size is more use
-              // than "No messages yet", and it says the group is real.
-              (conversation.type === 'group'
-                ? `${conversation.members.length} ${conversation.members.length === 1 ? 'member' : 'members'}`
-                : 'No messages yet'));
+  // One named rule, shared with nothing else on this screen and tested
+  // against the message-type union — see `previewOf`. It was a chain of
+  // ternaries here and had fallen through to "No messages yet" twice, over a
+  // system message and then over a shared location.
+  const previewText = previewOf(conversation, (count) =>
+    count === 1 ? '1 member' : `${count} members`,
+  );
 
   return (
     <Animated.View
@@ -349,7 +335,9 @@ function ConversationRow({
                 {
                   color: unread ? theme.color.inkMid : theme.color.inkSoft,
                   flex: 1,
-                  fontStyle: preview?.deleted_at ? 'italic' : 'normal',
+                  // Italic for a deletion, because "Message deleted" is the
+                  // app speaking rather than anything somebody sent.
+                  fontStyle: conversation.last_message?.deleted_at ? 'italic' : 'normal',
                 },
               ]}
             >

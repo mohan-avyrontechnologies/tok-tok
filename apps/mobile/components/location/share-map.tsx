@@ -20,18 +20,25 @@
  * It does not follow the marker. A map that recentres itself every twenty
  * seconds cannot be panned — the moment somebody drags to look at the street
  * the share is heading towards, the next fix snatches it back. The camera is
- * jumped once when the first position arrives and then left alone.
+ * positioned once, declaratively, and then left alone.
+ *
+ * ## Why declaratively, and not by moving it afterwards
+ *
+ * It used to mount the camera with no position at all and then call `jumpTo`
+ * from an effect. An effect runs after the first paint and after the native
+ * view is attached — so the jump either arrived late or, if the map was not
+ * ready to receive it, never arrived. The first frame was therefore the
+ * camera's default: longitude zero, latitude zero, zoom zero. A shared
+ * location rendered as the whole planet, with the pin somewhere in the Gulf
+ * of Guinea, and it stayed that way.
+ *
+ * `initialViewState` is read by the map as it is created, so the first frame
+ * is already correct and there is nothing to arrive late. It is also only
+ * read once, which is exactly the "do not follow" behaviour above — the same
+ * property the effect was providing by accident.
  */
-import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import {
-  Camera,
-  GeoJSONSource,
-  Layer,
-  Map,
-  Marker,
-  type CameraRef,
-} from '@maplibre/maplibre-react-native';
+import { Linking, Pressable, Text, View } from 'react-native';
+import { Camera, GeoJSONSource, Layer, Map, Marker } from '@maplibre/maplibre-react-native';
 
 import { useTheme, type as typeScale } from '@/lib/theme';
 
@@ -46,6 +53,31 @@ export const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 export interface MapPoint {
   latitude: number;
   longitude: number;
+}
+
+/**
+ * Open a position in the phone's maps app.
+ *
+ * A `geo:` URI rather than a maps.google.com link, which is the difference
+ * between the app opening at that point and a browser opening a page that
+ * then asks to open the app. Android resolves it to whatever is installed —
+ * Google Maps on nearly every handset, and something else where it is not,
+ * which is the right behaviour for a link that means "show me this place".
+ *
+ * The coordinate is repeated as `q` on purpose. `geo:lat,lng` alone centres
+ * the map and drops no pin on some versions, so the point somebody tapped is
+ * left for them to find; `q` is what marks it.
+ */
+export async function openInMaps(point: MapPoint, label?: string): Promise<void> {
+  const at = `${point.latitude},${point.longitude}`;
+  const query = label ? `${at}(${encodeURIComponent(label)})` : at;
+  try {
+    await Linking.openURL(`geo:${at}?q=${query}`);
+  } catch {
+    // No maps app, or an OEM that refuses the scheme. Nothing is broken by
+    // failing here — the map in the bubble is still on screen — and there is
+    // no second guess worth making.
+  }
 }
 
 export function ShareMap({
@@ -67,16 +99,6 @@ export function ShareMap({
   height?: number;
 }) {
   const theme = useTheme();
-  const camera = useRef<CameraRef>(null);
-  const [centred, setCentred] = useState(false);
-
-  // Once, when the first position arrives, and never again. See the note
-  // above about why this is not a follow.
-  useEffect(() => {
-    if (centred || latest === null) return;
-    camera.current?.jumpTo({ center: [latest.longitude, latest.latitude], zoom: 15 });
-    setCentred(true);
-  }, [latest, centred]);
 
   if (latest === null) {
     // A share whose first point has not arrived yet. Says so rather than
@@ -111,8 +133,33 @@ export function ShareMap({
           // is where it belongs and where a bubble cannot crop it off. The
           // compass is noise at this size.
           compass={false}
+          // A tap opens the position in whatever maps app the phone has.
+          //
+          // Before this, a tap did nothing useful: the only thing on the map
+          // that handled one was the attribution button, so tapping a shared
+          // location opened a dialog about map data. The information somebody
+          // wants from a 180-pixel map is "where is that, and how do I get
+          // there", and neither answer is in this bubble — they are both one
+          // tap away in an app built for them.
+          //
+          // The attribution button keeps its own tap, because it is a child
+          // view and gets the event first. That matters: the licence requires
+          // the attribution to be reachable, so this deliberately does not
+          // cover the map with a transparent pressable.
+          onPress={() => void openInMaps(latest)}
         >
-          <Camera ref={camera} />
+          {/* Positioned as the map is built, so the first frame is right.
+              `latest` is non-null by here — the early return above covers a
+              share whose first point has not arrived — so there is never a
+              frame without a centre to use. */}
+          <Camera
+            initialViewState={{
+              center: [latest.longitude, latest.latitude],
+              // Close enough to read the street, wide enough to see which
+              // way the road goes. A pin at zoom 18 is a texture.
+              zoom: 15,
+            }}
+          />
 
           {path && (
             <GeoJSONSource

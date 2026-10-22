@@ -13,6 +13,7 @@
 import type { components } from '@toktok/api-client';
 
 export type Message = components['schemas']['MessageOut'];
+export type MessagePreview = components['schemas']['MessagePreview'];
 export type ConversationSummary = components['schemas']['ConversationSummary'];
 export type ConversationMemberSummary = components['schemas']['ConversationMemberSummary'];
 
@@ -20,6 +21,64 @@ export type ConversationMemberSummary = components['schemas']['ConversationMembe
 export interface PendingMessage extends Message {
   pending?: boolean;
   failed?: boolean;
+}
+
+/**
+ * What a conversation's last message reads as in the list.
+ *
+ * ## Why this is a named function and not a chain of ternaries
+ *
+ * It has been wrong twice, the same way both times: the chain handled the
+ * types somebody remembered and then fell back to `body`, so every type that
+ * carries no body landed on "No messages yet" — over a message that had just
+ * arrived. First a system message ("Abhilash added Uday"); then a shared
+ * location, reported from the field. The web half had only handled `system`,
+ * so four types read as an empty conversation there.
+ *
+ * The rule that prevents a third instance is not "remember to add a branch".
+ * It is that **every message type with no body has a word of its own**, and
+ * that is now checkable: `chat-preview.test.ts` walks the type union and
+ * fails if any of them falls through.
+ *
+ * Deliberately does not read `meta`. The sentence a system message turns into
+ * needs the event, which only the thread has — "Group updated" is the honest
+ * summary for a list, and it is what the web says too.
+ */
+export function previewOf(
+  conversation: Pick<ConversationSummary, 'type' | 'members' | 'last_message'>,
+  memberCount?: (count: number) => string,
+): string {
+  const last = conversation.last_message;
+  if (last?.deleted_at) return 'Message deleted';
+
+  switch (last?.type) {
+    case 'system':
+      return 'Group updated';
+    case 'voice':
+      return 'Voice message';
+    case 'image':
+      return 'Photo';
+    case 'file':
+      return 'Document';
+    case 'location':
+      // A share carries no body: the coordinates are a row in another table,
+      // so a thread of two hundred messages does not fetch two hundred of
+      // them.
+      return 'Location';
+    case 'text':
+    case undefined:
+      break;
+  }
+
+  if (last?.body) return last.body;
+
+  // Nothing has arrived. For a brand-new group its size is more use than "No
+  // messages yet", and it says the group is real.
+  if (conversation.type === 'group') {
+    const count = conversation.members.length;
+    return memberCount ? memberCount(count) : `${count} members`;
+  }
+  return 'No messages yet';
 }
 
 /**
