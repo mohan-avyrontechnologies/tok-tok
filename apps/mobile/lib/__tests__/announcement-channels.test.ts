@@ -55,6 +55,7 @@ import { CHANNELS, prepareAnnouncementChannels } from '../alarms';
 
 /** The nineteenth channel: silent, so the native speaker owns the sound. */
 const SILENT_ANNOUNCE = CHANNELS.announceSilent;
+const CHIME_ANNOUNCE = CHANNELS.announceChime;
 
 beforeEach(async () => {
   channels.length = 0;
@@ -94,19 +95,56 @@ describe('the channels the phone creates', () => {
    * read the line aloud instead, name included, without the two sounding over
    * each other.
    */
-  const sounding = () => channels.filter((c) => c.id !== SILENT_ANNOUNCE);
+  /** The eighteen spoken clips: one per category per language. */
+  const clips = () =>
+    channels.filter((c) => c.id !== SILENT_ANNOUNCE && c.id !== CHIME_ANNOUNCE);
 
   it('creates one per category per language and no more', () => {
-    expect(sounding()).toHaveLength(ANNOUNCING.length * ANNOUNCEMENT_LANGUAGES.length);
+    expect(clips()).toHaveLength(ANNOUNCING.length * ANNOUNCEMENT_LANGUAGES.length);
     expect(new Set(channels.map((c) => c.id)).size).toBe(channels.length);
   });
 
   it('gives each one its own clip as its sound', () => {
     // The sound is the whole feature. A channel created without one is a
     // notification that arrives silently and looks like nothing happened.
-    for (const channel of sounding()) {
+    for (const channel of clips()) {
       expect(channel.options.sound).toBe(`${channel.id}.wav`);
     }
+  });
+
+  it('also creates one chime channel, for a phone that speaks the line', () => {
+    // The third answer to one question, and the first that gives nothing up.
+    //
+    // The clip alone could not say a name. A silent channel plus the native
+    // speaker shipped as silence, because the service that would have spoken
+    // does not reliably run. The clip *and* the speaker was audible and
+    // played a bundled voice over the live one — two people saying the same
+    // sentence at once.
+    //
+    // A tone has no words to collide with: it guarantees audibility the way
+    // the clip did, and the voice that follows says what arrived.
+    const chime = channels.filter((c) => c.id === CHIME_ANNOUNCE);
+    expect(chime).toHaveLength(1);
+    expect(chime[0]?.options.sound).toBe('announce_chime.wav');
+    // Audible, and at the same importance as the clips. A chime nobody can
+    // hear is the silent channel again under a different name.
+    expect(chime[0]?.options.importance).toBe(4);
+  });
+
+  it('does not let the chime overrule Do Not Disturb', () => {
+    // It is half a second and it is wordless, which makes it tempting. Do
+    // Not Disturb is somebody saying they do not want to be interrupted, and
+    // a feature that reads work messages out loud is the last one that
+    // should argue.
+    const chime = channels.find((c) => c.id === CHIME_ANNOUNCE);
+    expect(chime?.options.bypassDnd).toBe(false);
+  });
+
+  it('keeps the chime out of the eighteen', () => {
+    // A tone has no language and no category, which is exactly why there is
+    // one of it. If it ever starts being named per language, the clips and
+    // the chime have been conflated and the settings list doubles.
+    expect(clips().map((c) => c.id)).not.toContain(CHIME_ANNOUNCE);
   });
 
   it('also creates one silent channel, for a phone that speaks', () => {

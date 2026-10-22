@@ -215,9 +215,37 @@ class TestTheRequest:
 
 class TestTheVoice:
     async def test_the_configured_speaker_is_the_default(self, patched: InstallTransport) -> None:
+        """Read from the setting rather than named twice.
+
+        It was `"shubh"` here and in `config.py`, so changing the voice broke
+        a test that was only ever asserting the default had not moved. The
+        voice *has* moved — to a female one, so the bundled clips and the
+        handset's own text-to-speech are not two different people talking over
+        each other — and what this test is for is that the configured value is
+        what reaches the vendor, whatever it happens to be.
+        """
         transport = patched(FakeTransport(payload=answer()))
-        await SarvamTtsProvider(settings_with()).synthesize(ENGLISH, language="en-IN")
-        assert transport.sent["speaker"] == "shubh"
+        settings = settings_with()
+        await SarvamTtsProvider(settings).synthesize(ENGLISH, language="en-IN")
+        assert transport.sent["speaker"] == settings.sarvam_tts_speaker
+
+    async def test_the_default_is_a_speaker_the_model_accepts(self) -> None:
+        """A 400 from the vendor, caught here instead.
+
+        `bulbul:v3` takes a different speaker list from v2, and a name from
+        the wrong list is rejected for every language with a 400 whose body is
+        the only place that says so. That cost one wasted regeneration run of
+        eighteen clips; this is the list the vendor itself named.
+        """
+        from toktok.config import get_settings
+
+        accepted = {
+            "aditya", "ritu", "ashutosh", "priya", "neha", "rahul", "pooja",
+            "rohan", "simran", "kavya", "amit", "dev", "ishita", "shreya",
+            "ratan", "varun", "manan", "sumit", "roopa", "kabir", "aayan",
+            "shubh", "advait", "anand", "tanya", "tarun",
+        }
+        assert get_settings().sarvam_tts_speaker in accepted
 
     async def test_the_caller_can_override_it(self, patched: InstallTransport) -> None:
         transport = patched(FakeTransport(payload=answer()))

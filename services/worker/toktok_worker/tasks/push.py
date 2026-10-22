@@ -88,6 +88,29 @@ PRIVATE_MESSAGE_CHANNEL = "messages-private-v1"
 # a service that does not run is silence, reliably, and that is what shipped.
 ANNOUNCE_SILENT_CHANNEL = "announce-silent-v1"
 
+# Half a second of chime, for a phone that reads the whole line aloud.
+#
+# The third answer to one question, and the first that does not trade away
+# something that matters.
+#
+# *The clip alone* said "you got a work message" and could not say a name,
+# because it is recorded before any message exists. *The silent channel* let
+# the native speaker say the name, and shipped as silence whenever the
+# service did not run — which was always, for a different reason than
+# anybody thought. *The clip plus the speaker* was audible and correct and
+# played a bundled male clip over the live female voice, two people talking
+# at once.
+#
+# A tone has no words to collide with. The chime guarantees audibility the
+# way the clip did, because the system plays a channel's sound whether or not
+# this app can run; the voice that follows says what arrived and whose it is;
+# and when the speech does not run, the chime has already played.
+#
+# One channel, not eighteen: a tone has no language and no category. Created
+# by `CHANNELS.announceChime` in `lib/alarms.ts`, and the sound is a build
+# resource, so it arrives with a new APK rather than over the air.
+ANNOUNCE_CHIME_CHANNEL = "announce-chime-v1"
+
 # What a message says when its content is not text. The body of a push
 # notification appears on a lock screen, so this is also the privacy line:
 # a voice note's transcript is not put on it.
@@ -358,6 +381,17 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
             if not tokens:
                 continue
 
+            # The chime for a phone that will speak the line itself; the
+            # spoken clip for one that cannot. Split by what the phone said
+            # it could do, which is the same `speaks` this loop already
+            # splits the `speak` push on — so there is one source of truth
+            # for the decision and no way for the two halves to disagree.
+            #
+            # A phone that reports `speaks_natively` and then fails to speak
+            # still heard the chime. That is the whole point of it being a
+            # sound on a channel rather than something the app plays: the
+            # system does it, and the system is always running.
+            channel = ANNOUNCE_CHIME_CHANNEL if speaks else clip
             announced_at = dt.datetime.now(dt.UTC)
             result = await provider.send(
                 tokens=tokens,
@@ -368,37 +402,25 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 title=lines[user_id],
                 body=body,
                 data=announce_data,
-                # The clip channel. Always, now, whatever the phone said it
-                # could do.
+                # Chosen above: the chime for a phone that will speak the
+                # line, the spoken clip for one that cannot.
                 #
-                # This used to be the silent channel for a phone that speaks,
-                # so the line would not be said twice over itself. The trade
-                # was wrong, and a device proved it: Samsung drops the
-                # data-only push that wakes the speaking service while still
-                # drawing this notification, which needs no app code. Silence
-                # on purpose plus a service that never runs is silence, every
-                # time, with nothing anywhere saying why.
+                # Either way the sound belongs to the *channel*, which is the
+                # part that has survived three designs. A channel is what Do
+                # Not Disturb silences, what the notification volume applies
+                # to, what a person can switch off on its own, and — the
+                # reason it matters most — what the system plays whether or
+                # not any of this app can run. The one design that gave that
+                # up, a silent channel plus a service that speaks, shipped as
+                # silence.
                 #
-                # So the sound is the system's job again. A channel is what
-                # Do Not Disturb silences, what the notification volume
-                # applies to, and what a person can switch off on its own —
-                # all of which came free here and had to be re-implemented by
-                # hand the moment we gave it up.
-                #
-                # The clip cannot say a name. That is now bought back in the
-                # two places it can be, neither of which can fail to silence:
-                # the app speaks the full line while it is open, and the
-                # native service speaks it when it does run. Both are
-                # additions to an announcement that is already audible rather
-                # than replacements for one.
-                #
-                # The channel name *is* the clip name, which is not a
-                # shortcut: a notification's sound belongs to its channel, a
-                # channel's settings freeze at creation, so the id has to
-                # change when the language does. One string encoding both
-                # category and language leaves the server and the phone no
-                # way to disagree.
-                channel=clip,
+                # For the clip, the channel id *is* the clip name, which is
+                # not a shortcut: a channel's settings freeze at creation, so
+                # the id has to change when the language does, and one string
+                # encoding both category and language leaves the server and
+                # the phone no way to disagree. The chime needs none of that
+                # — a tone has no language — which is why there is one of it.
+                channel=channel,
                 tag=f"conversation:{conversation_id}",
             )
             sent += len(result.delivered)
@@ -408,7 +430,7 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 devices=devices,
                 tokens=tokens,
                 result=result,
-                channel=clip,
+                channel=channel,
                 at=announced_at,
             )
 
@@ -460,7 +482,17 @@ async def push_message(ctx: dict[str, Any], message_id: str) -> dict[str, Any]:
                 tokens=tokens,
                 title="",
                 body="",
-                data={**announce_data, "speak": "1"},
+                data={
+                    **announce_data,
+                    "speak": "1",
+                    # Whether the notification beside this one chimed rather
+                    # than spoke. The native speaker needs it for two
+                    # decisions it cannot make for itself: do not duck a
+                    # chime, and start the line *after* it rather than over
+                    # it. Sent rather than inferred, because the server is
+                    # what chose the channel.
+                    "announce_chime": "1" if speaks else "0",
+                },
                 channel=None,
                 tag=None,
                 data_only=True,

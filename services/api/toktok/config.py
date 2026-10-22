@@ -225,11 +225,29 @@ class Settings(BaseSettings):
     # Bulbul is the speech *synthesis* model, and the same subscription key
     # serves it — which is why reading a message aloud needs no second vendor.
     sarvam_tts_model: str = "bulbul:v3"
-    # Bulbul's own default for v3. A voice rather than a gender or a style:
-    # the speakers are multilingual, so one name reads English, Hindi and
-    # Telugu, and `languages.Language.tts_voice` overrides it per language for
-    # anybody who decides Telugu should be read by somebody else.
-    sarvam_tts_speaker: str = "shubh"
+    # A voice rather than a gender or a style: the speakers are multilingual,
+    # so one name reads English, Hindi and Telugu, and
+    # `languages.Language.tts_voice` overrides it per language for anybody who
+    # decides Telugu should be read by somebody else.
+    #
+    # Female, and chosen to match rather than for its own sake. Android's own
+    # text-to-speech reads the live announcement in a female voice on this
+    # handset, and the bundled clips were Bulbul's male default — so a phone
+    # that could do both played a man saying "you got a work message" over a
+    # woman saying the actual sentence. Two people talking at once reads as a
+    # bug even when both halves are working.
+    #
+    # Changing this does not change the committed clips. They are recorded by
+    # `scripts/generate_announcement_clips.py` and bundled into the APK; this
+    # is the voice the *next* recording run will use, and the live path for a
+    # message read aloud on the server's side.
+    #
+    # `priya`, from the list `bulbul:v3` actually accepts. Worth writing down
+    # because it is not the same list as v2's: `anushka` is v2's female
+    # default, is rejected here with a 400, and the message naming the valid
+    # speakers is the only place that says so. Asked of the vendor rather
+    # than guessed at twice.
+    sarvam_tts_speaker: str = "priya"
     # WAV because it is unambiguous. Bulbul will also return opus, mp3 and
     # flac, and the saving would be real — but a container the player guesses
     # wrong about is a message that silently does not play, and these are at

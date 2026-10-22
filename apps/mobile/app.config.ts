@@ -56,8 +56,19 @@
  *
  * So: the bump and the build go together, in that order, and nothing is
  * published in between. If an update is pure JavaScript and works on the
- * installed build, it belongs at the installed build's runtime. Back to 17
- * for exactly that reason, until a native change actually needs an APK.
+ * installed build, it belongs at the installed build's runtime.
+ *
+ * It went back to 17 for that reason and is now **19**, with build 33, for a
+ * native change that genuinely needs one: a new notification sound. The
+ * half-second chime is a file in `res/raw`, which only a build can contain —
+ * and `AnnounceSpeakerService` reads a new `announce_chime` flag to know not
+ * to duck it and to start speaking after it. Neither half can arrive over the
+ * air.
+ *
+ * 18 is skipped deliberately. Build 32 was published at 18 and never
+ * installed; reusing the number would mean two different native builds
+ * sharing one runtime, which is the exact confusion this number exists to
+ * prevent.
  *
  * The rule it enforces is narrow and worth stating plainly. A debug build
  * run from Expo Go may fall back to the emulator's loopback alias, because

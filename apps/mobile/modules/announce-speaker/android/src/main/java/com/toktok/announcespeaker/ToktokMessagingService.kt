@@ -75,6 +75,19 @@ class ToktokMessagingService : ExpoFirebaseMessagingService() {
       // matches a category and a language is the server's decision and is
       // already in `clip_name`.
       clip = data[KEY_CLIP]?.trim().orEmpty(),
+      // Whether the notification that arrived with this made a *chime*
+      // rather than speaking the clip.
+      //
+      // It changes two things, and getting either wrong is audible. The
+      // chime must not be ducked — it is the half-second that guarantees
+      // somebody heard anything at all — and the line must start after it
+      // rather than over it, or the tone and the voice overlap and sound
+      // like two notifications.
+      //
+      // Sent by the server, not inferred here: the server is what chose the
+      // channel, from what this phone reported it could do, and a second
+      // guess at the same question is a second thing that can be wrong.
+      chimed = data[KEY_CHIME] == "1",
     )
   }
 
@@ -84,5 +97,8 @@ class ToktokMessagingService : ExpoFirebaseMessagingService() {
     const val KEY_LINE = "announce_line"
     const val KEY_LANGUAGE = "announce_language"
     const val KEY_CLIP = "announce_clip"
+
+    /** "1" when the notification's own sound was the chime. */
+    const val KEY_CHIME = "announce_chime"
   }
 }

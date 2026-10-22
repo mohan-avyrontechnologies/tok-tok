@@ -97,6 +97,7 @@ class AnnounceSpeakerService : Service() {
 
     val language = request.getStringExtra(EXTRA_LANGUAGE)?.trim().orEmpty()
     val clip = request.getStringExtra(EXTRA_CLIP)?.trim().orEmpty()
+    val chimed = request.getBooleanExtra(EXTRA_CHIMED, false)
 
     // A hard stop, whatever happens. Every failure path in `TextToSpeech` is
     // a callback that may never arrive — no engine, a voice that fails to
@@ -107,7 +108,22 @@ class AnnounceSpeakerService : Service() {
     giveUp = Runnable { finish() }
     handler.postDelayed(giveUp!!, GIVE_UP_MS)
 
-    startSpeaking(line, language, clip)
+    if (chimed) {
+      // Let it ring, then speak.
+      //
+      // The chime is the guarantee: the system plays it whether or not this
+      // process ever starts, so by the time this code runs it is already
+      // sounding. Ducking it — which is what this service does to the spoken
+      // clip — would cut off the one part that cannot fail, and speaking
+      // over it puts a tone under the first syllable of somebody's name.
+      //
+      // The delay is the chime's own length. It is a wait inside a
+      // foreground service that is allowed fifteen seconds, and the engine
+      // takes a few hundred milliseconds to warm up inside it anyway.
+      handler.postDelayed({ startSpeaking(line, language, clip, chimed = true) }, CHIME_MS)
+    } else {
+      startSpeaking(line, language, clip)
+    }
     return START_NOT_STICKY
   }
 
@@ -183,7 +199,14 @@ class AnnounceSpeakerService : Service() {
    * so this asks for exclusive audio focus, which well-behaved playback
    * yields to, and removes the notification the sound came with.
    */
-  private fun silenceTheClip() {
+  private fun silenceTheClip(chimed: Boolean = false) {
+    if (chimed) {
+      // Nothing to silence, and everything to lose by trying. The chime is
+      // deliberately audible and is the only sound guaranteed to play; it is
+      // over before the voice starts.
+      return
+    }
+
     val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     runCatching {
       @Suppress("DEPRECATION")
@@ -203,7 +226,12 @@ class AnnounceSpeakerService : Service() {
 
   // --- speaking -------------------------------------------------------------
 
-  private fun startSpeaking(line: String, language: String, clip: String) {
+  private fun startSpeaking(
+    line: String,
+    language: String,
+    clip: String,
+    chimed: Boolean = false,
+  ) {
     // Held before the engine is built, because every way it can fail is a
     // callback that needs to know what to fall back to and cannot be handed
     // an argument.
@@ -219,19 +247,21 @@ class AnnounceSpeakerService : Service() {
 
     // Take the clip's place rather than adding to it.
     //
-    // The announcement now always arrives on an audible channel, because a
+    // The announcement always arrives on an audible channel, because a
     // silent one plus a service that never runs is silence — see the note in
-    // `push.py`. So by the time this runs the system has already started the
-    // clip, and the honest thing is to replace what is left of it.
+    // `push.py`. What that channel plays is now one of two things, and they
+    // want opposite treatment.
     //
-    // Two steps, and neither is complete on its own. Transient-exclusive
-    // audio focus asks whatever is playing to stop, which is what quietens a
-    // notification sound mid-way; cancelling the banner removes the thing the
-    // sound belonged to. What cannot be undone is the fraction of a second
-    // already out of the speaker, so a short overlap is possible. That is
-    // accepted: a clipped word in front of the full line is better than the
-    // design where the line was the only sound and often did not happen.
-    silenceTheClip()
+    // A **chime** is left alone. It is half a second, it is already over or
+    // nearly so, and it is the only sound guaranteed to have played at all.
+    //
+    // A **spoken clip** is ducked, because it is the same sentence this is
+    // about to say properly and two voices saying it at once is the bug this
+    // whole arrangement exists to avoid. Transient-exclusive audio focus asks
+    // whatever is playing to stop; what cannot be undone is the fraction of a
+    // second already out of the speaker, so a short overlap is possible and
+    // accepted.
+    silenceTheClip(chimed)
 
     val engine =
       TextToSpeech(
@@ -469,6 +499,7 @@ class AnnounceSpeakerService : Service() {
     private const val EXTRA_LINE = "line"
     private const val EXTRA_LANGUAGE = "language"
     private const val EXTRA_CLIP = "clip"
+    private const val EXTRA_CHIMED = "chimed"
 
     private const val SERVICE_CHANNEL = "toktok.announce-speaker-v1"
     private const val NOTIFICATION_ID = 8_501
@@ -492,12 +523,31 @@ class AnnounceSpeakerService : Service() {
      */
     private const val GIVE_UP_MS = 15_000L
 
-    fun speak(context: Context, line: String, language: String, clip: String) {
+    /**
+     * How long the chime takes, from `scripts/generate_chime.py`.
+     *
+     * Repeated here rather than measured because the file is in `res/raw`
+     * and there is no cheap way to ask its length before playing it — and
+     * because if the two ever disagree the symptom is small either way: a
+     * fraction of overlap, or a fraction of silence between the tone and the
+     * voice. Both are better than the alternative this replaced, which was
+     * two voices at once.
+     */
+    private const val CHIME_MS = 550L
+
+    fun speak(
+      context: Context,
+      line: String,
+      language: String,
+      clip: String,
+      chimed: Boolean = false,
+    ) {
       val intent =
         Intent(context, AnnounceSpeakerService::class.java).apply {
           putExtra(EXTRA_LINE, line)
           putExtra(EXTRA_LANGUAGE, language)
           putExtra(EXTRA_CLIP, clip)
+          putExtra(EXTRA_CHIMED, chimed)
         }
       // From a high-priority Firebase message the app is briefly allowlisted,
       // which is what makes starting a foreground service from the

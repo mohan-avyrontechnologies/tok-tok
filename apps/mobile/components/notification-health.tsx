@@ -62,6 +62,14 @@ const EXPECTED: ChannelExpectation[] = [
   { id: CHANNELS.privateMessage, label: 'Messages (content hidden)', importance: 4, audible: true },
   { id: CHANNELS.reminder, label: 'Reminders', importance: 5, audible: true },
   { id: CHANNELS.obligation, label: 'Tasks', importance: 3, audible: true },
+  // The half-second chime that precedes a spoken announcement. Graded like
+  // the rest: a muted chime means an announcement arrives with nothing to
+  // mark it, on precisely the phones that asked to be read to.
+  { id: CHANNELS.announceChime, label: 'Announcement chime', importance: 4, audible: true },
+  // And the silent one, checked for the opposite: it is *supposed* to make no
+  // sound, so `audible: false` stops a permanent red appearing beside a
+  // channel that is working exactly as designed.
+  { id: CHANNELS.announceSilent, label: 'Announcements (app reads them)', importance: 4, audible: false },
 ];
 
 export function NotificationHealth() {
