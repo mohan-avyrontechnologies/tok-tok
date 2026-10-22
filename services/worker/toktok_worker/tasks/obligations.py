@@ -24,6 +24,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 
 from toktok.config import get_settings
+from toktok.core.announcements import spoken_alert_line
 from toktok.db.models import Device, User
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
@@ -33,6 +34,7 @@ from toktok.providers.registry import get_llm_provider, get_push_provider
 from toktok.realtime import presence
 from toktok.realtime.broadcast import broadcast_obligation_due
 from toktok_worker.tasks.push import prune
+from toktok_worker.tasks.spoken import Spoken, channel_for, send_spoken_push
 
 
 def _emitter() -> socketio.AsyncRedisManager:
@@ -237,6 +239,20 @@ async def _deliver(nudges: list[Nudge], ctx: dict[str, Any]) -> dict[str, int]:
                 role=nudge.role,
                 reason=nudge.reason,
                 counterparty=nudge.counterparty,
+                # The sentence to read out, for a phone with the app open.
+                #
+                # Carried on the event rather than built on the device for the
+                # same reason the push carries it: the wording and the
+                # language are the server's, so a phone and a tab cannot
+                # disagree about what this task is called — and the device's
+                # only job is to say it.
+                line=spoken_alert_line(
+                    what=nudge.task,
+                    kind="waiting" if nudge.role == "waiting" else "task",
+                    language=nudge.language,
+                    who=nudge.counterparty,
+                ),
+                language=nudge.language,
             )
         except Exception as exc:
             # An unreachable socket bus must not stop the push half, and must
@@ -282,33 +298,94 @@ async def _push_nudge(provider: PushProvider, redis: Redis, nudge: Nudge) -> Non
         return
 
     async with session_scope() as db:
-        tokens = list(
-            (
-                await db.scalars(select(Device.push_token).where(Device.user_id == nudge.user_id))
-            ).all()
-        )
+        devices = (
+            await db.execute(
+                select(Device.push_token, Device.speaks_natively).where(
+                    Device.user_id == nudge.user_id
+                )
+            )
+        ).all()
         # Their own switch, checked here as well as in the sweep. The sweep
         # read it when the batch was resolved; a person who turned push off in
         # the seconds since should not be the last one to find out.
         quiet = await db.scalar(select(User.notify_push).where(User.id == nudge.user_id))
 
+    tokens = [token for token, _ in devices]
     if not tokens or quiet is False:
         # No registered device, or push declined. The socket event is the whole
         # of delivery for this person, which is the normal case on web.
         return
 
-    result = await provider.send(
-        tokens=tokens,
-        title=_title(nudge),
-        body=_body(nudge),
-        data={
-            "type": "obligation",
-            "obligation_id": nudge.obligation_id,
-            "role": nudge.role,
-            "reason": nudge.reason,
-            "categoryId": OBLIGATION_CATEGORY,
-        },
-        channel=_channel_for(nudge),
-        tag=nudge.obligation_id,
+    channel = _channel_for(nudge)
+    data = {
+        "type": "obligation",
+        "obligation_id": nudge.obligation_id,
+        "role": nudge.role,
+        "reason": nudge.reason,
+        "categoryId": OBLIGATION_CATEGORY,
+    }
+
+    # Whether this one is read aloud.
+    #
+    # Two conditions, and the second is the interesting one.
+    #
+    # **Their switch**, because "say things out loud" is one preference and
+    # not one per feature.
+    #
+    # **Only on the ordinary channel.** An insistent task — important or
+    # medical — is pushed to the reminder channel, which carries sixty
+    # seconds of alarm, and that alarm *is* its audibility: it is what wakes
+    # somebody at three in the morning about medication. Speaking over it is
+    # noise, and ducking it to speak would trade a guarantee for a sentence.
+    # So the loud ones keep the alarm and the ordinary ones get the voice,
+    # which is also the split that matches what each is for.
+    line = (
+        spoken_alert_line(
+            what=nudge.task,
+            kind="waiting" if nudge.role == "waiting" else "task",
+            language=nudge.language,
+            who=nudge.counterparty,
+        )
+        # Their switch and their language came with the nudge: the sweep
+        # resolved every recipient's preferences in one query, so there is
+        # nothing to look up here.
+        if nudge.speak_aloud and channel == OBLIGATION_CHANNEL
+        else ""
     )
-    await prune(result.invalid_tokens)
+
+    invalid: list[str] = []
+    # Split by what each phone can do, as the message path does: a phone that
+    # will speak the line gets the chime, so the words do not arrive twice.
+    for speaks in (False, True):
+        theirs = [token for token, natively in devices if bool(natively) is speaks]
+        if not theirs:
+            continue
+        speaking = speaks and bool(line)
+        result = await provider.send(
+            tokens=theirs,
+            title=_title(nudge),
+            body=_body(nudge),
+            data=data,
+            channel=channel_for(speaks=speaking, audible_channel=channel),
+            tag=nudge.obligation_id,
+        )
+        invalid.extend(result.invalid_tokens)
+
+        if speaking:
+            # On top of a notification that is already audible, never instead
+            # of one. See `send_spoken_push` for why this message cannot be
+            # depended on and why its failures cost nothing.
+            spoke = await send_spoken_push(
+                provider,
+                tokens=theirs,
+                spoken=Spoken(line=line, language=nudge.language, clip=None),
+                data=data,
+            )
+            log.info(
+                "obligation.spoken",
+                obligation_id=nudge.obligation_id,
+                devices=len(theirs),
+                delivered=spoke,
+            )
+
+    await prune(invalid)

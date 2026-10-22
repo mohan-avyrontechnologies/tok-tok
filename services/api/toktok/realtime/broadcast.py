@@ -249,6 +249,8 @@ async def broadcast_obligation_due(
     role: str,
     reason: str,
     counterparty: str | None = None,
+    line: str = "",
+    language: str | None = None,
 ) -> None:
     """Tell one person their devices should surface this obligation now.
 
@@ -277,6 +279,8 @@ async def broadcast_obligation_due(
         role=role,
         reason=reason,
         counterparty=counterparty,
+        line=line,
+        language=language,
     )
     await sio.emit(
         ServerEvent.OBLIGATION_DUE.value,

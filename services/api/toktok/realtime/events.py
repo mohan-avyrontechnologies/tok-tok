@@ -388,6 +388,16 @@ class ObligationDuePayload(SocketPayload):
     # The other party, by display name, when there is one. A nudge that cannot
     # say who is waiting is a nudge about nothing in particular.
     counterparty: str | None = None
+    # The sentence to read out loud, for a device with the app open.
+    #
+    # Carried here rather than built on the device, for the same reason the
+    # push carries it: the wording and the language are the server's, so a
+    # phone and a tab cannot disagree about what a task is called — and the
+    # device's only job is to say it. Empty when this one is not to be spoken,
+    # which is the person's switch, an insistent task that arrives as an alarm
+    # instead, or a task whose words are blank.
+    line: str = ""
+    language: str | None = None
 
 
 #: What happened to an obligation.

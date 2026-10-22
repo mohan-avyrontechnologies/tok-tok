@@ -152,6 +152,37 @@ export function Announcer() {
     speak(payload.line, payload.language);
   });
 
+  /**
+   * A task or a reminder coming due, with the app open.
+   *
+   * The second caller of this component, and the reason speech stopped being
+   * a property of chat. A place reminder that fires as somebody leaves the
+   * house is the headline promise of the product — "you have a task: bring
+   * groceries" — and it could not say a word, because every path that could
+   * speak was reachable only by a message.
+   *
+   * The sentence is the server's, carried on the event: the wording and the
+   * language have to be decided where the push is built, for a phone that
+   * may be asleep, and a device that re-derived them would disagree with the
+   * one that was asleep a moment ago.
+   *
+   * Empty means do not speak, and the server decides that — their switch, or
+   * an insistent task that arrives as sixty seconds of alarm instead, where
+   * a voice would be noise rather than information.
+   */
+  useSocketEvent('obligation:due', (payload) => {
+    if (!playback().speakAloud) {
+      void receipts.spoke(null, 'not attempted: the switch is off');
+      return;
+    }
+    const line = payload.line?.trim();
+    if (!line) return;
+    // eslint-disable-next-line no-console
+    console.log(`[announce] speaking a task: ${line}`);
+    void receipts.spoke(null, `task attempted in ${payload.language ?? 'the default voice'}`);
+    speak(line, payload.language ?? undefined);
+  });
+
   // Stop mid-sentence when the app goes away. Android tears the process down
   // around `expo-speech` rather than stopping it, which leaves a phone
   // finishing a sentence about a message the person has already stopped

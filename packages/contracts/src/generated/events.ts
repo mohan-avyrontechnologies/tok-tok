@@ -266,6 +266,8 @@ export interface ObligationDuePayload {
   deadline_at?: string | null;
   deadline_label?: string;
   kind: string;
+  language?: string | null;
+  line?: string;
   obligation_id: string;
   reason?: 'awaiting_response' | 'deadline_approaching' | 'deadline_passed' | 'escalation';
   role?: 'owner' | 'waiting';

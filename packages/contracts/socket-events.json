@@ -545,6 +545,21 @@
           "kind": {
             "type": "string"
           },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "line": {
+            "default": "",
+            "type": "string"
+          },
           "obligation_id": {
             "type": "string"
           },

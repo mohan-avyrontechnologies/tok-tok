@@ -120,6 +120,12 @@ class Nudge:
     #: Read off the recipient's own preferences by the sweep, so the delivery
     #: half does not need a second query to find out whether to stay quiet.
     notify_obligations: bool = True
+    #: The language to read this out in, and whether to read it at all.
+    #: Resolved by the sweep from the *recipient's* preferences, so the
+    #: delivery half needs no second query — the same reasoning as
+    #: `notify_obligations` above.
+    language: str | None = None
+    speak_aloud: bool = True
     #: How insistent this task is, which decides which channel it arrives on.
     #:
     #: Carried on the nudge rather than re-read by the worker, because the
@@ -140,6 +146,13 @@ class Prefs:
 
     policy: machine.Policy
     notify_obligations: bool = True
+    #: What to read a nudge out in. Their chosen language, not the owner's —
+    #: a task assigned in Telugu is still announced in English to somebody
+    #: who reads the app in English, the same rule the message path follows.
+    language: str | None = None
+    #: Whether they want anything read out at all. One switch for the whole
+    #: product, not one per feature.
+    announce_enabled: bool = True
 
 
 #: What somebody who has never touched their settings gets. Identical to the
@@ -573,6 +586,12 @@ class ObligationEngine:
                 User.quiet_start_hour,
                 User.quiet_end_hour,
                 User.notify_obligations,
+                # Added for the spoken half. In this query rather than a
+                # second one for the same reason the opt-out is: the sweep
+                # resolves every recipient here, and reading a preference
+                # afterwards per nudge is the N+1 this method exists to avoid.
+                User.announce_enabled,
+                User.preferred_language,
             ).where(User.id.in_(user_ids))
         )
         return {
@@ -583,8 +602,10 @@ class ObligationEngine:
                     quiet_end_hour=end,
                 ),
                 notify_obligations=notify,
+                announce_enabled=aloud,
+                language=language,
             )
-            for user_id, enabled, start, end, notify in rows
+            for user_id, enabled, start, end, notify, aloud, language in rows
         }
 
     async def _known_to(self, user_id: str) -> list[str]:
@@ -833,6 +854,8 @@ class ObligationEngine:
             # turned obligation nudges off should not start receiving them
             # because a task they assigned went late.
             notify_obligations=prefs.get(recipient, DEFAULT_PREFS).notify_obligations,
+            language=prefs.get(recipient, DEFAULT_PREFS).language,
+            speak_aloud=prefs.get(recipient, DEFAULT_PREFS).announce_enabled,
             importance=obligation.importance,
         )
 

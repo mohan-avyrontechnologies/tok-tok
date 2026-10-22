@@ -522,6 +522,87 @@ def announcement_line(
     return template.format(name=who, what=what, sender=whom)
 
 
+#: How much of a task gets read aloud.
+#:
+#: A task is somebody's own sentence and can be a paragraph. Two hundred
+#: characters is about fifteen seconds of speech, which is already at the
+#: limit of what somebody listens to from a pocket — and the notification
+#: beside it carries the whole thing for anybody who wants the rest.
+SPOKEN_TASK_LIMIT = 200
+
+
+#: What a task or a reminder is read out as, per language.
+#:
+#: Separate from `_LINES` above, which is about a *message* arriving — "you
+#: got a meeting message". A task is not an arrival: nothing has just come in,
+#: something is now due. "You got a task message" would be wrong in a way
+#: that sounds like a bug.
+#:
+#: Each one names the kind before the words, because the words are somebody's
+#: own phrasing and can be anything: "bring groceries", "ఒక థమ్స్ అప్
+#: తీసుకోరావాలి". Without the prefix a phone simply says a fragment out loud
+#: and the person has to work out why.
+_SPOKEN_ALERTS: dict[str, dict[str, str]] = {
+    "en-IN": {
+        "task": "You have a task: {what}",
+        "reminder": "Reminder: {what}",
+        # Somebody else has not done the thing you asked for. Addressed to the
+        # person waiting, which is the one case where the sentence is about
+        # another person's work.
+        "waiting": "{who} has not replied about: {what}",
+        "waiting_anon": "Still waiting on: {what}",
+    },
+    "hi-IN": {
+        "task": "आपके लिए एक काम है: {what}",
+        "reminder": "याद दिलाना: {what}",
+        "waiting": "{who} ने अब तक जवाब नहीं दिया: {what}",
+        "waiting_anon": "अब तक जवाब नहीं आया: {what}",
+    },
+    "te-IN": {
+        "task": "మీకు ఒక పని ఉంది: {what}",
+        "reminder": "గుర్తు చేస్తున్నాను: {what}",
+        "waiting": "{who} ఇంకా సమాధానం ఇవ్వలేదు: {what}",
+        "waiting_anon": "ఇంకా సమాధానం రాలేదు: {what}",
+    },
+}
+
+
+def spoken_alert_line(
+    *,
+    what: str,
+    kind: str = "task",
+    language: str | None = None,
+    who: str | None = None,
+) -> str:
+    """The sentence a phone reads out for a task or a reminder.
+
+    Built on the server for the same reason the message line is: it has to
+    exist before the push leaves, for a phone that may be asleep and whose
+    only job is to say it.
+
+    `what` is the person's own words and is never edited — a task says what
+    somebody said, and tidying it is how a quote becomes a paraphrase. It is
+    trimmed and capped, because the whole string is read aloud and a
+    paragraph-long task is a phone talking for a minute.
+
+    Falls back to English for an unknown language and to the task kind for an
+    unknown kind. Both deliberate: this is the last step before a notification
+    goes out, and raising here means no notification at all, which is strictly
+    worse than one in the wrong language.
+    """
+    catalogue = _SPOKEN_ALERTS.get(language or "", _SPOKEN_ALERTS["en-IN"])
+    words = " ".join((what or "").split())[:SPOKEN_TASK_LIMIT].strip()
+    if not words:
+        # Nothing to say. The caller decides what to do about it; speaking
+        # "You have a task:" and stopping is worse than saying nothing.
+        return ""
+
+    name = (who or "").strip()
+    key = kind if kind != "waiting" else ("waiting" if name else "waiting_anon")
+    template = catalogue.get(key) or catalogue.get("task") or _SPOKEN_ALERTS["en-IN"]["task"]
+    return template.format(what=words, who=name)
+
+
 def clip_name(*, category: str, language: str | None) -> str:
     """The bundled audio clip for this category, in this language.
 
