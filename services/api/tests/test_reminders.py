@@ -19,7 +19,12 @@ from zoneinfo import ZoneInfo
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import auth_headers, register
+from tests.conftest import (
+    a_zone_where_it_is_midday,
+    a_zone_where_the_local_hour_is,
+    auth_headers,
+    register,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -246,12 +251,46 @@ class TestManaging:
         await make_reminder(client, session, title="Soon", in_minutes=5)
         await make_reminder(client, session, title="Next week", in_minutes=60 * 24 * 7)
 
-        listing = await client.get(
-            "/v1/reminders?timezone=Asia/Kolkata", headers=auth_headers(session)
-        )
+        # Asked for in a zone where it is the middle of the afternoon, so that
+        # "five minutes from now" is unambiguously still today. With a fixed
+        # zone this failed in the ten minutes before midnight there — an hour
+        # a suite run does eventually hit, and when it did it looked exactly
+        # like a regression. See `a_zone_where_it_is_midday`.
+        zone = a_zone_where_it_is_midday()
+        listing = await client.get(f"/v1/reminders?timezone={zone}", headers=auth_headers(session))
         body = listing.json()
         assert [r["title"] for r in body["today"]] == ["Soon"]
         assert [r["title"] for r in body["upcoming"]] == ["Next week"]
+
+    async def test_late_at_night_an_hour_from_now_is_tomorrow(self, client: AsyncClient) -> None:
+        """The split follows the caller's day, not the server's.
+
+        The same reminder, the same instant, asked for from two places: at
+        midday "in two hours" is today, and at eleven at night it is not.
+        Nothing about the row changes — only who is asking.
+
+        This is the test whose absence let a flake live here. The split was
+        only ever checked from one hard-coded zone at whatever time the suite
+        happened to run, so "the bucketing depends on the timezone parameter"
+        was assumed rather than asserted, and the dependency only showed
+        itself as a failure near midnight.
+        """
+        session = await register(client)
+        await make_reminder(client, session, title="Soon", in_minutes=120)
+
+        async def buckets(zone: str) -> tuple[list[str], list[str]]:
+            listing = await client.get(
+                f"/v1/reminders?timezone={zone}", headers=auth_headers(session)
+            )
+            body = listing.json()
+            return (
+                [r["title"] for r in body["today"]],
+                [r["title"] for r in body["upcoming"]],
+            )
+
+        assert await buckets(a_zone_where_it_is_midday()) == (["Soon"], [])
+        # Eleven at night there, so two hours from now is past midnight.
+        assert await buckets(a_zone_where_the_local_hour_is(23)) == ([], ["Soon"])
 
     async def test_something_from_a_previous_day_is_not_called_today(
         self, client: AsyncClient, worker_ctx: dict[str, object]

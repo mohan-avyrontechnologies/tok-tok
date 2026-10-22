@@ -14,6 +14,7 @@ import datetime as dt
 
 import pytest
 
+from tests.conftest import a_zone_where_it_is_midday
 from toktok.core import reminders as rules
 
 TZ = "Asia/Kolkata"
@@ -671,3 +672,39 @@ class TestDurationsSaidWithAfter:
         assert (due.hour, due.minute) == (9, 0)
         # NOW is Sunday 20 September; the day after tomorrow is the 22nd.
         assert due.date() == dt.date(2026, 9, 22)
+
+
+class TestTheZoneTheOtherTestsAskIn:
+    """A guard on the helper two suites now depend on.
+
+    `a_zone_where_it_is_midday` exists because two tests asserted that a
+    reminder due in an hour was due *today*, which stopped being true in the
+    last hour of the day. They failed during a run that crossed midnight and
+    looked exactly like a regression, in the middle of verifying something
+    else.
+
+    The helper's arithmetic is four lines and one of them inverts a sign, so
+    it is worth checking against the clock it was written to survive — every
+    hour of it, since the only hours it could plausibly get wrong are the ones
+    a developer is least likely to be awake for.
+    """
+
+    @pytest.mark.parametrize("hour", range(24))
+    def test_every_hour_of_the_day_maps_to_an_afternoon(self, hour: int) -> None:
+        from zoneinfo import ZoneInfo
+
+        moment = dt.datetime(2026, 9, 20, hour, 30, tzinfo=dt.UTC)
+        there = moment.astimezone(ZoneInfo(a_zone_where_it_is_midday(moment)))
+
+        # Comfortably inside the day at both ends: an hour from now is still
+        # today, and so is five minutes ago.
+        assert 10 <= there.hour <= 14
+        assert there.date() == (moment + dt.timedelta(hours=1)).astimezone(there.tzinfo).date()
+
+    def test_it_names_a_zone_the_server_will_accept(self) -> None:
+        # The string goes out as a query parameter and is resolved by the same
+        # code every client's timezone goes through. A name Python knows and
+        # the endpoint rejects would make the tests fail for a new reason.
+        zone = a_zone_where_it_is_midday(NOW)
+
+        assert rules.resolve_zone(zone) is not None

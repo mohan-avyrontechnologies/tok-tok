@@ -25,6 +25,7 @@ os.environ["TOKTOK_TRANSLATION_DRIVER"] = "stub"
 
 
 import asyncio
+import datetime as dt
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -304,6 +305,53 @@ async def second_device(client: AsyncClient) -> AsyncIterator[AsyncClient]:
 
 
 # --- helpers ---------------------------------------------------------------
+
+
+def a_zone_where_the_local_hour_is(hour: int, now: dt.datetime | None = None) -> str:
+    """A timezone in which this instant reads as roughly ``hour`` o'clock.
+
+    Returns a fixed-offset zone, so there is no daylight saving to reason
+    about and the hour it names is the hour you get.
+    """
+    moment = now or dt.datetime.now(dt.UTC)
+    offset = hour - moment.hour
+    if offset > 12:
+        offset -= 24
+    if offset < -11:
+        offset += 24
+    # POSIX inverts the sign: `Etc/GMT+7` is seven hours *behind* UTC. Hence
+    # the negation, which is the one thing here that reads wrong and is right.
+    return f"Etc/GMT{-offset:+d}"
+
+
+def a_zone_where_it_is_midday(now: dt.datetime | None = None) -> str:
+    """A timezone in which this instant is the middle of the afternoon.
+
+    ## Why a test would want such a thing
+
+    "Today" is a calendar day in somebody's own zone, and two tests assert
+    that a reminder due in an hour lands in it. Both passed for twenty-three
+    hours a day and failed in the last one: at 23:30 in Asia/Kolkata, an hour
+    from now is tomorrow, so `today` is empty and the assertion is wrong about
+    a server that is behaving perfectly.
+
+    They failed for real during a suite run that happened to cross midnight,
+    which is the worst way to meet a flaky test — in the middle of verifying
+    something else, looking exactly like a regression. A test that lies once a
+    day costs more than it protects.
+
+    ## Why a zone rather than a frozen clock
+
+    Freezing time would mean reaching into the service under test to replace
+    its idea of now — across an HTTP boundary, for a value it reads from the
+    standard library. Choosing the zone changes only what the *request* asks
+    for, which is a parameter the endpoint already takes from every client,
+    and leaves the server's own clock alone. These tests are about the split
+    between today and later; they were never about Asia/Kolkata.
+    """
+    return a_zone_where_the_local_hour_is(12, now)
+
+
 DEFAULT_PASSWORD = "a-perfectly-fine-passphrase"
 
 

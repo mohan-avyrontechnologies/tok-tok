@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import auth_headers, open_direct, register, send
+from tests.conftest import a_zone_where_it_is_midday, auth_headers, open_direct, register, send
 from toktok.config import Settings, get_settings
 from toktok.core import obligations as machine
 from toktok.core.ids import new_id
@@ -143,7 +143,16 @@ async def a_reminder(
 
 
 async def views_for(client: AsyncClient, session: dict[str, Any]) -> dict[str, Any]:
-    response = await client.get("/v1/obligations/views", headers=auth_headers(session))
+    # In a zone where it is the middle of the afternoon, so "due in an hour"
+    # is unambiguously still today. Without it, every test here that asserts
+    # on the `today` view was wrong for the last hour of the day in the
+    # account's own zone — and failed that way during a suite run that
+    # crossed midnight, looking exactly like a regression. See
+    # `a_zone_where_it_is_midday`.
+    zone = a_zone_where_it_is_midday()
+    response = await client.get(
+        f"/v1/obligations/views?timezone={zone}", headers=auth_headers(session)
+    )
     assert response.status_code == 200, response.text
     return response.json()  # type: ignore[no-any-return]
 
