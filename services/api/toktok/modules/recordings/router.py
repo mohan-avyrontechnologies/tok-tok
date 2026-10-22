@@ -21,19 +21,25 @@ from toktok.api.rate_limit import (
     recording_rework_rate_limit,
     recording_start_rate_limit,
 )
+from toktok.core import speakers as speaker_rules
 from toktok.db.models import Recording
 from toktok.jobs import TRANSCRIBE_RECORDING, enqueue
+from toktok.modules.obligations.engine import ObligationEngine
 from toktok.modules.obligations.schemas import ObligationListResponse, ObligationOut
 from toktok.modules.obligations.service import ObligationService
 from toktok.modules.recordings.schemas import (
     ActionItem,
     AttachRecordingRequest,
+    MovedTask,
     PlaybackResponse,
     RecordingKind,
     RecordingListResponse,
     RecordingOut,
     RenameRecordingRequest,
     Segment,
+    SetSpeakersRequest,
+    SetSpeakersResponse,
+    SpeakerOut,
     StartRecordingRequest,
     StartRecordingResponse,
     TranslateRecordingRequest,
@@ -83,6 +89,17 @@ def _out(recording: Recording, *, full: bool) -> RecordingOut:
         # short strings, and having them all means switching language on screen
         # needs no round trip at all once each has been asked for once.
         out.translations = recording.translations
+        # Resolved rather than echoed: `is_me` is the question the feature is
+        # named after, and two clients working it out from id comparisons is
+        # two chances to answer it differently.
+        out.speakers = {
+            label: SpeakerOut(
+                user_id=voice.user_id,
+                name=voice.name,
+                is_me=voice.user_id == recording.owner_id,
+            )
+            for label, voice in speaker_rules.read_map(recording.speakers).items()
+        }
     else:
         # The summary is the one thing a list genuinely wants — it is what
         # tells somebody which meeting this was.
@@ -262,6 +279,60 @@ async def play_recording(
     """
     return PlaybackResponse(
         url=await service.playback_url(owner_id=user_id, recording_id=recording_id)
+    )
+
+
+@router.put(
+    "/{recording_id}/speakers",
+    dependencies=[Depends(recording_rework_rate_limit)],
+    response_model=SetSpeakersResponse,
+    summary="Say who each voice in the transcript is",
+)
+async def set_speakers(
+    recording_id: str,
+    body: SetSpeakersRequest,
+    service: ServiceDep,
+    db: DbSession,
+    user_id: CurrentUserId,
+    llm: LlmDep,
+) -> SetSpeakersResponse:
+    """Who was speaking, and what that changes.
+
+    Two things happen here and both have to, which is why they are one
+    request. The map is saved, so the transcript reads with names instead of
+    `Speaker 2`. And the tasks already found in this recording are
+    re-attributed, because they were attributed by the guess this map
+    replaces — saving the map alone would relabel the transcript and leave
+    every task belonging to the wrong person, which is a worse state than
+    before: the screen would now be visibly inconsistent with itself.
+
+    Done in the request rather than queued. It is a handful of rows and no
+    model call, and the person is looking at the result — a roster that
+    corrects itself a few seconds after they close the sheet is the kind of
+    thing that reads as a bug.
+
+    `moved` and `left_alone` are both returned because the honest answer is
+    sometimes "three of five": a task somebody has already accepted keeps its
+    owner, on purpose. See `ObligationEngine.reattribute`.
+    """
+    recording = await service.set_speakers(
+        owner_id=user_id,
+        recording_id=recording_id,
+        speakers={label: (voice.user_id, voice.name) for label, voice in body.speakers.items()},
+    )
+    result = await ObligationEngine(db, llm).reattribute(recording_id)
+    return SetSpeakersResponse(
+        recording=_out(recording, full=True),
+        moved=[
+            MovedTask(
+                obligation_id=entry.obligation.id,
+                task=entry.obligation.task,
+                owner_id=entry.obligation.owner_id,
+                previous_owner_id=entry.previous_owner_id,
+            )
+            for entry in result.moved
+        ],
+        left_alone=result.left_alone,
     )
 
 

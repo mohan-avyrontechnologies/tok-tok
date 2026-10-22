@@ -1206,6 +1206,20 @@ class Recording(Base, TimestampMixin):
     summary: Mapped[str | None] = mapped_column(Text)
     # [{"speaker": "Speaker 1", "start": "00:14", "text": "..."}]
     segments: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    # Who each of those voices belongs to, once somebody has said:
+    # {"Speaker 1": {"user_id": "usr_abc", "name": "Dinesh"}}
+    #
+    # Diarisation can tell two voices apart and cannot know whose they are,
+    # so this is the person's own answer and the only reliable source there
+    # is. `user_id` is what attribution needs — it turns an action item into
+    # somebody's obligation rather than a name in a sentence — and `name` is
+    # what the transcript needs. Both are kept even together, so the page
+    # still reads if that account is deleted and so somebody who is not in
+    # the app can still be named on their own words. Either may be absent.
+    #
+    # Empty means nobody has said, which is not the same as "the labels are
+    # right".
+    speakers: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     # ["The deploy is blocked on the migration", ...]
     key_points: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
     # [{"what": "Send the deck", "who": "Mohan", "due": "Friday"}]

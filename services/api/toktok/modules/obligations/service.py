@@ -76,13 +76,9 @@ def _require_what_the_trigger_needs(obligation: Obligation) -> None:
     """
     trigger = triggers.trigger_of(obligation.trigger)
     if triggers.needs_place(trigger) and not obligation.place_id:
-        raise ValidationError(
-            "Choose a place for a reminder that fires on arriving or leaving."
-        )
+        raise ValidationError("Choose a place for a reminder that fires on arriving or leaving.")
     if triggers.needs_deadline(trigger) and obligation.deadline_at is None:
-        raise ValidationError(
-            "Give this a time first, then it can remind you at the deadline."
-        )
+        raise ValidationError("Give this a time first, then it can remind you at the deadline.")
 
 
 #: How soon a repeat of the same crossing is treated as the same arrival.
@@ -210,16 +206,14 @@ class ObligationService:
         self.db.add(obligation)
         await self.db.flush()
 
-        await self._log(
+        await self.log_event(
             obligation,
             # A suggestion was not assigned to anybody and nobody promised
             # anything: the model proposed it. The event has to say which,
             # because the audit log is what answers "why am I being nagged
             # about this" and "a model suggested it" is a different answer
             # from "you agreed to it".
-            event="assigned"
-            if assigner_id and not suggested
-            else "self_promised",
+            event="assigned" if assigner_id and not suggested else "self_promised",
             from_state=None,
             to_state=state,
             actor="model",
@@ -291,7 +285,7 @@ class ObligationService:
         obligation.next_reminder_at = plan.next_reminder_at
 
         await self.db.flush()
-        await self._log(
+        await self.log_event(
             obligation,
             event=event,
             from_state=was,
@@ -502,7 +496,7 @@ class ObligationService:
             obligation.next_reminder_at = plan.next_reminder_at
 
         await self.db.flush()
-        await self._log(
+        await self.log_event(
             obligation,
             event="updated",
             from_state=obligation.state,
@@ -542,7 +536,7 @@ class ObligationService:
             obligation.last_nag_at = None
 
         await self.db.flush()
-        await self._log(
+        await self.log_event(
             obligation,
             event="snoozed",
             from_state=was,
@@ -553,7 +547,6 @@ class ObligationService:
         return obligation
 
     # -- the confirmation gate --------------------------------------------
-
 
     async def confirm(
         self,
@@ -673,7 +666,7 @@ class ObligationService:
             # about a task they deleted.
             obligation.next_reminder_at = None
             await self.db.flush()
-            await self._log(
+            await self.log_event(
                 obligation,
                 event="deleted",
                 from_state=obligation.state,
@@ -863,7 +856,7 @@ class ObligationService:
         ).next_reminder_at
         self.db.add(replacement)
         await self.db.flush()
-        await self._log(
+        await self.log_event(
             replacement,
             event="assigned",
             from_state=None,
@@ -1149,7 +1142,7 @@ class ObligationService:
             {obligation.assigner_id} if obligation.assigner_id else set()
         )
 
-    async def _log(
+    async def log_event(
         self,
         obligation: Obligation,
         *,
@@ -1162,6 +1155,14 @@ class ObligationService:
         evidence: str | None = None,
         confidence: float | None = None,
     ) -> None:
+        """Append to the record of why this obligation is where it is.
+
+        Public rather than private because the engine writes here too. A
+        transition this service did not perform still has to be explainable
+        — `reattributed` is not a state change, it is a change of whose task
+        it is, and an obligation whose owner changed with nothing in the log
+        saying so is the kind of thing nobody can later account for.
+        """
         self.db.add(
             ObligationEvent(
                 id=new_id(),

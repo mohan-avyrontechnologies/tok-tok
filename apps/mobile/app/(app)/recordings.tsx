@@ -33,11 +33,19 @@ import {
 } from '@toktok/contracts';
 
 import { Roster } from '@/components/obligations/obligation-list';
+import { SpeakerSheet, type SpeakerChoice } from '@/components/recording/speaker-sheet';
 import { Button, EmptyState, Screen } from '@/components/ui';
 import { api } from '@/lib/api';
 import { callCaptureState, type CallCaptureState } from '@/lib/call-capture';
 import { useObligationsUi, type ObligationDetail } from '@/lib/obligations';
-import { formatDuration, useRecordings, type Recording } from '@/lib/recordings';
+import {
+  formatDuration,
+  speakerName,
+  speakersIn,
+  useRecordings,
+  type Recording,
+  type Speaker,
+} from '@/lib/recordings';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { useAuth } from '@/lib/auth';
 
@@ -475,6 +483,67 @@ function Detail({
   const player = useAudioPlayer(audio ?? undefined);
   const [playing, setPlaying] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  // Which voice the person is naming, and what happened last time they did.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [savingVoice, setSavingVoice] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  // Bumped when the voices change, to make the tracked roster read itself
+  // again. It fetches by recording id, which does not change when the tasks
+  // underneath it change hands — so without this the roster below would go
+  // on showing the owners the map just corrected, on the same screen that
+  // had announced the correction.
+  const [rosterEpoch, setRosterEpoch] = useState(0);
+
+  const speakers: Record<string, Speaker> = recording.speakers ?? {};
+
+  /**
+   * Save one voice, and say what it did to the tasks.
+   *
+   * The whole map goes up — the server treats an absent label as a cleared
+   * one — so this merges the one answer into what is already there rather
+   * than sending it alone.
+   *
+   * The note afterwards is the point of the response carrying counts. This
+   * request quietly changes who things belong to, and a screen that
+   * rearranged a roster without saying why is exactly the kind of thing
+   * nobody trusts twice. It says so, including the awkward half: a task
+   * somebody has already accepted keeps its owner, on purpose.
+   */
+  const nameVoice = useCallback(
+    async (label: string, choice: SpeakerChoice) => {
+      const next: Record<string, { user_id?: string | null; name?: string | null }> = {};
+      for (const [key, voice] of Object.entries(speakers)) {
+        next[key] = { user_id: voice.user_id ?? null, name: voice.name ?? null };
+      }
+      if (choice) next[label] = choice;
+      else delete next[label];
+
+      setSavingVoice(true);
+      setVoiceNote(null);
+      const result = await flow.setSpeakers(recording.id, next);
+      setSavingVoice(false);
+      setNaming(null);
+      if (!result) return;
+
+      const moved = result.moved.length;
+      const kept = result.left_alone;
+      setVoiceNote(
+        moved === 0 && kept === 0
+          ? null
+          : [
+              moved ? `${moved === 1 ? '1 task' : `${moved} tasks`} moved.` : null,
+              kept
+                ? `${kept === 1 ? '1 task' : `${kept} tasks`} stayed with you — already confirmed.`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' '),
+      );
+      setRosterEpoch((value) => value + 1);
+      onReload();
+    },
+    [flow, onReload, recording.id, speakers],
+  );
 
   // Which language the written half is shown in. Starts as the one it was
   // read in, which always exists and never needs fetching — then moves to
@@ -545,6 +614,10 @@ function Detail({
   const [spokenTranscript, setSpokenTranscript] = useState(false);
   const segments =
     spokenTranscript || !transcriptIsTranslated ? (recording.segments ?? []) : reading.segments;
+  // The voices to offer, from the spoken transcript rather than whatever is
+  // on screen: a translation carries the original labels, and which people
+  // were in the room does not change with the language it is read in.
+  const voiceLabels = speakersIn(recording.segments);
 
   const hasVoice = voices.some((tag) => tag.split('-')[0] === shown.split('-')[0]);
 
@@ -843,7 +916,15 @@ function Detail({
                 {/* Said rather than guessed. A name or date nobody
                     mentioned is worse than an honest blank. */}
                 <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
-                  {[item.who ?? 'Nobody named', item.due ?? 'No deadline said'].join(' · ')}
+                  {[
+                    /* Through the map, so an item the extraction could only
+                       attribute to "Speaker 2" reads as a person once
+                       somebody has said who that was. The words are not
+                       edited — what is replaced is a label that means
+                       nothing to a reader. */
+                    item.who ? speakerName(item.who, speakers) : 'Nobody named',
+                    item.due ?? 'No deadline said',
+                  ].join(' · ')}
                 </Text>
               </View>
             ))}
@@ -855,7 +936,73 @@ function Detail({
             covered them: an English reading showed "Being tracked: ఒక థమ్స్
             అప్ తీసుకోరావాలి", which was the one line on the screen somebody
             reading in English could not read. */}
-        <TrackedRoster recordingId={recording.id} titles={reading.tasks} />
+        <TrackedRoster recordingId={recording.id} titles={reading.tasks} epoch={rosterEpoch} />
+
+        {/* Who was speaking.
+
+            Listed from the spoken segments rather than the translated ones:
+            a translation keeps the original labels, and the voices in a
+            recording do not change with the language it is read in.
+
+            Above the transcript because it is what makes the transcript
+            readable — `Speaker 2` is a placeholder, and one tap turns the
+            whole page into names. */}
+        {voiceLabels.length ? (
+          <Section title="Who was speaking">
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+              Tok-Tok can hear that the voices are different. Say who they are and the tasks go
+              to the right people.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
+              {voiceLabels.map((label) => {
+                const voice = speakers[label];
+                const named = Boolean(voice?.name || voice?.user_id);
+                return (
+                  <Pressable
+                    key={label}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      named ? `${label} is ${speakerName(label, speakers)}` : `Say who ${label} is`
+                    }
+                    onPress={() => setNaming(label)}
+                    disabled={savingVoice}
+                    hitSlop={6}
+                    style={{
+                      minHeight: 44,
+                      justifyContent: 'center',
+                      paddingHorizontal: theme.space[4],
+                      borderRadius: theme.radius.full,
+                      borderWidth: 1,
+                      borderColor: named ? theme.color.accent : theme.color.rule,
+                      backgroundColor: named ? theme.color.accentWash : theme.color.surface,
+                      opacity: savingVoice ? 0.6 : 1,
+                    }}
+                  >
+                    <Text style={[typeScale.caption, { color: theme.color.inkSoft, fontSize: 10 }]}>
+                      {label}
+                    </Text>
+                    <Text style={[typeScale.body, { color: theme.color.ink }]}>
+                      {voice?.is_me
+                        ? /* Named "Me" rather than by their own name: this is
+                             the answer that decides whether a task is theirs,
+                             and it should read as that answer. */
+                          'Me'
+                        : named
+                          ? speakerName(label, speakers)
+                          : 'Tap to say who'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {voiceNote ? (
+              <Text style={[typeScale.caption, { color: theme.color.accent }]}>{voiceNote}</Text>
+            ) : null}
+            {flow.error ? (
+              <Text style={[typeScale.caption, { color: theme.color.danger }]}>{flow.error}</Text>
+            ) : null}
+          </Section>
+        ) : null}
 
         {segments.length ? (
           <Section title="Transcript">
@@ -883,7 +1030,9 @@ function Detail({
                       { color: theme.color.inkSoft, fontSize: 10, fontWeight: '600' },
                     ]}
                   >
-                    {[segment.start, segment.speaker].filter(Boolean).join('  ')}
+                    {[segment.start, speakerName(segment.speaker, speakers)]
+                      .filter(Boolean)
+                      .join('  ')}
                   </Text>
                 )}
                 <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{segment.text}</Text>
@@ -926,6 +1075,16 @@ function Detail({
           }}
         />
       </ScrollView>
+
+      {naming ? (
+        <SpeakerSheet
+          label={naming}
+          current={speakers[naming]}
+          busy={savingVoice}
+          onChoose={(choice) => void nameVoice(naming, choice)}
+          onClose={() => setNaming(null)}
+        />
+      ) : null}
     </Screen>
   );
 }
@@ -950,10 +1109,19 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 function TrackedRoster({
   recordingId,
   titles,
+  epoch = 0,
 }: {
   recordingId: string;
   /** Translated task text by obligation id, for whichever chip is selected. */
   titles: Record<string, string>;
+  /**
+   * Bumped by the parent to force a re-read.
+   *
+   * These rows can change without the recording id changing — naming the
+   * voices re-decides who each task belongs to — and this list is the only
+   * place on the screen that shows the result.
+   */
+  epoch?: number;
 }) {
   const enabled = useObligationsUi();
   const [items, setItems] = useState<ObligationDetail[]>([]);
@@ -975,7 +1143,7 @@ function TrackedRoster({
     return () => {
       alive = false;
     };
-  }, [enabled, recordingId]);
+  }, [enabled, recordingId, epoch]);
 
   if (!enabled) return null;
   // Keyed by id rather than by position: this list and the action items are

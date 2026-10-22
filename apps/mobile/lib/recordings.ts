@@ -40,6 +40,12 @@ import {
 } from 'expo-audio';
 
 import { api, errorMessage, UNREACHABLE } from './api';
+import type { MovedTask, Speaker } from './speakers';
+// Re-exported, because a recording is where a caller meets these: a screen
+// already imports `Recording` from here and should not have to know which
+// file the names live in.
+export { canonicalLabel, speakerName, speakersIn } from './speakers';
+export type { MovedTask, Speaker } from './speakers';
 import * as callCapture from 'call-capture';
 import { canRecordWhileHidden, holdMicrophone, releaseMicrophone } from './audio';
 import {
@@ -62,6 +68,7 @@ export interface Segment {
   speaker: string;
   text: string;
 }
+
 
 /** The parts of a recording that can be translated. */
 export interface Reading {
@@ -116,6 +123,13 @@ export interface Recording {
    * has never been asked for is simply absent.
    */
   translations?: Record<string, Reading>;
+  /**
+   * Who each voice belongs to, keyed by the label the transcript used.
+   *
+   * Empty until somebody says. That is not the same claim as "the labels are
+   * right", and the screen shows different things for the two.
+   */
+  speakers?: Record<string, Speaker>;
 }
 
 export type Stage = 'idle' | 'recording' | 'saving';
@@ -666,6 +680,45 @@ export function useRecordings() {
     }
   }, []);
 
+  /**
+   * Say who each voice in a recording is.
+   *
+   * Sends the whole map: an absent label is a cleared one. Not optimistic,
+   * unlike `rename` — the server does two things here, and the second one
+   * (re-deciding who the tasks belong to) is not something the client can
+   * predict. Pretending to know would mean showing a roster that then
+   * changed under them, which is worse than a second of waiting.
+   */
+  const setSpeakers = useCallback(
+    async (
+      id: string,
+      speakers: Record<string, { user_id?: string | null; name?: string | null }>,
+    ): Promise<{ recording: Recording; moved: MovedTask[]; left_alone: number } | null> => {
+      setError(null);
+      try {
+        const result = await api.PUT('/v1/recordings/{recording_id}/speakers', {
+          params: { path: { recording_id: id } },
+          body: { speakers },
+        });
+        if (result.error || !result.data) {
+          setError(errorMessage(result.error, 'That could not be saved.'));
+          return null;
+        }
+        const recording = result.data.recording as Recording;
+        setRecordings((current) => current.map((r) => (r.id === id ? recording : r)));
+        return {
+          recording,
+          moved: (result.data.moved ?? []) as MovedTask[],
+          left_alone: result.data.left_alone ?? 0,
+        };
+      } catch {
+        setError(UNREACHABLE);
+        return null;
+      }
+    },
+    [],
+  );
+
   const remove = useCallback(async (id: string) => {
     setRecordings((current) => current.filter((r) => r.id !== id));
     try {
@@ -697,6 +750,7 @@ export function useRecordings() {
     open,
     playbackUrl,
     rename,
+    setSpeakers,
     remove,
     refresh,
   };

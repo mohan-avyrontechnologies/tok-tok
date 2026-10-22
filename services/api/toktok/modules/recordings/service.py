@@ -28,9 +28,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.core import speakers as speaker_rules
 from toktok.core.errors import NotFoundError, ProviderError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Obligation, Profile, Recording
+from toktok.db.models import ConversationMember, Obligation, Profile, Recording
 from toktok.logging import get_logger
 from toktok.providers.interfaces import LlmProvider, StorageProvider
 
@@ -938,6 +939,108 @@ class RecordingService:
         recording = await self.get(owner_id=owner_id, recording_id=recording_id)
         recording.title = cleaned[:200]
         await self.db.flush()
+        return recording
+
+    async def set_speakers(
+        self,
+        *,
+        owner_id: str,
+        recording_id: str,
+        speakers: dict[str, tuple[str | None, str | None]],
+    ) -> Recording:
+        """Record who each voice in the transcript belongs to.
+
+        The person was in the room, which makes this the best evidence the
+        product will ever have about a recording — better than diarisation,
+        which can only say that two voices differ, and better than the
+        extraction's guess at whether a sentence sounded like it was for the
+        reader. So it is accepted as given, with two limits.
+
+        **Only labels this transcript actually contains.** A map keyed on
+        voices that never spoke would grow with every version of the app that
+        got the spelling slightly different, and nothing would ever notice:
+        the lookups would simply miss. Refusing an unknown label turns a
+        client bug into an error message instead of a feature that silently
+        stops working.
+
+        **Only people the owner already shares a conversation with**, or the
+        owner themselves. The same rule `ObligationEngine._known_to` applies
+        for the same reason — attribution turns these ids into obligations,
+        and a map that accepted any id would be a way to put work on a
+        stranger's list from a recording they were never part of.
+
+        A name with no `user_id` is fine and is the point of that case:
+        plenty of people in a recording are not in the app, and their words
+        still deserve their name above them.
+        """
+        recording = await self.get(owner_id=owner_id, recording_id=recording_id)
+
+        known = set(speaker_rules.labels_in(recording.segments))
+        unknown = sorted(
+            {
+                speaker_rules.canonical_label(raw) or raw.strip()
+                for raw in speakers
+                if (speaker_rules.canonical_label(raw) or raw.strip()) not in known
+            }
+        )
+        if unknown:
+            raise ValidationError(
+                f"This recording has no {unknown[0]}. "
+                f"The voices in it are: {', '.join(known) or 'none yet'}."
+            )
+
+        wanted = {user_id for user_id, _ in speakers.values() if user_id and user_id != owner_id}
+        if wanted:
+            allowed = set(
+                (
+                    await self.db.scalars(
+                        select(ConversationMember.user_id)
+                        .where(
+                            ConversationMember.conversation_id.in_(
+                                select(ConversationMember.conversation_id).where(
+                                    ConversationMember.user_id == owner_id
+                                )
+                            )
+                        )
+                        .where(ConversationMember.user_id.in_(wanted))
+                    )
+                ).all()
+            )
+            strangers = wanted - allowed
+            if strangers:
+                raise ValidationError("You can only name people you have a conversation with.")
+
+        # A name to print, filled from the profile when the app sent an id
+        # alone. Snapshotted rather than joined on every read: the transcript
+        # has to stay readable after the account is deleted, which is the
+        # reason both halves are stored at all.
+        rows = (
+            await self.db.execute(
+                select(Profile.user_id, Profile.display_name).where(
+                    Profile.user_id.in_({user_id for user_id, _ in speakers.values() if user_id})
+                )
+            )
+        ).all()
+        names: dict[str, str | None] = {row[0]: row[1] for row in rows}
+
+        voices: dict[str, speaker_rules.Voice] = {}
+        for raw, (user_id, name) in speakers.items():
+            label = speaker_rules.canonical_label(raw)
+            if label is None:
+                continue
+            voices[label] = speaker_rules.Voice(
+                user_id=user_id,
+                name=(name or "").strip() or (names.get(user_id or "") if user_id else None),
+            )
+
+        recording.speakers = speaker_rules.write_map(voices)
+        await self.db.flush()
+        log.info(
+            "recordings.speakers_set",
+            recording_id=recording_id,
+            voices=len(recording.speakers),
+            in_transcript=len(known),
+        )
         return recording
 
     async def delete(self, *, owner_id: str, recording_id: str) -> None:

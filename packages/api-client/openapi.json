@@ -2613,6 +2613,35 @@
         "title": "MessagePreview",
         "type": "object"
       },
+      "MovedTask": {
+        "description": "A task that now belongs to somebody else.",
+        "properties": {
+          "obligation_id": {
+            "title": "Obligation Id",
+            "type": "string"
+          },
+          "owner_id": {
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "previous_owner_id": {
+            "title": "Previous Owner Id",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "obligation_id",
+          "task",
+          "owner_id",
+          "previous_owner_id"
+        ],
+        "title": "MovedTask",
+        "type": "object"
+      },
       "MuteRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3702,6 +3731,14 @@
             ],
             "title": "Size Bytes"
           },
+          "speakers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpeakerOut"
+            },
+            "default": {},
+            "title": "Speakers",
+            "type": "object"
+          },
           "spoken_language": {
             "anyOf": [
               {
@@ -4735,6 +4772,49 @@
         "title": "SendMessageRequest",
         "type": "object"
       },
+      "SetSpeakersRequest": {
+        "additionalProperties": false,
+        "description": "The whole map, not a patch of it.\n\nSent complete because that is how the screen holds it — a sheet with\nevery voice in the recording listed — and because a partial update has no\nway to express \"I was wrong about Speaker 2, clear it\" that is not a\nsecond convention. An absent label is a cleared one.",
+        "properties": {
+          "speakers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SpeakerIn"
+            },
+            "title": "Speakers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "speakers"
+        ],
+        "title": "SetSpeakersRequest",
+        "type": "object"
+      },
+      "SetSpeakersResponse": {
+        "properties": {
+          "left_alone": {
+            "default": 0,
+            "title": "Left Alone",
+            "type": "integer"
+          },
+          "moved": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MovedTask"
+            },
+            "title": "Moved",
+            "type": "array"
+          },
+          "recording": {
+            "$ref": "#/components/schemas/RecordingOut"
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "title": "SetSpeakersResponse",
+        "type": "object"
+      },
       "ShareOut": {
         "properties": {
           "conversation_id": {
@@ -4928,6 +5008,72 @@
           }
         },
         "title": "SpeakRequest",
+        "type": "object"
+      },
+      "SpeakerIn": {
+        "additionalProperties": false,
+        "description": "One voice, as the app says it.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "maxLength": 26,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "title": "SpeakerIn",
+        "type": "object"
+      },
+      "SpeakerOut": {
+        "description": "Who one of the transcript's voices belongs to.\n\nBoth halves travel. `user_id` is what attribution runs on and `name` is\nwhat the transcript prints, and they are kept separately because a voice\ncan have one without the other: somebody who is not in the app has only a\nname, and a person picked from the owner's contacts may have a name the\nowner has since changed.",
+        "properties": {
+          "is_me": {
+            "default": false,
+            "title": "Is Me",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "title": "SpeakerOut",
         "type": "object"
       },
       "SpokenMessage": {
@@ -10419,11 +10565,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConfirmTaskRequest"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ConfirmTaskRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -11327,6 +11480,64 @@
           }
         ],
         "summary": "Read a recording again",
+        "tags": [
+          "recordings"
+        ]
+      }
+    },
+    "/v1/recordings/{recording_id}/speakers": {
+      "put": {
+        "description": "Who was speaking, and what that changes.\n\nTwo things happen here and both have to, which is why they are one\nrequest. The map is saved, so the transcript reads with names instead of\n`Speaker 2`. And the tasks already found in this recording are\nre-attributed, because they were attributed by the guess this map\nreplaces — saving the map alone would relabel the transcript and leave\nevery task belonging to the wrong person, which is a worse state than\nbefore: the screen would now be visibly inconsistent with itself.\n\nDone in the request rather than queued. It is a handful of rows and no\nmodel call, and the person is looking at the result — a roster that\ncorrects itself a few seconds after they close the sheet is the kind of\nthing that reads as a bug.\n\n`moved` and `left_alone` are both returned because the honest answer is\nsometimes \"three of five\": a task somebody has already accepted keeps its\nowner, on purpose. See `ObligationEngine.reattribute`.",
+        "operationId": "set_speakers_v1_recordings__recording_id__speakers_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSpeakersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetSpeakersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Say who each voice in the transcript is",
         "tags": [
           "recordings"
         ]

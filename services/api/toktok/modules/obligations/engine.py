@@ -51,6 +51,7 @@ from toktok.config import Settings
 from toktok.core import obligations as machine
 from toktok.core import reminders as reminder_rules
 from toktok.core import resolver
+from toktok.core import speakers as voices_of
 from toktok.core import task_triggers as triggers
 from toktok.core.commitments import triage
 from toktok.db.models import (
@@ -65,7 +66,7 @@ from toktok.db.models import (
 from toktok.logging import get_logger
 from toktok.modules.assist.service import assist_is_on
 from toktok.modules.obligations.schemas import EXTRACTION_SCHEMA, passes, system_prompt
-from toktok.modules.obligations.service import ObligationService
+from toktok.modules.obligations.service import ObligationService, task_key
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.interfaces import LlmProvider
 
@@ -158,6 +159,27 @@ class Prefs:
 #: What somebody who has never touched their settings gets. Identical to the
 #: values that were hardcoded before preferences existed.
 DEFAULT_PREFS = Prefs(policy=machine.DEFAULT_POLICY, notify_obligations=True)
+
+
+@dataclass(frozen=True)
+class Moved:
+    """One obligation that changed hands when the voices were identified."""
+
+    obligation: Obligation
+    previous_owner_id: str
+
+
+@dataclass(frozen=True)
+class Reattribution:
+    """What identifying the voices did to the tasks already found.
+
+    `left_alone` is the interesting number. It counts the tasks that *should*
+    have moved and did not, because somebody had already accepted or finished
+    them — see `reattribute`.
+    """
+
+    moved: list[Moved]
+    left_alone: int
 
 
 class ObligationEngine:
@@ -444,6 +466,73 @@ class ObligationEngine:
 
     # -- recordings -------------------------------------------------------
 
+    async def _attribute(
+        self,
+        item: dict[str, Any],
+        *,
+        recording: Recording,
+        voices: dict[str, voices_of.Voice],
+        candidates: list[str],
+    ) -> tuple[str, str | None]:
+        """Whose action item this is: `(owner_id, assigner_id)`.
+
+        Four sources of evidence, strongest first, and the order is the whole
+        of the design.
+
+        **The speaker map**, when the person has filled one in. They were in
+        the room. Nothing else here comes close, which is why it outranks even
+        the extraction's own `for_me`: a model deciding from a display name
+        whether a sentence sounded like it was addressed to the reader is a
+        guess, and "Speaker 2 is Hari" is not.
+
+        **A voice mapped to somebody who is not in the app** — the landlord,
+        a doctor — resolves to a person who cannot own anything here, so the
+        recording's owner keeps the task. That is what happened before too;
+        the difference is that it is now a known answer rather than a failed
+        lookup, and the screen can say whose it was.
+
+        **`for_me`**, the extraction's answer, which is still the only
+        evidence available for a recording nobody has identified voices in —
+        which is every recording until somebody does, and most of them after.
+
+        **The name matcher**, unchanged: the five-signal resolver over the
+        people the owner shares a conversation with.
+
+        And when none of them settles it, the owner keeps it, because a thing
+        agreed in their meeting is theirs to chase. The one thing this never
+        does is hand work to somebody on a weak match — a task assigned to a
+        person who never agreed to it is worse than a task with the wrong
+        label on it.
+        """
+        named = item.get("who")
+        said = named if isinstance(named, str) else None
+
+        voice = voices_of.resolve(said, voices)
+        if voice is not None:
+            if voice.user_id and voice.user_id != recording.owner_id:
+                return voice.user_id, recording.owner_id
+            # Either the owner's own voice, or a named person with no account.
+            return recording.owner_id, None
+
+        if item.get("for_me") is True:
+            return recording.owner_id, None
+
+        if said and said.strip():
+            matched = await self._by_name(said, among=candidates)
+            if matched:
+                return matched, recording.owner_id
+            if not _is_self(said):
+                # Somebody else took this on and we cannot say who. Worth a
+                # line: it is the measure of how much the speaker map is
+                # needed, and it is the case the map exists to remove.
+                log.info(
+                    "obligation.unresolved_speaker",
+                    recording_id=recording.id,
+                    name_length=len(said),
+                    identified=bool(voices),
+                )
+        return recording.owner_id, None
+
     async def read_recording(self, recording_id: str) -> list[Obligation]:
         """The action items of a meeting, as tracked obligations.
 
@@ -472,64 +561,20 @@ class ObligationEngine:
         candidates = await self._known_to(recording.owner_id)
         owner = await self.db.get(User, recording.owner_id)
         zone = (owner.timezone if owner else None) or "Asia/Kolkata"
+        # Who each voice belongs to, when the person has said. Usually empty
+        # here — this runs seconds after the transcript exists, before
+        # anybody has opened it — which is why `reattribute` exists to do
+        # this again once they have.
+        voices = voices_of.read_map(recording.speakers)
         created: list[Obligation] = []
 
         for item in items:
             task = str(item.get("what") or "").strip()
             if not task:
                 continue
-            named = item.get("who")
-            owner_id = recording.owner_id
-            assigner_id: str | None = None
-
-            # The extraction's own answer first, when it gave one.
-            #
-            # `for_me` is set when the transcript asked *the reader* to do
-            # something, including by name — "Speaker 1 asked Dinesh to bring
-            # tiffin" where Dinesh is the person who made the recording. The
-            # name-matching below cannot see that: `_known_to` lists the
-            # people somebody shares a conversation with, which never
-            # includes themselves, so their own name resolves to nobody and
-            # falls through to the unresolved branch.
-            #
-            # That branch happens to produce the right owner, but for the
-            # wrong reason and with a log line saying it failed. Asked
-            # directly, the answer is both correct and legible.
-            if item.get("for_me") is True:
-                created_or_none = await self.service.create(
-                    kind="promise",
-                    owner_id=recording.owner_id,
-                    assigner_id=None,
-                    task=task,
-                    source_kind="recording",
-                    source_id=recording_id,
-                    deadline_at=_parse(item.get("due_at"), zone=zone),
-                    deadline_text=_text_or_none(item.get("due")),
-                    timezone=zone,
-                    evidence=task,
-                    confidence=0.9,
-                    importance=str(item.get("importance") or "normal"),
-                    place_text=_text_or_none(item.get("where")),
-                    suggested=True,
-                )
-                if created_or_none is not None:
-                    created.append(created_or_none)
-                continue
-
-            if isinstance(named, str) and named.strip():
-                matched = await self._by_name(named, among=candidates)
-                if matched:
-                    owner_id, assigner_id = matched, recording.owner_id
-                elif not _is_self(named):
-                    # Somebody else took this on and we cannot say who. The
-                    # owner keeps it, because a thing agreed in their meeting
-                    # is theirs to chase — but it is not turned into an
-                    # obligation *for* a person who was never identified.
-                    log.info(
-                        "obligation.unresolved_speaker",
-                        recording_id=recording_id,
-                        name_length=len(named),
-                    )
+            owner_id, assigner_id = await self._attribute(
+                item, recording=recording, voices=voices, candidates=candidates
+            )
 
             obligation = await self.service.create(
                 kind="assignment" if assigner_id else "promise",
@@ -563,6 +608,123 @@ class ObligationEngine:
             created=len(created),
         )
         return created
+
+    async def reattribute(self, recording_id: str) -> Reattribution:
+        """Re-decide who the tasks from this recording belong to.
+
+        Called when somebody fills in the speaker map, which is always
+        *after* the action items were found and turned into rows — the
+        transcript has to exist before anybody can say whose voices are in
+        it. So this is the second half of the feature, and without it
+        identifying the speakers would change the transcript's labels and
+        leave every task attributed by the guess it was trying to replace.
+
+        ## A correction, not a reassignment
+
+        `ObligationService.reassign` closes the original with a `reassigned`
+        event and opens a replacement in `waiting_for_response`. That is
+        right for what it models — a person handing work to somebody else,
+        which is a real event in both their histories. It is wrong here. A
+        suggestion was never agreed to by anybody; there is no history to
+        preserve and nothing to hand over. Running it through `reassign`
+        would write a transfer that never happened and, worse, would start
+        nudging the new owner about a task they have not seen.
+
+        So a suggested row is edited: new owner, new assigner, new kind, same
+        `suggested` state. Nothing is scheduled and nobody is nudged, which
+        is exactly what the suggestion gate is for.
+
+        ## What is deliberately left alone
+
+        Anything past `suggested`. Somebody has looked at that task and
+        accepted it, scheduled it, or finished it, and the row has their
+        decision in it. Silently moving an accepted commitment to another
+        person on the strength of a speaker label edited afterwards would
+        undo a decision a person made, which is a worse failure than a task
+        sitting with the wrong owner — and they can still reassign it
+        themselves, which writes the transfer honestly.
+
+        Counting them rather than hiding them: the caller tells the person
+        how many did not move, because a screen that silently does three of
+        five things is how trust in this feature would be lost.
+
+        Re-running `read_recording` instead of this would not work, and the
+        reason is worth stating: its dedupe key is
+        `(source, source_id, owner, task)`, so an item that should change
+        hands does not match the existing row under the old owner and a
+        *second* row is created. Two suggestions for one sentence.
+        """
+        recording = await self.db.get(Recording, recording_id)
+        if recording is None:
+            return Reattribution(moved=[], left_alone=0)
+
+        items = [item for item in (recording.action_items or []) if isinstance(item, dict)]
+        if not items:
+            return Reattribution(moved=[], left_alone=0)
+
+        rows = await self.service.for_source(source_kind="recording", source_id=recording_id)
+        by_key: dict[str, list[Obligation]] = {}
+        for row in rows:
+            by_key.setdefault(row.task_key, []).append(row)
+
+        voices = voices_of.read_map(recording.speakers)
+        candidates = await self._known_to(recording.owner_id)
+        moved: list[Moved] = []
+        left_alone = 0
+
+        for item in items:
+            task = str(item.get("what") or "").strip()
+            if not task:
+                continue
+            # The task text is the only link between an action item and the
+            # row it produced, and it is the same normalisation `create` dedupes
+            # on, so this matches whatever that matched.
+            found = by_key.get(task_key(task), [])
+            if len(found) != 1:
+                # None: the item never became a row — it was below the bar, or
+                # this recording predates the engine. Several: two rows share
+                # one sentence under different owners, which this cannot tell
+                # apart and will not guess at.
+                continue
+            row = found[0]
+
+            owner_id, assigner_id = await self._attribute(
+                item, recording=recording, voices=voices, candidates=candidates
+            )
+            if owner_id == row.owner_id:
+                continue
+            if row.state != "suggested":
+                left_alone += 1
+                continue
+
+            previous = row.owner_id
+            row.owner_id = owner_id
+            row.assigner_id = assigner_id
+            row.kind = "assignment" if assigner_id else "promise"
+            row.waiting_ids = [assigner_id] if assigner_id and assigner_id != owner_id else []
+            await self.db.flush()
+            # Logged as a transition from `suggested` to `suggested`, which is
+            # the truth: the state did not change, the attribution did. The
+            # actor is the person who filled the map in, not the model.
+            await self.service.log_event(
+                row,
+                event="reattributed",
+                from_state="suggested",
+                to_state="suggested",
+                actor="person",
+                actor_id=recording.owner_id,
+                evidence=f"speaker map: {previous} -> {owner_id}",
+            )
+            moved.append(Moved(obligation=row, previous_owner_id=previous))
+
+        log.info(
+            "obligation.reattributed",
+            recording_id=recording_id,
+            identified=len(voices),
+            moved=len(moved),
+            left_alone=left_alone,
+        )
+        return Reattribution(moved=moved, left_alone=left_alone)
 
     async def _prefs_for(self, user_ids: set[str]) -> dict[str, Prefs]:
         """One set of preferences per person, from one query.
@@ -987,8 +1149,14 @@ def _overdue_at_cap(obligation: Obligation, policy: machine.Policy) -> bool:
 
 
 def _is_self(named: str) -> bool:
-    """Whether a transcript name is the speaker referring to themselves."""
-    return named.strip().casefold() in {"i", "me", "myself", "we", "us"}
+    """Whether a transcript name is the speaker referring to themselves.
+
+    The list lives with the speaker map, which needs the same question
+    answered and knows the Telugu and Hindi words too — a transcript of a
+    Telugu meeting says "నేను", and this used to read that as a name nobody
+    could resolve.
+    """
+    return " ".join(named.split()).casefold() in voices_of.SELF_WORDS
 
 
 def _text_or_none(raw: object) -> str | None:

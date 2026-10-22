@@ -7,6 +7,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from toktok.core.ids import ID_LENGTH
+
 RecordingKind = Literal["meeting", "call"]
 RecordingStatus = Literal["pending", "transcribing", "ready", "failed"]
 
@@ -45,6 +47,25 @@ class ActionItem(BaseModel):
     for_me: bool = False
 
 
+class SpeakerOut(BaseModel):
+    """Who one of the transcript's voices belongs to.
+
+    Both halves travel. `user_id` is what attribution runs on and `name` is
+    what the transcript prints, and they are kept separately because a voice
+    can have one without the other: somebody who is not in the app has only a
+    name, and a person picked from the owner's contacts may have a name the
+    owner has since changed.
+    """
+
+    user_id: str | None = None
+    name: str | None = None
+    #: Whether this is the person reading the screen. Sent rather than left
+    #: to the client to work out by comparing ids, because "which one is me"
+    #: is the question the whole feature is named after and it should not be
+    #: answered differently on two platforms.
+    is_me: bool = False
+
+
 class RecordingOut(BaseModel):
     id: str
     kind: RecordingKind
@@ -74,6 +95,12 @@ class RecordingOut(BaseModel):
     # languages simply have not been asked for yet.
     translations: dict[str, Any] = {}
     action_items: list[ActionItem] = []
+    # Who each voice belongs to, keyed by the label the transcript used:
+    # {"Speaker 1": {"user_id": ..., "name": "Dinesh", "is_me": true}}.
+    #
+    # Empty until somebody says, which is the truthful state — not a claim
+    # that the labels are right.
+    speakers: dict[str, SpeakerOut] = {}
 
 
 class RecordingListResponse(BaseModel):
@@ -115,6 +142,56 @@ class TranslateRecordingRequest(BaseModel):
     # A BCP-47 tag the app offers. Validated against the supported set by the
     # service rather than by a Literal here, so adding a language is one list.
     language: Annotated[str, Field(min_length=2, max_length=16)]
+
+
+class MovedTask(BaseModel):
+    """A task that now belongs to somebody else."""
+
+    obligation_id: str
+    task: str
+    owner_id: str
+    previous_owner_id: str
+
+
+class SpeakerIn(BaseModel):
+    """One voice, as the app says it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Somebody in the app: the reader themselves, or one of the people they
+    #: share a conversation with. Anybody else is refused — a voice mapped to
+    #: a stranger would let a transcript assign work outside the account.
+    user_id: Annotated[str, Field(max_length=ID_LENGTH)] | None = None
+    #: What to call them above their words. Required when there is no
+    #: `user_id`, since a voice with neither says nothing at all; filled from
+    #: the person's profile when it is omitted alongside one.
+    name: Annotated[str, Field(max_length=120)] | None = None
+
+
+class SetSpeakersRequest(BaseModel):
+    """The whole map, not a patch of it.
+
+    Sent complete because that is how the screen holds it — a sheet with
+    every voice in the recording listed — and because a partial update has no
+    way to express "I was wrong about Speaker 2, clear it" that is not a
+    second convention. An absent label is a cleared one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    speakers: dict[str, SpeakerIn]
+
+
+class SetSpeakersResponse(BaseModel):
+    recording: RecordingOut
+    #: The tasks that changed hands as a result, so the screen can say so
+    #: rather than silently rewriting what somebody is looking at.
+    moved: list[MovedTask] = []
+    #: How many *would* have moved and did not, because somebody had already
+    #: accepted or finished them. Reported rather than hidden: a screen that
+    #: quietly does three of five things is how this feature would lose the
+    #: only thing it has, which is being believed.
+    left_alone: int = 0
 
 
 class RenameRecordingRequest(BaseModel):

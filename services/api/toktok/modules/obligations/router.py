@@ -294,16 +294,13 @@ async def report_crossing(
     twice finds the task already `nagging` the second time, and `triggered`
     from `nagging` restarts the episode rather than stacking a second one.
     """
-    started = await service.crossed(
-        user_id=user_id, place_id=body.place_id, crossing=body.crossing
-    )
+    started = await service.crossed(user_id=user_id, place_id=body.place_id, crossing=body.crossing)
     names = await service.names_for({user_id})
     for obligation in started:
         await _changed(sio, obligation, "triggered", actor_id=None)
     return CrossingResponse(
         started=[
-            service.to_item(obligation, user_id=user_id, names=names)
-            for obligation in started
+            service.to_item(obligation, user_id=user_id, names=names) for obligation in started
         ]
     )
 
@@ -402,10 +399,17 @@ async def update_obligation(
 )
 async def confirm_task(
     obligation_id: str,
-    body: ConfirmTaskRequest,
     service: ServiceDep,
     sio: SioDep,
     user_id: CurrentUserId,
+    # Genuinely optional, which the schema's docstring has claimed all along
+    # and the signature did not deliver: with no default, a bare tap sending
+    # no body at all was a 422 reading "body: field required". Every client
+    # we ship sends `{}`, so nothing was broken — but confirming with nothing
+    # attached is the common case, and it should not depend on a client
+    # remembering to send an empty object. Last in the signature because a
+    # parameter with a default cannot precede one without.
+    body: ConfirmTaskRequest | None = None,
 ) -> ObligationOut:
     """Turn a suggestion into something that can remind you.
 
@@ -424,7 +428,7 @@ async def confirm_task(
     obligation = await service.confirm(
         user_id=user_id,
         obligation_id=obligation_id,
-        fields=body.model_dump(exclude_unset=True),
+        fields=body.model_dump(exclude_unset=True) if body else {},
     )
     await _changed(sio, obligation, "confirmed", actor_id=user_id)
     return _out(obligation)

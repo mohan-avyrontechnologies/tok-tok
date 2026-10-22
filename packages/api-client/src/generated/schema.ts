@@ -1996,6 +1996,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/recordings/{recording_id}/speakers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Say who each voice in the transcript is
+         * @description Who was speaking, and what that changes.
+         *
+         *     Two things happen here and both have to, which is why they are one
+         *     request. The map is saved, so the transcript reads with names instead of
+         *     `Speaker 2`. And the tasks already found in this recording are
+         *     re-attributed, because they were attributed by the guess this map
+         *     replaces — saving the map alone would relabel the transcript and leave
+         *     every task belonging to the wrong person, which is a worse state than
+         *     before: the screen would now be visibly inconsistent with itself.
+         *
+         *     Done in the request rather than queued. It is a handful of rows and no
+         *     model call, and the person is looking at the result — a roster that
+         *     corrects itself a few seconds after they close the sheet is the kind of
+         *     thing that reads as a bug.
+         *
+         *     `moved` and `left_alone` are both returned because the honest answer is
+         *     sometimes "three of five": a task somebody has already accepted keeps its
+         *     owner, on purpose. See `ObligationEngine.reattribute`.
+         */
+        put: operations["set_speakers_v1_recordings__recording_id__speakers_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/recordings/{recording_id}/translate": {
         parameters: {
             query?: never;
@@ -3285,6 +3322,20 @@ export interface components {
             /** Type */
             type: string;
         };
+        /**
+         * MovedTask
+         * @description A task that now belongs to somebody else.
+         */
+        MovedTask: {
+            /** Obligation Id */
+            obligation_id: string;
+            /** Owner Id */
+            owner_id: string;
+            /** Previous Owner Id */
+            previous_owner_id: string;
+            /** Task */
+            task: string;
+        };
         /** MuteRequest */
         MuteRequest: {
             /** Muted Until */
@@ -3753,6 +3804,13 @@ export interface components {
             segments: components["schemas"]["Segment"][];
             /** Size Bytes */
             size_bytes: number | null;
+            /**
+             * Speakers
+             * @default {}
+             */
+            speakers: {
+                [key: string]: components["schemas"]["SpeakerOut"];
+            };
             /** Spoken Language */
             spoken_language?: string | null;
             /**
@@ -4174,6 +4232,35 @@ export interface components {
             type: "text" | "image" | "file" | "voice";
             voice?: components["schemas"]["VoiceNoteInput"] | null;
         };
+        /**
+         * SetSpeakersRequest
+         * @description The whole map, not a patch of it.
+         *
+         *     Sent complete because that is how the screen holds it — a sheet with
+         *     every voice in the recording listed — and because a partial update has no
+         *     way to express "I was wrong about Speaker 2, clear it" that is not a
+         *     second convention. An absent label is a cleared one.
+         */
+        SetSpeakersRequest: {
+            /** Speakers */
+            speakers: {
+                [key: string]: components["schemas"]["SpeakerIn"];
+            };
+        };
+        /** SetSpeakersResponse */
+        SetSpeakersResponse: {
+            /**
+             * Left Alone
+             * @default 0
+             */
+            left_alone: number;
+            /**
+             * Moved
+             * @default []
+             */
+            moved: components["schemas"]["MovedTask"][];
+            recording: components["schemas"]["RecordingOut"];
+        };
         /** ShareOut */
         ShareOut: {
             /** Conversation Id */
@@ -4236,6 +4323,37 @@ export interface components {
             title: string;
             /** Uri */
             uri: string;
+        };
+        /**
+         * SpeakerIn
+         * @description One voice, as the app says it.
+         */
+        SpeakerIn: {
+            /** Name */
+            name?: string | null;
+            /** User Id */
+            user_id?: string | null;
+        };
+        /**
+         * SpeakerOut
+         * @description Who one of the transcript's voices belongs to.
+         *
+         *     Both halves travel. `user_id` is what attribution runs on and `name` is
+         *     what the transcript prints, and they are kept separately because a voice
+         *     can have one without the other: somebody who is not in the app has only a
+         *     name, and a person picked from the owner's contacts may have a name the
+         *     owner has since changed.
+         */
+        SpeakerOut: {
+            /**
+             * Is Me
+             * @default false
+             */
+            is_me: boolean;
+            /** Name */
+            name?: string | null;
+            /** User Id */
+            user_id?: string | null;
         };
         /** SpeakRequest */
         SpeakRequest: {
@@ -7221,9 +7339,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": components["schemas"]["ConfirmTaskRequest"];
+                "application/json": components["schemas"]["ConfirmTaskRequest"] | null;
             };
         };
         responses: {
@@ -7916,6 +8034,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecordingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_speakers_v1_recordings__recording_id__speakers_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSpeakersRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetSpeakersResponse"];
                 };
             };
             /** @description Validation Error */
