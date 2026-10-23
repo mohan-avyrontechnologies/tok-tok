@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from toktok.api.deps import DbSession, RedisDep, SettingsDep
+from toktok.build_info import UNKNOWN, VERSION, commit
 from toktok.logging import get_logger
 from toktok.providers.registry import get_mail_provider, get_storage_provider
 from toktok.providers.s3 import S3StorageProvider
@@ -38,6 +39,13 @@ class HealthResponse(BaseModel):
     service: str
     version: str
     environment: str
+    #: The commit this process was built from, or "unknown".
+    #:
+    #: Here because every deploy this week was verified by polling for a
+    #: *route* the new code adds — which works only for changes that add one,
+    #: and left a pure-behaviour deploy impossible to confirm. One string in
+    #: the liveness response answers "is my change live yet" directly.
+    commit: str = UNKNOWN
 
 
 class ReadyCheck(BaseModel):
@@ -53,8 +61,22 @@ class ReadyResponse(BaseModel):
 
 @router.get("/health", response_model=HealthResponse, summary="Liveness probe")
 async def health(settings: SettingsDep) -> HealthResponse:
+    """What this process is, without touching anything it depends on.
+
+    No database and no Redis: a liveness probe that fails when Postgres is
+    slow tells the platform to restart a service that is working. `/ready`
+    below is the one that asks those questions.
+
+    `version` comes from `build_info` rather than being written out here —
+    this endpoint used to hard-code the same string that `main.py` already
+    held, which is two places to edit and one to forget.
+    """
     return HealthResponse(
-        status="ok", service="toktok-api", version="0.1.0", environment=settings.env
+        status="ok",
+        service="toktok-api",
+        version=VERSION,
+        environment=settings.env,
+        commit=commit(),
     )
 
 

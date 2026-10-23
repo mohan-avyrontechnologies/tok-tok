@@ -20,6 +20,7 @@ from toktok import embedded_worker
 from toktok.api import timing
 from toktok.api.errors import register_exception_handlers
 from toktok.api.v1 import api_v1
+from toktok.build_info import VERSION
 from toktok.config import Settings, get_settings
 from toktok.db.session import dispose_engine, init_engine
 from toktok.jobs import close_queue
@@ -29,7 +30,6 @@ from toktok.realtime.server import SOCKETIO_PATH, close_presence_redis, create_s
 
 log = get_logger(__name__)
 
-VERSION = "0.1.0"
 
 DESCRIPTION = """
 Tok-Tok API — an AI voice-routed chat platform.

@@ -2377,6 +2377,11 @@
       },
       "HealthResponse": {
         "properties": {
+          "commit": {
+            "default": "unknown",
+            "title": "Commit",
+            "type": "string"
+          },
           "environment": {
             "title": "Environment",
             "type": "string"
@@ -7003,6 +7008,7 @@
   "paths": {
     "/health": {
       "get": {
+        "description": "What this process is, without touching anything it depends on.\n\nNo database and no Redis: a liveness probe that fails when Postgres is\nslow tells the platform to restart a service that is working. `/ready`\nbelow is the one that asks those questions.\n\n`version` comes from `build_info` rather than being written out here —\nthis endpoint used to hard-code the same string that `main.py` already\nheld, which is two places to edit and one to forget.",
         "operationId": "health_health_get",
         "responses": {
           "200": {

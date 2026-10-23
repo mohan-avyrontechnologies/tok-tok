@@ -12,7 +12,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Liveness probe */
+        /**
+         * Liveness probe
+         * @description What this process is, without touching anything it depends on.
+         *
+         *     No database and no Redis: a liveness probe that fails when Postgres is
+         *     slow tells the platform to restart a service that is working. `/ready`
+         *     below is the one that asks those questions.
+         *
+         *     `version` comes from `build_info` rather than being written out here —
+         *     this endpoint used to hard-code the same string that `main.py` already
+         *     held, which is two places to edit and one to forget.
+         */
         get: operations["health_health_get"];
         put?: never;
         post?: never;
@@ -3418,6 +3429,11 @@ export interface components {
         };
         /** HealthResponse */
         HealthResponse: {
+            /**
+             * Commit
+             * @default unknown
+             */
+            commit: string;
             /** Environment */
             environment: string;
             /** Service */
