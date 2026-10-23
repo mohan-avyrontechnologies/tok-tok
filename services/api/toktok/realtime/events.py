@@ -421,6 +421,14 @@ ObligationChange = Literal[
     "cancelled",
     "reassigned",
     "snoozed",
+    # One occurrence of a repeat was ticked off and the thing is still live.
+    # Distinct from `completed` on purpose: a client told "completed" moves
+    # the row to Done, and this row did not go there.
+    "occurrence_completed",
+    # Held by the person, and started again. Obligations can be paused as of
+    # item 7 stage 3; this list is what lets an endpoint say so.
+    "paused",
+    "resumed",
     "due_soon",
     "overdue",
     "abandoned",
@@ -454,8 +462,10 @@ class ObligationChangedPayload(SocketPayload):
     database row moved correctly, the response never came back, and the phone
     showed nothing at all because the two call sites also ignored the error.
 
-    So: a new `machine.Event` needs a line here. There is a test that fails if
-    one is missing.
+    So: a new `machine.Event` needs a line here. There is a test that fails
+    if one is missing — and until item 7 it only spot-checked six of them,
+    which is why `occurrence_completed` was added to the machine and not to
+    this list. It now compares the whole set.
     """
 
     obligation_id: str

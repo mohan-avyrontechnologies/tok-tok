@@ -91,7 +91,19 @@ class TestTheContract:
             )
 
     def test_the_change_vocabulary_is_the_state_machines_own(self) -> None:
-        """Rather than a second set of words that could drift from the first."""
+        """Rather than a second set of words that could drift from the first.
+
+        This spot-checked six events until item 7, and so did not notice
+        `occurrence_completed` being added to the machine without a line in
+        `ObligationChange` — precisely the gap the payload's own docstring
+        warns about: a missing value is a validation error raised inside the
+        broadcast, after the work has committed.
+
+        The full check is in `test_obligation_pause.py`, where it can carry
+        the list of events that are deliberately *not* broadcast and the
+        reason for each. It cannot be a plain subset assertion: the sweep's
+        events are reported as the state they produce, not as themselves.
+        """
         allowed = set(ObligationChangedPayload.model_fields["change"].annotation.__args__)  # type: ignore[union-attr]
         events = set(machine.Event.__args__)  # type: ignore[attr-defined]
         for event in ("accepted", "promised", "declined", "completed", "cancelled", "reassigned"):

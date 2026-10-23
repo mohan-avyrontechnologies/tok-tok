@@ -290,6 +290,10 @@ class ObligationOut(BaseModel):
     #: Null unless somebody snoozed it. Shown so a quiet task does not read
     #: as a broken one.
     snoozed_until: dt.datetime | None = None
+    #: Null unless somebody held it, for the same reason as the line above
+    #: and more strongly: a snooze expires by itself and a hold does not, so
+    #: a paused task is quiet indefinitely and has to say so.
+    paused_at: dt.datetime | None = None
     created_at: dt.datetime
     # Only on the detail view: a list of fifty obligations does not want fifty
     # event logs attached to it.
@@ -323,7 +327,9 @@ class ViewItem(BaseModel):
     get two clients that merge them differently.
 
     `source` survives for the things that genuinely differ: only an
-    obligation has an event log, and only a reminder can be paused.
+    obligation has an event log. Pausing used to be on that list and is not
+    any more — item 7, stage 3 — which is one fewer reason for the two
+    halves to exist.
     """
 
     id: str
@@ -331,6 +337,12 @@ class ViewItem(BaseModel):
     title: str
     state: str
     state_label: str
+    #: Held by the person until they say otherwise, and therefore silent.
+    #:
+    #: Its own field rather than read off `state_label`, which is prose: a
+    #: client deciding whether to offer "Resume" should not have to match on
+    #: a word that could be translated or reworded.
+    paused: bool = False
     deadline_at: dt.datetime | None
     #: Who the other party is, from the reader's point of view. Null for a
     #: reminder somebody set for themselves — there is no other party.

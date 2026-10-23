@@ -22,6 +22,7 @@ import socketio
 from fastapi import APIRouter, Depends, Query
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
+from toktok.core import obligations as machine
 from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
@@ -521,9 +522,21 @@ async def delete_obligation(
 async def complete_obligation(
     obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
 ) -> ObligationOut:
-    """Either party may say so, and the log records which one did."""
+    """Either party may say so, and the log records which one did.
+
+    For a repeat this ticks off one occurrence and the task stays live, so
+    the broadcast has to say which of the two happened. A client told
+    "completed" moves the row to Done, and a ticked-off repeat did not go
+    there — it is due again next week.
+    """
     obligation = await service.complete(user_id=user_id, obligation_id=obligation_id)
-    await _changed(sio, obligation, "completed", actor_id=user_id)
+    still_live = obligation.state not in machine.TERMINAL
+    await _changed(
+        sio,
+        obligation,
+        "occurrence_completed" if still_live else "completed",
+        actor_id=user_id,
+    )
     return _out(obligation)
 
 
@@ -555,6 +568,37 @@ async def snooze_obligation(
         user_id=user_id, obligation_id=obligation_id, minutes=body.minutes
     )
     await _changed(sio, obligation, "snoozed", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post("/{obligation_id}/pause", response_model=ObligationOut, summary="Hold a repeat")
+async def pause_obligation(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """Stops a repeating task speaking, without losing it.
+
+    Distinct from snooze, which is "not now" and expires by itself. This is
+    "not until I say". The state is untouched — something promised comes
+    back promised — so there is something to resume to.
+    """
+    obligation = await service.set_paused(user_id=user_id, obligation_id=obligation_id, paused=True)
+    await _changed(sio, obligation, "paused", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post("/{obligation_id}/resume", response_model=ObligationOut, summary="Start it again")
+async def resume_obligation(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """Picks up at the next real occurrence, not at every missed one.
+
+    Somebody who held a daily task for three weeks does not want twenty-one
+    notifications for agreeing to start it again.
+    """
+    obligation = await service.set_paused(
+        user_id=user_id, obligation_id=obligation_id, paused=False
+    )
+    await _changed(sio, obligation, "resumed", actor_id=user_id)
     return _out(obligation)
 
 

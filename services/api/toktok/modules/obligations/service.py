@@ -461,6 +461,75 @@ class ObligationService:
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
         return await self.apply(obligation, "cancelled", actor="person", actor_id=user_id)
 
+    async def set_paused(self, *, user_id: str, obligation_id: str, paused: bool) -> Obligation:
+        """Hold a repeating task without losing it, or start it again.
+
+        Not a transition, so not routed through `apply`: nothing has happened
+        to the commitment. The state is left exactly as it was — something
+        `promised` comes back `promised` — which is the reason this is a
+        column and not a state. Recorded in the event log anyway, because
+        "why did this stop reminding me" has to have an answer and a silent
+        field would not be one.
+
+        Only a repeat can be held, which is the reminder rule and is kept
+        rather than widened: holding a one-off indefinitely is cancelling it
+        with extra steps, and the honest words for that are already on
+        screen. The column itself is general, so widening later is a product
+        decision rather than a migration.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.state in machine.TERMINAL:
+            raise ValidationError("That is already finished.")
+        rule = self.rule_of(obligation)
+        if rule is None:
+            raise ValidationError("Only a repeating task can be paused.")
+
+        now = dt.datetime.now(dt.UTC)
+        if paused:
+            obligation.paused_at = now
+            # Nothing scheduled while it is held. The sweep also checks
+            # `paused_at`, so this is belt and braces — but it is the half
+            # that keeps the column honest: a held task with a reminder
+            # still planned for Tuesday reads, to anybody looking at the
+            # row, as a task that is going to speak on Tuesday.
+            obligation.next_reminder_at = None
+        else:
+            obligation.paused_at = None
+            # Catch up to the next real occurrence rather than firing for
+            # every one that went by while it was held. Somebody who paused
+            # a daily task for three weeks does not want twenty-one
+            # notifications for agreeing to start it again.
+            obligation.deadline_at = rules.next_occurrence(
+                rule, after=now, zone=rules.resolve_zone(obligation.timezone)
+            )
+            obligation.nag_count = 0
+            obligation.snoozed_until = None
+            plan = machine.schedule_for(
+                state=machine.state_of(obligation.state),
+                created_at=now,
+                deadline_at=obligation.deadline_at,
+                reminder_count=0,
+                now=now,
+            )
+            obligation.reminder_count = 0
+            obligation.next_reminder_at = plan.next_reminder_at
+
+        await self.db.flush()
+        await self.log_event(
+            obligation,
+            event="paused" if paused else "resumed",
+            from_state=obligation.state,
+            to_state=obligation.state,
+            actor="person",
+            actor_id=user_id,
+        )
+        log.info(
+            "obligation.paused" if paused else "obligation.resumed",
+            obligation_id=obligation.id,
+            state=obligation.state,
+        )
+        return obligation
+
     async def accept(self, *, user_id: str, obligation_id: str) -> Obligation:
         """Yes, I will do this.
 
@@ -758,6 +827,12 @@ class ObligationService:
                 Obligation.state.in_(tuple(machine.LIVE)),
                 Obligation.trigger.in_(("arrive", "leave")),
                 Obligation.deleted_at.is_(None),
+                # A held task is not worth a fence. The same argument as the
+                # one above about places nobody tied a reminder to: watching
+                # a boundary that cannot produce anything costs battery for
+                # nothing, and it frees a slot against the hundred-fence
+                # ceiling.
+                Obligation.paused_at.is_(None),
             )
             # Soonest first, undated last, so the cap below keeps the right
             # ones and does not depend on the planner.
@@ -918,6 +993,14 @@ class ObligationService:
                 # ever.
                 Obligation.state.in_(tuple(machine.LIVE)),
                 Obligation.deleted_at.is_(None),
+                # And nothing that is held. This is the important one of the
+                # three `paused_at` checks: the phone can still be holding a
+                # fence registered before the hold went on — fences are
+                # handed to Android and re-fetched when the app next asks —
+                # so without this a paused task fires the next time somebody
+                # walks past its place, with nothing on screen to explain
+                # why.
+                Obligation.paused_at.is_(None),
             )
         )
 
@@ -1220,7 +1303,13 @@ class ObligationService:
             source="obligation",
             title=obligation.task,
             state=obligation.state,
-            state_label=label_for(obligation.state),
+            # The hold wins the label, because it is the thing that explains
+            # the row. A held task shows "Promised" while never speaking
+            # again, and a task that has silently stopped reminding somebody
+            # is the one failure nobody reports — there is nothing to see.
+            # `state` is untouched, so filters keep working.
+            state_label="Paused" if obligation.paused_at else label_for(obligation.state),
+            paused=obligation.paused_at is not None,
             deadline_at=obligation.deadline_at,
             other_party_id=other,
             other_party_name=names.get(other) if other else None,
@@ -1389,6 +1478,12 @@ class ObligationService:
             select(Obligation)
             .where(
                 Obligation.deleted_at.is_(None),
+                # Held tasks say nothing. `set_paused` also clears
+                # `next_reminder_at`, so this is the second lock on the same
+                # door — and the one that holds if anything else re-plans the
+                # schedule while the hold is on, which `update` does whenever
+                # a deadline is edited.
+                Obligation.paused_at.is_(None),
                 Obligation.next_reminder_at.is_not(None),
                 Obligation.next_reminder_at <= now,
                 Obligation.state.in_(sorted(machine.LIVE)),

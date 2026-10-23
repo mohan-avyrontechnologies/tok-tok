@@ -1535,6 +1535,22 @@ class Obligation(Base):
     # Asleep until this instant. The one thing both triggers check, so a
     # snooze cannot be overridden by walking through a door.
     snoozed_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Held, until the person says otherwise. Item 7, stage 3.
+    #
+    # A column and not a state, which is the whole decision. `state` says
+    # where the work has got to — agreed, promised, due soon, being chased —
+    # and a `paused` state would have to replace whichever of those was true,
+    # leaving nothing to resume *to*. A row that was `promised` must come
+    # back `promised`, so the hold is kept beside the state rather than
+    # instead of it. `awaiting_exit` and `snoozed_until` have the same shape
+    # for the same reason.
+    #
+    # Distinct from `snoozed_until`: a snooze is "not now" and expires by
+    # itself; this is "not until I say" and does not. Both are consulted by
+    # everything that could make a task speak — the time sweep, the fence
+    # list, and the crossing handler, which matters most because the phone
+    # may still hold a fence registered before the hold.
+    paused_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     # Counted per chasing episode and reset when the trigger fires again, so a
     # task snoozed and re-triggered tomorrow is not already at its cap.
     nag_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
