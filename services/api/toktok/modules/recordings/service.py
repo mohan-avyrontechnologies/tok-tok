@@ -137,7 +137,21 @@ SUMMARY_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "what": {"type": "string", "description": "The task, as an imperative."},
+                    "what": {
+                        "type": "string",
+                        "description": (
+                            "The task, as an imperative, keeping the "
+                            "circumstances that make it recognisable: 'Meet "
+                            "friend near High-Tech City on the way to the "
+                            "office', not 'Meet friend'. The place and the "
+                            "deadline have fields of their own, but the "
+                            "words around them are how somebody tells this "
+                            "from two other meetings — and 'on the way to "
+                            "the office' is a condition that was agreed to, "
+                            "not decoration to be trimmed.\n\n"
+                            "Do not add anything that was not said."
+                        ),
+                    },
                     "who": {
                         "type": ["string", "null"],
                         "description": (
@@ -171,14 +185,22 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                             "'Manikonda', 'Gachibowli', 'Hitech City'. A "
                             "name is a place even when the sentence is "
                             "mostly about something else.\n\n"
+                            "'near', 'around', 'by', 'at' and 'in' all mark "
+                            "the place that follows them: in 'meet friend "
+                            "near High-Tech City' the place is High-Tech "
+                            "City.\n\n"
                             "Give the place only, without the preposition: "
                             "'Manikonda', not 'at Manikonda' or 'in "
                             "Manikonda'.\n\n"
                             "When two places are named, give the one the "
-                            "task happens at. In 'meet the colleague on the "
-                            "way to office in Manikonda' the meeting happens "
-                            "at Manikonda; the office is where the speaker "
-                            "was heading.\n\n"
+                            "task happens at — never the destination "
+                            "somebody was travelling to. In 'meet the "
+                            "colleague on the way to office in Manikonda' "
+                            "the meeting happens at Manikonda. In 'meet "
+                            "friend near High-Tech City on the way to the "
+                            "office' it happens at High-Tech City. The "
+                            "office is where the speaker was heading in "
+                            "both, and is the answer in neither.\n\n"
                             "Null when nowhere was mentioned. These are the "
                             "speaker's words and not a guess from the topic "
                             "— most tasks have no place, and inventing one "

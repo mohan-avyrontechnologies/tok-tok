@@ -67,9 +67,14 @@ export function triggerLabel(trigger: Trigger, placeLabel: string | null): strin
  */
 export function canOffer(
   trigger: Trigger,
-  options: { placeCount: number; hasDeadline: boolean },
+  options: { placeCount: number; hasDeadline: boolean; namedPlace?: boolean },
 ): boolean {
-  if (needsPlace(trigger)) return options.placeCount > 0;
+  // A place trigger needs somewhere to fire, and there are now two ways to
+  // have somewhere: a place already saved, or a place the task named that
+  // can be looked up. `namedPlace` is the second, and without it a task
+  // saying "near High-Tech City" could not be given a place trigger at all
+  // on a phone with nothing saved yet.
+  if (needsPlace(trigger)) return options.placeCount > 0 || options.namedPlace === true;
   if (trigger === 'time') return options.hasDeadline;
   return true;
 }

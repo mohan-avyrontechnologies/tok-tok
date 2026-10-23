@@ -148,10 +148,7 @@ class TestTheExtractionSchemaAsksForWhatTheTaskNeeds:
         assert "importance" in item
         assert item["importance"]["enum"] == ["normal", "important", "medical"]
         assert "where" not in SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
-        assert (
-            "importance"
-            not in SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
-        )
+        assert "importance" not in SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
 
     def test_the_prompt_warns_about_what_importance_costs(self) -> None:
         """The model is told the consequence, not just the vocabulary.
@@ -422,9 +419,7 @@ class TestEveryChangeTheAppEmitsCanBeBroadcast:
         from toktok.realtime.events import ObligationChangedPayload
 
         with pytest.raises(ValidationError):
-            ObligationChangedPayload(
-                obligation_id="01TEST", change="invented", state="accepted"
-            )
+            ObligationChangedPayload(obligation_id="01TEST", change="invented", state="accepted")
 
     def test_the_three_that_broke_are_among_them(self) -> None:
         assert {"confirmed", "dismissed", "triggered"} <= set(self.EMITTED)
@@ -459,16 +454,30 @@ class TestACommitmentNeedsNoDeadline:
     is a thing with a time on it", and most of what this product exists to
     catch has no time on it at all. The deadline was the missing part; the
     commitment was not.
+
+    ## The same lesson, learned twice
+
+    `who` was required for the same reason and lost a recording the same way:
+    "I need to meet the colleague at Manikonda" produced no action item at
+    all, only a line in the summary. A required `who` reads as "a commitment
+    is a thing with a *named person* on it", and a first-person intention has
+    no name to give — so the model dropped the item rather than inventing
+    one.
+
+    Only `what` is required now. Anything else required of an action item
+    teaches the model a precondition for a commitment existing, and this
+    class's two failures are what that costs.
     """
 
-    def test_due_is_not_required_of_an_action_item(self) -> None:
+    def test_only_the_task_itself_is_required_of_an_action_item(self) -> None:
         from toktok.modules.recordings.service import SUMMARY_SCHEMA
 
         required = SUMMARY_SCHEMA["properties"]["action_items"]["items"]["required"]
         assert "due" not in required
         assert "due_at" not in required
-        # What is still required: something to do, and who for.
-        assert set(required) == {"what", "who"}
+        # And not `who`, for the same reason — see the class docstring.
+        assert "who" not in required
+        assert set(required) == {"what"}
 
     def test_the_prompt_says_a_deadline_is_optional(self) -> None:
         from toktok.modules.recordings.service import _summary_system

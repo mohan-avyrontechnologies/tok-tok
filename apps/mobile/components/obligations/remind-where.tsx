@@ -113,28 +113,47 @@ export function RemindWhere({
 
   const hasDeadline = item.deadline_at !== null && item.deadline_at !== undefined;
   const offered = TRIGGERS.filter((option) =>
-    canOffer(option, { placeCount: places.places.length, hasDeadline }),
+    canOffer(option, {
+      placeCount: places.places.length,
+      hasDeadline,
+      namedPlace: unplacedName !== null,
+    }),
   );
 
   async function choose(option: Trigger) {
-    // One place is not a choice, as on the suggestion card.
-    const place =
-      needsPlace(option) && places.places.length === 1 ? places.places[0]!.id : null;
-
-    if (needsPlace(option) && places.places.length > 1) {
-      // Needs a place and there is more than one. Left open so the place
-      // list below is what gets tapped next, rather than sending something
-      // the server would refuse.
-      setPending(option);
+    if (!needsPlace(option)) {
+      await send(option, null);
       return;
     }
 
-    if (!readyToConfirm(option, { placeId: place, hasDeadline })) {
-      setRefused('Choose a place for that reminder.');
+    /**
+     * One saved place is a choice when the task named nowhere, and a guess
+     * when it named somewhere.
+     *
+     * This read "one place is not a choice" and auto-selected it. That was
+     * fine while the only places were ones somebody had saved — with Home
+     * saved and nothing else, Home is what they meant.
+     *
+     * It stopped being fine the moment a task could name a place of its own.
+     * "Meet friend near High-Tech City" was silently attached to Home,
+     * because Home was the only saved place, and the row then said "When I
+     * am near Home" — a reminder pointed at the wrong door, which is the one
+     * failure this whole area is written to avoid. It is also the worst
+     * shape of that failure: it looks like a working feature.
+     *
+     * So the shortcut now requires the task to have named nowhere.
+     */
+    if (unplacedName === null && places.places.length === 1) {
+      await send(option, places.places[0]!.id);
       return;
     }
 
-    await send(option, place);
+    // Otherwise ask. Either there is more than one saved place, or the task
+    // named one and the answer has to come from the person rather than from
+    // whichever place happened to be the only one.
+    setPending(option);
+    return;
+
   }
 
   async function send(option: Trigger, place: string | null) {
@@ -263,8 +282,36 @@ export function RemindWhere({
             </Pressable>
           ))}
 
-          {/* Which place, when the chosen trigger needs one and there is more
-              than one to choose from. */}
+          {/* The place the task itself named, offered first.
+              *
+              * Alongside the saved places rather than instead of them: the
+              * extraction can be wrong about which of two names is the
+              * place, and somebody whose "High-Tech City" meeting is really
+              * at the office needs the office to still be on this list.
+              *
+              * First, though, because it is the one the task actually said. */}
+          {pending !== null && unplacedName !== null && !gaveUp && (
+            <Pressable
+              onPress={() => setNaming(true)}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel={`Look up ${unplacedName} on the map`}
+              style={{
+                minHeight: 44,
+                justifyContent: 'center',
+                paddingHorizontal: theme.space[3],
+                borderRadius: theme.radius.sm,
+                borderWidth: 1.5,
+                borderColor: theme.color.accent,
+              }}
+            >
+              <Text style={[typeScale.body, { color: theme.color.accent }]}>
+                Look up “{unplacedName}”
+              </Text>
+            </Pressable>
+          )}
+
+          {/* Which saved place, when the chosen trigger needs one. */}
           {pending !== null &&
             places.places.map((place) => (
               <Pressable
