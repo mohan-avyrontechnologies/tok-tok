@@ -81,8 +81,8 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
         # debt whose amount could not be read must not cost the meeting its
         # action items, which are already written and committed by now.
         try:
-            for entry in await engine.read_money(recording_id):
-                noted.append((entry.owner_id, _noted_line(entry)))
+            await engine.read_money(recording_id)
+            noted.extend((entry.owner_id, _noted_line(entry)) for entry in engine.noted_money)
         except Exception as exc:
             log.warning(
                 "ledger.recording_failed",

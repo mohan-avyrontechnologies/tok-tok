@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.core import languages, scripts
 from toktok.core import speakers as speaker_rules
 from toktok.core.errors import NotFoundError, ProviderError, ValidationError
 from toktok.core.ids import new_id
@@ -383,6 +384,65 @@ ITEMS_SCHEMA: dict[str, Any] = {
 }
 
 
+def _written_in(tag: str) -> str:
+    """ "Hindi, written in the Devanagari script (हिन्दी)" — for a prompt.
+
+    Every one of these prompts used to interpolate the BCP-47 tag itself:
+    "Write everything in hi-IN". That is a locale identifier, not an
+    instruction, and the results showed it — a Telugu conversation under the
+    English chip came back in Hindi, and the Hindi chip came back in
+    romanised Latin ("Rahul ko is Friday ko..."), which is not Hindi as
+    anybody reads it.
+
+    So the phrase names three things: the language in English, the script it
+    is written in, and the language in its own script. The last one is the
+    part that seems redundant and is not — a sample of the target script in
+    the instruction itself is the difference between Devanagari output and a
+    romanisation of it.
+    """
+    language = languages.get(tag)
+    script = _SCRIPT_NAMES.get(language.script, language.script)
+    if language.script == scripts.LATIN:
+        return f"{language.name}, written in the Latin alphabet"
+    return f"{language.name}, written in the {script} script ({language.native_name})"
+
+
+#: ISO 15924 codes as a person would name them, for the prompt above.
+_SCRIPT_NAMES = {
+    scripts.DEVANAGARI: "Devanagari",
+    scripts.TELUGU: "Telugu",
+    scripts.LATIN: "Latin",
+}
+
+
+#: What to do with a person's name when rendering into another script.
+#:
+#: This reverses a decision that was deliberate and documented. The old
+#: instruction was "leave people's names in their original form", on the
+#: grounds that transliterating somebody makes them unsearchable and
+#: occasionally makes them somebody else.
+#:
+#: Sound reasoning about *matching* and wrong about *display*. It produced
+#: "Give ₹2000 to దినేశ" on an English screen and "శారథ్ · This Friday" under
+#: a tracked task — one field, two scripts, and the reader able to read one of
+#: them. The searchability worry is already handled somewhere better:
+#: `Profile.name_variants` holds the alternate spellings and
+#: `core/resolver.py` matches across scripts, so the displayed copy was never
+#: the matching key.
+_NAMES_AND_DATES = (
+    "Render people's names in the script of the target language, so that "
+    "somebody reading in that language can read every word on the screen. "
+    '"Dinesh" in English, "దినేశ" in Telugu, "दिनेश" in Hindi — the same '
+    "person, spelled the way that reader reads. Never leave a name in a "
+    "script the reader cannot read.\n\n"
+    'Translate dates and times completely: "this Friday" becomes '
+    '"ఈ శుక్రవారం" in Telugu and "इस शुक्रवार" in Hindi. A date half in one '
+    "language is worse than either language alone.\n\n"
+    "Leave amounts, currency symbols and digits as they are: ₹2,000 is "
+    "₹2,000 everywhere."
+)
+
+
 def _translate_system(language: str) -> str:
     """Translate a reading that has already been made.
 
@@ -391,16 +451,19 @@ def _translate_system(language: str) -> str:
     so the same meeting would say different things depending on which language
     somebody happened to be reading it in.
 
-    Names stay as they are. Transliterating a person into another script makes
-    them unsearchable and occasionally makes them somebody else.
+    Names are transliterated into the reader's script, which reverses an
+    earlier decision — see `_NAMES_AND_DATES` for what that decision was and
+    what it cost.
     """
     return (
         "You translate a meeting summary that has already been written.\n\n"
-        f"Translate every string into {language}. Keep the same number of key "
-        "points and the same number of action items, in the same order — you "
-        "are translating a document, not rewriting one.\n\n"
-        "Leave people's names, company names and product names in their "
-        "original form. Leave dates and amounts as they are written. If a "
+        f"Translate every string into {_written_in(language)}. Keep the same "
+        "number of key points and the same number of action items, in the "
+        "same order — you are translating a document, not rewriting one.\n\n"
+        "Every string you return must be entirely in that script. A field "
+        "that mixes two scripts is a field the reader cannot read.\n\n"
+        f"{_NAMES_AND_DATES}\n\n"
+        "Company names and product names stay in their original form. If a "
         "field is null, it stays null — an unstated deadline must not become "
         "a translated guess at one."
     )
@@ -445,10 +508,15 @@ def _summary_system(language: str, *, reader: str | None = None) -> str:
         "action item with no deadline. Leave `due` and `due_at` null in that "
         "case; do not drop the item, and do not invent a time."
         f"{asked_of_me}"
-        f"\n\nWrite everything in {language}, whatever language the "
-        "conversation was held in. This applies to the summary, the key "
-        "points and the action items — not to the transcript, which is "
-        "handled separately and stays in the language it was spoken in."
+        f"\n\nWrite everything in {_written_in(language)}, whatever "
+        "language the conversation was held in. This applies to the summary, "
+        "the key points and the action items — not to the transcript, which "
+        "is handled separately and stays in the language it was spoken in."
+        "\n\nEvery field must be entirely in that script, including the "
+        "action items. Do not answer in the language of the conversation, "
+        "and do not romanise: a reader who chose Hindi wants Devanagari, not "
+        "Hindi written in Latin letters.\n\n"
+        f"{_NAMES_AND_DATES}"
     )
 
 
@@ -695,7 +763,33 @@ class RecordingService:
         # honest value: defaulting to `recording.language` here would write
         # down the exact assumption this field exists to stop making, and the
         # column would never be null for anyone to notice.
-        recording.spoken_language = _language_tag(data.get("spoken_language"))
+        recording.spoken_language = _spoken_language(
+            _language_tag(data.get("spoken_language")),
+            # The spoken words only, without the diarisation scaffolding.
+            #
+            # "00:00 Speaker 1:" is fourteen Latin letters per turn that this
+            # product wrote itself, and on a short Telugu recording they were
+            # enough to drag the transcript below the threshold for "this is
+            # Telugu" — 24 Telugu letters against 14 of ours. The check then
+            # had no opinion, and a wrong `hi-IN` sailed through the exact
+            # guard written to catch it.
+            #
+            # Our own labels are not evidence about what anybody said.
+            " ".join(str(turn.get("text") or "") for turn in recording.segments),
+        )
+        # And now the part that is checked rather than trusted.
+        #
+        # `recording.language` is the chip somebody picked; the instruction
+        # above asks the model to honour it. Asking is not the same as
+        # getting: a Telugu conversation recorded under the English chip came
+        # back with a *Hindi* summary, which was then stored as English —
+        # because that is what the chip said — and so was never translated by
+        # anything, since the row already "was" English. Every screen showed
+        # Hindi to somebody reading in English, under every chip.
+        #
+        # One extra model call, only when the first one disobeyed.
+        await self._make_the_reading_readable(recording)
+
         recording.status = "ready"
         recording.error = None
         log.info(
@@ -707,6 +801,81 @@ class RecordingService:
             read_in=recording.language,
         )
         return recording
+
+    async def _make_the_reading_readable(self, recording: Recording) -> None:
+        """Put the summary into the language that was asked for.
+
+        Only when it is not already. The check is mechanical — the script the
+        text is written in, against the script the chosen language uses — and
+        it is deliberately narrow: it fires on an English chip that produced
+        Devanagari, or a Hindi chip that produced romanised Latin, and not on
+        an English summary that happens to contain one Telugu name.
+
+        Repaired through the existing translation prompt rather than by asking
+        for the summary again. A second reading would be a second judgement of
+        the same meeting, free to disagree with the first about what was
+        decided; a translation can only disagree about words.
+
+        Failure is not fatal and nothing is marked `failed`. A summary in the
+        wrong language is worse than one in the right language and much better
+        than none, which is what raising here would produce.
+        """
+        wanted = languages.get(recording.language).script
+        fields = [recording.summary or "", *(str(point) for point in recording.key_points or [])]
+        fields += [str(item.get("what") or "") for item in recording.action_items or []]
+        wrong = [field for field in fields if scripts.is_mixed(field, expected=wanted)]
+        if not wrong:
+            return
+
+        log.info(
+            "recordings.reading_in_the_wrong_script",
+            recording_id=recording.id,
+            asked_for=recording.language,
+            wanted_script=wanted,
+            found=scripts.script_of(recording.summary),
+            fields=len(wrong),
+        )
+        try:
+            result = await self.llm.extract(
+                system=_translate_system(recording.language),
+                prompt=json.dumps(
+                    {
+                        "summary": recording.summary,
+                        "key_points": recording.key_points,
+                        "action_items": recording.action_items,
+                    },
+                    ensure_ascii=False,
+                ),
+                schema=SUMMARY_SCHEMA,
+                max_tokens=2048,
+            )
+        except Exception as exc:
+            log.warning(
+                "recordings.repair_failed",
+                recording_id=recording.id,
+                error=type(exc).__name__,
+            )
+            return
+
+        data = result.data
+        summary = str(data.get("summary") or "").strip()
+        if not summary:
+            return
+        recording.summary = summary
+        recording.key_points = [
+            str(point) for point in (data.get("key_points") or []) if str(point).strip()
+        ]
+        items = [item for item in (data.get("action_items") or []) if isinstance(item, dict)]
+        # The decisions are kept from the original and only the words are
+        # replaced — `for_me`, `importance`, `confidence` and `due_at` are
+        # judgements about the meeting, and a translation pass must not get a
+        # second vote on them. The same rule `_translate_items` follows.
+        if len(items) == len(recording.action_items or []):
+            recording.action_items = [
+                {**original, **{key: new[key] for key in ("what", "who", "due") if key in new}}
+                for original, new in zip(recording.action_items, items, strict=True)
+            ]
+        log.info("recordings.reading_repaired", recording_id=recording.id)
 
     async def _translate_segments(
         self, recording: Recording, language: str
@@ -948,7 +1117,23 @@ class RecordingService:
         # two, and the summary is copied across rather than translated into
         # the language it is already in — which would be a second judgement
         # of the same meeting, quietly disagreeing with the first.
-        if language == recording.language:
+        # Asked for the language the reading is supposedly already in.
+        #
+        # "Supposedly" is the correction. This used to copy the summary across
+        # unchanged on the strength of `language == recording.language`, which
+        # is a comparison between two *requests* and proves nothing about the
+        # text. When the extraction answered in Hindi under an English chip,
+        # this branch dutifully stored the Hindi as the English translation —
+        # so switching chips changed nothing on screen, which is exactly what
+        # was reported.
+        #
+        # Extraction now repairs the reading at the source, so this should be
+        # true. It is checked anyway: a row written before that repair existed
+        # is still in the database, and this is the one place that can still
+        # put it right.
+        if language == recording.language and not scripts.is_mixed(
+            recording.summary, expected=languages.get(language).script
+        ):
             if _same_language(recording.spoken_language, language):
                 return recording
             segments = await self._translate_segments(recording, language)
@@ -1224,6 +1409,45 @@ def _language_tag(raw: object) -> str | None:
     if tail and not tail.replace("-", "").isalnum():
         return None
     return tag
+
+
+def _spoken_language(claimed: str | None, spoken: str) -> str | None:
+    """The language of the audio, with the model's answer checked.
+
+    `spoken` is the transcript's *words*, with the speaker labels and
+    timestamps removed — see the call site for why that distinction decided
+    whether this function worked at all.
+
+    A model reported Telugu speech as `hi-IN`. The transcript it had just
+    written was in Telugu characters, so the claim was refutable without
+    asking anything — and the consequence of accepting it was not academic:
+    `spoken_language` decides whether the transcript gets translated and what
+    "show what was actually said" offers, so a wrong one makes the real words
+    unreachable.
+
+    Only *positive* evidence overrules the model. Telugu characters disprove
+    "Hindi"; romanised Telugu disproves nothing, because every language here
+    can be written in Latin letters and romanised output is most of what the
+    recogniser returns. When the characters contradict the claim, the claim is
+    dropped rather than replaced: `None` means "nobody knows", which is
+    honest, and inventing a language from a script would get Hindi and Marathi
+    the wrong way round at the first opportunity.
+    """
+    if claimed is None:
+        return None
+    if not languages.is_known(claimed):
+        # Kept as given. A tag outside the registry is a language the product
+        # does not support rather than a wrong answer, and there is nothing
+        # here to check it against.
+        return claimed
+    if scripts.contradicts(spoken, claimed_script=languages.get(claimed).script):
+        log.info(
+            "recordings.spoken_language_refuted",
+            claimed=claimed,
+            transcript_script=scripts.script_of(spoken),
+        )
+        return None
+    return claimed
 
 
 def _as_segments(transcript: str) -> list[dict[str, str]]:

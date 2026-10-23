@@ -190,6 +190,18 @@ class ObligationEngine:
         self.db = db
         self.llm = llm
         self.service = ObligationService(db)
+        #: Ledger entries this instance created, for the caller to announce.
+        #:
+        #: Instance state rather than a return value because the two readings
+        #: that produce entries return different things — `read_message`
+        #: returns obligations and `read_money` returns entries — and the
+        #: worker needs the same list from both. Safe because an engine is
+        #: constructed per job and never shared.
+        #:
+        #: The announcement cannot happen in here: it is a push, and pushes
+        #: go out after the transaction commits. See `_deliver` in the worker
+        #: for why that ordering is not negotiable.
+        self.noted_money: list[LedgerEntry] = []
 
     # -- chat -------------------------------------------------------------
 
@@ -238,6 +250,16 @@ class ObligationEngine:
         confidence = float(data.get("confidence") or 0.0)
         quote = str(data.get("evidence_quote") or "").strip()
 
+        # Money first, and independently of the task verdict.
+        #
+        # Before the `kind` gate, deliberately. A debt and a commitment are
+        # different facts about one sentence: "here is the 2000 I owe you"
+        # settles a debt and commits to nothing, so `kind` is 'none' and the
+        # function used to return immediately — which is why the ledger saw
+        # nothing from chat at all. Reading it here means a message can
+        # produce a ledger entry, an obligation, both, or neither.
+        await self._read_message_money(message, conversation, data, quote)
+
         if kind == "none" or not passes(kind, confidence):
             return []
 
@@ -264,6 +286,118 @@ class ObligationEngine:
         # close. Creating a completed obligation from it would be recording
         # work nobody was tracking.
         return []
+
+    async def _read_message_money(
+        self,
+        message: Message,
+        conversation: Conversation,
+        data: dict[str, Any],
+        quote: str,
+    ) -> LedgerEntry | None:
+        """A debt stated in a message, in the *recipient's* ledger.
+
+        ## Whose ledger, and why only one
+
+        The entry goes to the person who did not send the message. The sender
+        said it — they are not the one who needs reminding, and a
+        notification quoting somebody's own sentence back at them is noise.
+        The recipient is the one who will have forgotten in a month.
+
+        One entry rather than a mirrored pair in both ledgers. A pair would
+        keep the two sides agreeing, and it would also double the blast
+        radius of a wrong reading in the one domain where a wrong row costs
+        the most. The sender can write their side by hand; they already know.
+
+        ## Direct conversations only
+
+        "I will give you 2000" needs a "you". In a group of five there is no
+        single recipient, and guessing one would put a debt against the wrong
+        name — which is the specific failure this whole module is written to
+        avoid. A group message with money in it is read for its task and left
+        alone for its money.
+
+        ## The direction is flipped
+
+        The extraction reports the direction from the *sender's* side, which
+        is the only side it can see in the text: "I will give you 2000" is
+        `owed_by_me` for Hari. In the recipient's ledger that same fact is
+        `owed_to_me`. Getting this backwards would ask somebody for money
+        they are owed, so it is one explicit flip in one place, with a test.
+        """
+        said = data.get("money")
+        if not isinstance(said, dict):
+            return None
+
+        confidence = _confidence_of(said)
+        if not autonomy.acts_on_money(confidence):
+            log.info(
+                "ledger.below_bar",
+                message_id=message.id,
+                confidence=round(confidence, 3),
+            )
+            return None
+
+        if said.get("settles") is True:
+            # Money that has already moved is not a new debt. It would be
+            # better still to find the open entry and record a payment
+            # against it, which needs matching a sentence to a row — a
+            # judgement this cannot make safely yet, and recording a *debt*
+            # for a repayment would be exactly backwards.
+            log.info("ledger.settlement_not_recorded", message_id=message.id)
+            return None
+
+        members = await self._members_of(conversation.id)
+        others = [member for member in members if member != message.sender_id]
+        if conversation.type != "direct" or len(others) != 1:
+            log.info(
+                "ledger.no_single_recipient",
+                message_id=message.id,
+                kind=conversation.type,
+                others=len(others),
+            )
+            return None
+        recipient = others[0]
+
+        # The flip. See the docstring.
+        theirs = money.direction_of(said.get("direction"))
+        if theirs is None:
+            return None
+        mine = money.OWED_TO_ME if theirs == money.OWED_BY_ME else money.OWED_BY_ME
+
+        sender_name = await self.db.scalar(
+            select(Profile.display_name).where(Profile.user_id == message.sender_id)
+        )
+        try:
+            entry = await LedgerService(self.db).create(
+                owner_id=recipient,
+                direction=mine,
+                amount=said.get("amount"),
+                currency=said.get("currency") or "INR",
+                counterparty_id=message.sender_id,
+                counterparty_name=sender_name,
+                note=_text_or_none(said.get("note")),
+                source_kind="message",
+                source_id=message.id,
+                evidence=quote or None,
+                confidence=confidence,
+                auto=True,
+            )
+        except ValidationError as exc:
+            log.info("ledger.unreadable", message_id=message.id, reason=str(exc))
+            return None
+
+        if entry is not None:
+            self.noted_money.append(entry)
+            log.info("ledger.from_message", message_id=message.id, entry_id=entry.id)
+        return entry
+
+    async def _members_of(self, conversation_id: str) -> list[str]:
+        rows = await self.db.scalars(
+            select(ConversationMember.user_id).where(
+                ConversationMember.conversation_id == conversation_id
+            )
+        )
+        return list(rows)
 
     async def _move(
         self,
@@ -735,6 +869,7 @@ class ObligationEngine:
             if entry is None:
                 continue
             created.append(entry)
+            self.noted_money.append(entry)
 
             if entry.due_at is not None:
                 # Chased through the one table that knows how, rather than a

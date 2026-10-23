@@ -644,16 +644,31 @@ function Detail({
       // button for that is below.
       // Nothing to fetch when the chip is the language it was spoken in: the
       // recording already is that, and asking would round-trip it through
-      // itself. When the spoken language is unknown, `recording.language` is
-      // the best available answer and a matching chip still means no work.
+      // itself.
       if (sameLanguage(tag, original)) return;
-      if (!recording.spoken_language && sameLanguage(tag, recording.language)) return;
 
+      // And that is the only shortcut left.
+      //
+      // There used to be a second one — skip the request when the chip
+      // matched `recording.language` — and it was wrong for the reason this
+      // screen keeps relearning: `recording.language` is the chip somebody
+      // picked before they started talking, not a fact about what came back.
+      // A Telugu conversation under the English chip produced a *Hindi*
+      // summary, stored as English because the chip said so, and this client
+      // then refused to fetch an English rendering of it because it believed
+      // it already had one. Switching chips changed nothing on screen, under
+      // any chip.
+      //
+      // The server can tell, because it checks the script the text is
+      // actually written in, so the decision belongs there. Asking when
+      // there is nothing to do costs one request that returns the recording
+      // unchanged. Not asking cost a screen in a language the reader could
+      // not read, with no way out of it.
       setTranslating(true);
       await flow.translate(recording.id, tag);
       setTranslating(false);
     },
-    [flow, original, recording.id, recording.language, recording.spoken_language, recording.translations],
+    [flow, original, recording.id, recording.translations],
   );
 
   /**

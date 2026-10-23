@@ -40,7 +40,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-Kind = Literal["reply_required", "promise", "assignment", "completion", "cancellation"]
+Kind = Literal["reply_required", "promise", "assignment", "completion", "cancellation", "money"]
 
 _FLAGS = re.IGNORECASE
 
@@ -89,6 +89,48 @@ _COMMITMENT = re.compile(
 # Something time-shaped. Generous on purpose: a false positive costs one
 # model call on a message that turns out to be nothing, and a false negative
 # loses a promise for ever.
+#: An amount of money, named as money.
+#:
+#: Its own trigger rather than something that rides on the promise pattern,
+#: which is how the ledger came to miss chat entirely: "I will give you 2000
+#: rupees on Friday" happened to match `_COMMITMENT` plus `_TIME_HINT`, so
+#: money was only ever read out of messages that were *also* commitment-
+#: shaped. "Here is the 2000 I owe you" matched nothing and was invisible.
+#:
+#: A bare number is deliberately not enough. "See you in 2 minutes" and "call
+#: me at 5" are not debts, and a gate that fired on digits would send every
+#: arrangement in the app to a model. The unit has to be named — a symbol, a
+#: currency word, or one of the Indian magnitude words that only ever qualify
+#: money in this context.
+_MONEY = re.compile(
+    r"(?:"
+    # ₹2000 / Rs. 2,000 / $50 — a unit in front.
+    r"[\u20b9$\u20ac\u00a3]\s*\d|(?:\brs\.?|\binr\b|\busd\b)\s*\d"
+    r"|"
+    # 2000 rupees / 50 dollars / 2 lakh — a unit behind.
+    r"\d[\d,.]*\s*(?:rupees?|rs\.?|inr|dollars?|usd|euros?|pounds?"
+    r"|lakhs?|lacs?|crores?|thousand)\b"
+    r")",
+    _FLAGS,
+)
+
+#: A bare number is money when a debt verb is standing next to it.
+#:
+#: "Here is the 2000 I owe you" names no unit and is unmistakably about
+#: money. The verb is what carries it: "see you in 2 minutes" and "call me at
+#: 5" have a number and no debt, so a digit alone must not be enough.
+#:
+#: Loose on purpose — "I paid five people 2 rupees" would pass, and the cost
+#: of that is one model call on a message that mentions paying. The
+#: confidence bar is what decides whether a row appears.
+_DEBT_WORD = re.compile(
+    r"\b(?:owe[sd]?|owing|lent|lend|borrow(?:ed|ing)?|repay|repaid|paid|pay\s+(?:back|you|me)"
+    r"|settle(?:d)?\s+up|due\s+to\s+me|balance)\b",
+    _FLAGS,
+)
+
+_HAS_DIGIT = re.compile(r"\d")
+
 _TIME_HINT = re.compile(
     r"\b(?:"
     r"today|tonight|tomorrow|tmrw|morning|afternoon|evening|"
@@ -208,5 +250,16 @@ def triage(body: str | None) -> Triage:
 
     if _CANCELLATION.search(text):
         kinds.add("cancellation")
+
+    # Money, whether or not anything was promised.
+    #
+    # Reported rather than decided here, like completion and cancellation
+    # above: this gate says "there is an amount in here", and the extraction
+    # decides whether a debt was actually agreed. Cheap to be wrong about in
+    # one direction — it costs one model call on a message that mentions a
+    # price — and the confidence bar on the other side is what stops a
+    # mentioned price becoming a row.
+    if _MONEY.search(text) or (_DEBT_WORD.search(text) and _HAS_DIGIT.search(text)):
+        kinds.add("money")
 
     return Triage(frozenset(kinds))

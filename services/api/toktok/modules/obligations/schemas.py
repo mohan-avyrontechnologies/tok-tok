@@ -112,6 +112,64 @@ EXTRACTION_SCHEMA: dict[str, Any] = {
                 "exactly. Empty only when kind is none."
             ),
         },
+        "money": {
+            "type": ["object", "null"],
+            "description": (
+                "A debt this message states, or null. Independent of `kind` "
+                "— a message can settle a debt and commit to nothing, or "
+                "promise work and mention no money. Null is the normal "
+                "answer."
+            ),
+            "properties": {
+                "direction": {
+                    "type": "string",
+                    "enum": ["owed_to_me", "owed_by_me"],
+                    "description": (
+                        "From the point of view of the PERSON WHO SENT this "
+                        "message. 'owed_by_me' when the sender owes it — "
+                        "'I will give you 2000'. 'owed_to_me' when the "
+                        "sender is owed it — 'you still owe me 2000'. Say "
+                        "nothing rather than guess: a debt recorded "
+                        "backwards asks somebody for money they are owed."
+                    ),
+                },
+                "amount": {
+                    "type": "string",
+                    "description": "Digits only: '2000', '1500.50'. No symbols, no commas.",
+                },
+                "currency": {
+                    "type": "string",
+                    "description": "ISO code: 'INR' for rupees, 'USD' for dollars.",
+                },
+                "note": {
+                    "type": ["string", "null"],
+                    "description": "What it was for, in a few words, if said.",
+                },
+                "settles": {
+                    "type": "boolean",
+                    "description": (
+                        "True when this message reports money that has "
+                        "ALREADY changed hands — 'here is the 2000', 'paid "
+                        "you back'. False for a future promise. A settlement "
+                        "is not a new debt."
+                    ),
+                },
+                "confidence": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": (
+                        "How plainly this message states the debt, 0 to 1. "
+                        "A debt is recorded without asking, so use 0.95 or "
+                        "above only when the amount and the direction are "
+                        "both unambiguous. Lower for anything joking, "
+                        "hypothetical, a price being discussed, or a number "
+                        "that might not be money at all."
+                    ),
+                },
+            },
+            "required": ["direction", "amount", "confidence"],
+        },
     },
     "required": ["kind", "confidence", "task", "evidence_quote"],
 }
@@ -137,6 +195,10 @@ def system_prompt(*, now: dt.datetime, timezone: str, open_items: str) -> str:
         "quoted or forwarded text, or somebody thinking aloud.\n\n"
         "A reply that does not address an open item is 'none', even when it "
         "is polite and prompt. 'Sorry, I'm in a meeting' accepts nothing.\n\n"
+        "Report `money` whenever the message states a debt, independently of "
+        "`kind`. A message can settle a debt and commit to nothing; a message "
+        "can promise work and mention no money. A price being discussed, a "
+        "cost mentioned in passing and a joke are not debts.\n\n"
         f"Open items this person is involved in:\n{open_items or '(none)'}\n\n"
         "Set relates_to only when the message is clearly about one of them."
     )

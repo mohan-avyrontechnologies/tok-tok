@@ -25,7 +25,7 @@ from toktok.modules.assist.service import AssistService
 from toktok.modules.obligations.engine import ObligationEngine
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.registry import get_llm_provider
-from toktok_worker.tasks.obligations import announce_added
+from toktok_worker.tasks.obligations import _noted_line, announce_added, announce_money
 
 log = get_logger(__name__)
 
@@ -77,12 +77,18 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
         # this session for the reason the sweep's delivery does.
         obligations: list[str] = []
         added: list[str] = []
+        noted: list[tuple[str, str]] = []
         try:
-            rows = await ObligationEngine(db, get_llm_provider()).read_message(message_id)
-            # Both read inside the session: these instances are detached once
+            engine = ObligationEngine(db, get_llm_provider())
+            rows = await engine.read_message(message_id)
+            # All read inside the session: these instances are detached once
             # it closes.
             obligations = [row.state for row in rows]
             added = [row.id for row in rows]
+            # And any debt the same message stated. A message can produce an
+            # obligation, a ledger entry, both or neither — see
+            # `_read_message_money`.
+            noted = [(entry.owner_id, _noted_line(entry)) for entry in engine.noted_money]
         except Exception as exc:
             log.warning("obligation.read_failed", message_id=message_id, error=type(exc).__name__)
 
@@ -115,4 +121,9 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
     # this exists to stop, and "we were busy failing at something else" is
     # not a reason it would be acceptable.
     announced = await announce_added(ctx, added)
-    return {**result, **announced}
+    # The notification *is* the confirmation for a money entry — "Noted: Hari
+    # owes you ₹2,000 · tap to undo" — so this is not optional decoration on
+    # top of the row. Without it the chat path would be exactly the silent
+    # creation the ledger was designed to avoid.
+    told = await announce_money(ctx, noted)
+    return {**result, **announced, "noted": told}
