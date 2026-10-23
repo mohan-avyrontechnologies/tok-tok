@@ -1469,6 +1469,40 @@ class Obligation(Base):
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # --- what the reminder surface needs. Item 7, stage 4. ---
+    #
+    # `/v1/reminders` is becoming a facade over this table, and these are the
+    # facts it carries that an obligation had nowhere to keep. All three are
+    # null for anything that did not come through that surface, which is the
+    # truth about every row written before it existed — a reminder type on a
+    # task extracted from a meeting would be an invention.
+    #
+    # Not here: `source_transcript`. For a reminder somebody spoke, the words
+    # it came from *are* the evidence for it, and `evidence` already means
+    # exactly that — "the words that justified creating this, shown to
+    # anybody who asks why they were reminded". A second column holding the
+    # same sentence for a different reason would be two places to look.
+    #
+    # The client's category taxonomy: personal, reply_required, follow_up,
+    # promise, deadline, meeting, task, recurring. Distinct from `kind`,
+    # which is how the thing arrived and which the engine branches on. This
+    # one nothing server-side reads — but the app's own filters do, so a
+    # facade that lost it would empty two screens with no error anywhere.
+    reminder_type: Mapped[str | None] = mapped_column(String(16))
+    # Typed or spoken. Orthogonal to `source_kind`, which is *where* it came
+    # from: a message is a source, speech is a manner.
+    source: Mapped[str | None] = mapped_column(String(16))
+    # The language that was spoken, as a tag. A label, never a sample of the
+    # speech — the task itself is English by the time it reaches here.
+    language: Mapped[str | None] = mapped_column(String(16))
+    # How many times this has actually spoken, over its whole life.
+    #
+    # Neither of the two counters above it: `nag_count` is per chasing
+    # episode and `reminder_count` is per phase, and both are reset on
+    # purpose. "How many times has this thing reminded me" survives all of
+    # that, which is why it is a third number and not a reuse of either.
+    fire_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+
     # --- how it repeats. NULL freq means once, which is almost everything. ---
     #
     # Named and shaped exactly as the six on `reminders`, deliberately: this
@@ -1624,7 +1658,15 @@ class Obligation(Base):
         CheckConstraint(
             # `ledger` is a debt with a date on it, chased through this table
             # rather than through a second reminder path written for money.
-            "source_kind IN ('message', 'recording', 'document', 'ledger')",
+            #
+            # `reminder` is a person asking to be reminded of something
+            # themselves — no assigner, nobody waiting, no model involved.
+            # It is a source like the others because it answers the same
+            # question: where did this row come from. It is also what
+            # `/v1/reminders` selects on, so that surface keeps showing
+            # exactly what it showed before and not every obligation in the
+            # table.
+            "source_kind IN ('message', 'recording', 'document', 'ledger', 'reminder')",
             name="obligation_valid_source",
         ),
         # The same three the reminders table carries, for the same reason:
@@ -1636,6 +1678,17 @@ class Obligation(Base):
             name="obligation_valid_freq",
         ),
         CheckConstraint("interval >= 1", name="obligation_positive_interval"),
+        # The client filters on these eight words, so a ninth arriving from
+        # anywhere would be a row the app cannot categorise.
+        CheckConstraint(
+            "reminder_type IS NULL OR reminder_type IN ('personal', 'reply_required', "
+            "'follow_up', 'promise', 'deadline', 'meeting', 'task', 'recurring')",
+            name="obligation_valid_reminder_type",
+        ),
+        CheckConstraint(
+            "source IS NULL OR source IN ('text', 'voice')",
+            name="obligation_valid_manner",
+        ),
         CheckConstraint(
             "at_hour BETWEEN 0 AND 23 AND at_minute BETWEEN 0 AND 59",
             name="obligation_sane_clock",

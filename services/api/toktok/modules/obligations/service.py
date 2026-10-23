@@ -135,6 +135,13 @@ class ObligationService:
         # is. `deadline_at` is the *first* occurrence; every later one is
         # walked from it when the one before is ticked off.
         recurrence: rules.Recurrence | None = None,
+        # What the reminder surface needs, and nothing else sets. All three
+        # stay null for anything that did not come through `/v1/reminders`:
+        # a reminder type on a task extracted from a meeting would be an
+        # invention rather than a default. See the columns.
+        reminder_type: str | None = None,
+        source: str | None = None,
+        language: str | None = None,
         # Whether this arrives as a suggestion awaiting a person's decision.
         #
         # True for anything a model found, which is everything that calls this
@@ -217,6 +224,9 @@ class ObligationService:
             place_text=place_text,
             place_id=place_id,
             trigger=triggers.trigger_of(trigger),
+            reminder_type=reminder_type,
+            source=source,
+            language=language,
             freq=recurrence.freq if recurrence else None,
             interval=recurrence.interval if recurrence else 1,
             by_weekday=list(recurrence.by_weekday) if recurrence else [],
