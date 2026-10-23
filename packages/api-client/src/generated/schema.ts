@@ -5277,6 +5277,8 @@ export interface components {
             other_party_name?: string | null;
             /** Place Id */
             place_id?: string | null;
+            /** Place Label */
+            place_label?: string | null;
             /** Place Text */
             place_text?: string | null;
             /**

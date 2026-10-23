@@ -37,7 +37,15 @@ export function triggerLabel(trigger: Trigger, placeLabel: string | null): strin
     case 'none':
       return 'No reminder';
     case 'arrive':
-      return placeLabel ? `When I reach ${placeLabel}` : 'When I arrive';
+      // "Near", not "when I reach".
+      //
+      // This said "When I reach Manikonda" and that is a promise the app is
+      // in no position to keep. Android's geofencing delivered the same
+      // crossing twice 52 seconds apart on the test device, and a fence
+      // around a neighbourhood is 800 m wide — so "reach" is wrong by both
+      // time and distance. The server says `when you are near` for the same
+      // reason, in `core/named_places.py`, and these two have to agree.
+      return placeLabel ? `When I am near ${placeLabel}` : 'When I get there';
     case 'leave':
       return placeLabel ? `When I leave ${placeLabel}` : 'When I leave';
     case 'time':

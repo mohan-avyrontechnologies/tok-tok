@@ -163,12 +163,27 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                     "where": {
                         "type": ["string", "null"],
                         "description": (
-                            "Where the task applies, if it was said: 'at "
-                            "home', 'at the chemist', 'at the office'. Null "
-                            "when nowhere was mentioned. This is the "
-                            "speaker's words, not a guess from the topic — "
-                            "most tasks have no place and inventing one "
-                            "produces a reminder that fires at the wrong door."
+                            "Where the task happens, if it was said. Two "
+                            "kinds count and the second was being missed: a "
+                            "described place — 'home', 'the chemist', 'the "
+                            "office' — and a named one, which is any "
+                            "locality, neighbourhood, landmark or town: "
+                            "'Manikonda', 'Gachibowli', 'Hitech City'. A "
+                            "name is a place even when the sentence is "
+                            "mostly about something else.\n\n"
+                            "Give the place only, without the preposition: "
+                            "'Manikonda', not 'at Manikonda' or 'in "
+                            "Manikonda'.\n\n"
+                            "When two places are named, give the one the "
+                            "task happens at. In 'meet the colleague on the "
+                            "way to office in Manikonda' the meeting happens "
+                            "at Manikonda; the office is where the speaker "
+                            "was heading.\n\n"
+                            "Null when nowhere was mentioned. These are the "
+                            "speaker's words and not a guess from the topic "
+                            "— most tasks have no place, and inventing one "
+                            "produces a reminder that fires at the wrong "
+                            "door."
                         ),
                     },
                     "importance": {
@@ -215,22 +230,45 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                         ),
                     },
                 },
-                # `due` is deliberately not required. Requiring it taught the
-                # model that a commitment is a thing with a time on it, and
-                # an eleven-second recording of somebody being asked to bring
-                # tiffin came back with an empty list and the explanation
-                # that "no concrete commitments with deadlines were made".
-                # `confidence` is deliberately not required either, for a
-                # different reason from `due`: a model that omits it produces
-                # a suggestion, which is exactly what every action item was
-                # before this field existed. The absent case degrades to the
-                # old behaviour rather than to a guess.
-                "required": ["what", "who"],
+                # Only `what`, and the two that were dropped were dropped for
+                # the same reason at different times.
+                #
+                # `due` was required once. That taught the model a commitment
+                # is a thing with a time on it, and an eleven-second recording
+                # of somebody being asked to bring tiffin came back with an
+                # empty list and the explanation that "no concrete
+                # commitments with deadlines were made".
+                #
+                # `who` was required until a recording of somebody saying "I
+                # need to meet the colleague at Manikonda" produced no action
+                # item at all — just a line in the summary. Requiring it
+                # teaches the same lesson in a different shape: that a
+                # commitment is a thing with a *named person* on it. A
+                # first-person intention has no name to give, and the model
+                # would rather drop the item than invent one. `for_me` is
+                # what carries that case now.
+                #
+                # `confidence` is absent for a third reason: a model that
+                # omits it produces a suggestion, which is what every action
+                # item was before the field existed, so the absent case
+                # degrades to the old behaviour rather than to a guess.
+                "required": ["what"],
             },
             "description": (
-                "Everything somebody asked for or agreed to, with or without "
-                "a time attached. Not suggestions, and not things nobody "
-                "took on — but a request with no deadline is still a request."
+                "Everything somebody asked for, agreed to, or said they "
+                "would do — including when they are talking about "
+                "themselves. 'I need to meet the colleague at Manikonda', "
+                "'I should call the bank', 'I have to pick up the tickets' "
+                "are all action items: the speaker committed themselves out "
+                "loud, which is the whole thing this product exists to "
+                "remember.\n\n"
+                "What is NOT an action item: something nobody took on ('we "
+                "could try that'), a thing being considered ('maybe we "
+                "should'), and work reported as already finished. The test "
+                "is whether a person would be surprised to be reminded of "
+                "it, not whether the sentence contained the word 'should'.\n\n"
+                "A request with no deadline is still a request, and an "
+                "intention with no deadline is still an intention."
             ),
         },
         "money": {
@@ -506,7 +544,17 @@ def _summary_system(language: str, *, reader: str | None = None) -> str:
         "person asked another to do — all of these are action items whether "
         "or not any time was mentioned. 'Bring tiffin when you come' is an "
         "action item with no deadline. Leave `due` and `due_at` null in that "
-        "case; do not drop the item, and do not invent a time."
+        "case; do not drop the item, and do not invent a time.\n\n"
+        "Neither is a second person. Somebody recording themselves saying 'I "
+        "need to meet the colleague at Manikonda' has committed to "
+        "something, and it is an action item with `for_me` true and `who` "
+        "left null. Do not require a named person before you will record a "
+        "task, and do not invent one.\n\n"
+        "Be careful with the word 'should'. 'I should call the bank' is the "
+        "speaker committing themselves — an action item. 'We should "
+        "restructure the team' is a thought nobody took on — not one. The "
+        "difference is whether a specific person would act, not which modal "
+        "verb was used."
         f"{asked_of_me}"
         f"\n\nWrite everything in {_written_in(language)}, whatever "
         "language the conversation was held in. This applies to the summary, "

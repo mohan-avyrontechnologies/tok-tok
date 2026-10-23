@@ -357,6 +357,15 @@ class ViewItem(BaseModel):
     #: In the words that were used, which is what makes it recognisable
     #: before any saved place has been matched to it.
     place_text: str | None = None
+    #: What the chosen place is called, once one is chosen.
+    #:
+    #: Sent rather than left to the client to look up, and that is a fix
+    #: rather than a convenience. A client resolved this against its own list
+    #: of places — and that list deliberately excludes the `mentioned` ones,
+    #: so a task tied to Manikonda rendered as "When I arrive" with no place
+    #: at all. The server knows about every kind of place; the screen should
+    #: not have to.
+    place_label: str | None = None
     #: Who asked, as the transcript named them, when it was nobody we could
     #: resolve to an account. `other_party_name` covers the resolvable case;
     #: this is what keeps "asked by Amma" from becoming "asked by nobody".

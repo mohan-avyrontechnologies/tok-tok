@@ -81,6 +81,19 @@ export function RemindWhere({
   const [gaveUp, setGaveUp] = useState(false);
 
   const current = triggerOf(item.trigger);
+  /**
+   * What the place this task fires at is called.
+   *
+   * The server's answer first. Looking it up in `places.places` was the only
+   * way before, and that list deliberately excludes `mentioned` places — so
+   * a task tied to Manikonda rendered as "When I arrive", with nowhere
+   * named, which is precisely the case named places exist for. The local
+   * list is still the fallback for a row from an older server.
+   */
+  const placeLabel =
+    item.place_label ??
+    places.places.find((place) => place.id === item.place_id)?.label ??
+    null;
   const currentPlace = places.places.find((place) => place.id === item.place_id) ?? null;
   /**
    * A place this task named that is not yet a place on the map.
@@ -157,13 +170,26 @@ export function RemindWhere({
         onPress={() => setOpen((shown) => !shown)}
         disabled={busy}
         accessibilityRole="button"
-        accessibilityLabel={`Reminder: ${triggerLabel(current, currentPlace?.label ?? null)}. Tap to change.`}
+        accessibilityLabel={`Reminder: ${triggerLabel(current, placeLabel)}. Tap to change.`}
         hitSlop={6}
       >
         <Text style={[typeScale.caption, { color: theme.color.accent }]}>
-          {current === 'none'
-            ? 'Remind me somewhere…'
-            : `Reminds you · ${triggerLabel(current, currentPlace?.label ?? null)}`}
+          {/* The place this task named, on the collapsed line.
+           *
+           * This was the bug. The offer to use "Manikonda" existed, and it
+           * was inside the expanded picker — so the row said "Remind me
+           * somewhere…", which is an invitation to go looking for a place,
+           * when the place had already been said out loud. Nobody tapped it,
+           * and from the outside the whole feature looked absent.
+           *
+           * Naming it here is also the honest version of the invitation: the
+           * product heard a place, and the row should say which one rather
+           * than implying the person has to supply it. */}
+          {current !== 'none'
+            ? `Reminds you · ${triggerLabel(current, placeLabel)}`
+            : unplacedName
+              ? `Remind me at “${unplacedName}”…`
+              : 'Remind me somewhere…'}
         </Text>
       </Pressable>
 
@@ -171,20 +197,12 @@ export function RemindWhere({
           saved places — because for a task that said "Manikonda" the saved
           places are all the wrong answer, and making somebody scroll past
           them to find out is the long way round. */}
-      {open && unplacedName && !gaveUp && !naming && (
-        <Pressable
-          onPress={() => setNaming(true)}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityLabel={`Set this to remind you at ${unplacedName}`}
-        >
-          <Text style={[typeScale.caption, { color: theme.color.accent }]}>
-            Remind me at “{unplacedName}”…
-          </Text>
-        </Pressable>
-      )}
-
-      {open && naming && unplacedName && (
+      {/* Opening a row whose place was already said goes straight to the
+          question. The alternative — showing the trigger picker first — asks
+          somebody to choose between "when I arrive" and "when I leave" for a
+          place that does not exist yet, which is two decisions in the wrong
+          order. */}
+      {open && (naming || (unplacedName && !gaveUp)) && unplacedName && (
         <NameThePlace
           said={unplacedName}
           onChosen={(place) => {

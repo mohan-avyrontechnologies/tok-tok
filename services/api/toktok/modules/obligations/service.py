@@ -1054,7 +1054,28 @@ class ObligationService:
         )
         return {row.user_id: row.display_name for row in rows}
 
-    def to_item(self, obligation: Obligation, *, user_id: str, names: dict[str, str]) -> ViewItem:
+    async def place_labels(self, place_ids: set[str]) -> dict[str, str]:
+        """What each of these places is called, in one query.
+
+        Every kind of place, including `mentioned` — which is the whole
+        reason this exists. The client's own list hides those deliberately,
+        so a client resolving the label itself rendered a task tied to
+        Manikonda as "When I arrive", with nowhere named at all.
+        """
+        wanted = {place_id for place_id in place_ids if place_id}
+        if not wanted:
+            return {}
+        rows = await self.db.execute(select(Place.id, Place.label).where(Place.id.in_(wanted)))
+        return {row.id: row.label for row in rows}
+
+    def to_item(
+        self,
+        obligation: Obligation,
+        *,
+        user_id: str,
+        names: dict[str, str],
+        places: dict[str, str] | None = None,
+    ) -> ViewItem:
         """One obligation, as a row.
 
         "The other party" is whoever the reader is not. An obligation the
@@ -1084,6 +1105,7 @@ class ObligationService:
             trigger=obligation.trigger,
             place_id=obligation.place_id,
             place_text=obligation.place_text,
+            place_label=(places or {}).get(obligation.place_id or ""),
             auto=obligation.auto_created_at is not None,
             # Resolved here rather than left to the clients. Two apps working
             # out "is undo still the word" from three fields is two chances
@@ -1135,6 +1157,7 @@ class ObligationService:
         names = await self.names_for(
             {o.owner_id for o in obligations} | {o.assigner_id or "" for o in obligations}
         )
+        places = await self.place_labels({o.place_id or "" for o in obligations})
 
         suggested: list[ViewItem] = []
         today: list[ViewItem] = []
@@ -1143,7 +1166,7 @@ class ObligationService:
         done: list[ViewItem] = []
 
         for obligation in obligations:
-            item = self.to_item(obligation, user_id=user_id, names=names)
+            item = self.to_item(obligation, user_id=user_id, names=names, places=places)
             state = obligation.state
             deadline = obligation.deadline_at
 

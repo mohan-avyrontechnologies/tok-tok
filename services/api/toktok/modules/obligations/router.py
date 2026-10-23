@@ -296,11 +296,17 @@ async def report_crossing(
     """
     started = await service.crossed(user_id=user_id, place_id=body.place_id, crossing=body.crossing)
     names = await service.names_for({user_id})
+    # The place's own name, so a row that just fired can say where. Resolved
+    # here for the same reason the views do it: the client's place list
+    # excludes mentioned places, and this is exactly the moment one of them
+    # matters.
+    places = await service.place_labels({body.place_id})
     for obligation in started:
         await _changed(sio, obligation, "triggered", actor_id=None)
     return CrossingResponse(
         started=[
-            service.to_item(obligation, user_id=user_id, names=names) for obligation in started
+            service.to_item(obligation, user_id=user_id, names=names, places=places)
+            for obligation in started
         ]
     )
 

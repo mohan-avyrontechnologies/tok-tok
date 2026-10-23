@@ -78,12 +78,32 @@ describe('what may be sent', () => {
 describe('the words on the card', () => {
   it('names the place, so the choice is checkable at a glance', () => {
     // "When I arrive" is not checkable by somebody with a home and an office.
-    expect(triggerLabel('arrive', 'Home')).toBe('When I reach Home');
+    expect(triggerLabel('arrive', 'Home')).toBe('When I am near Home');
     expect(triggerLabel('leave', 'Office')).toBe('When I leave Office');
   });
 
+  it('never promises to be punctual about arriving', () => {
+    // This said "When I reach Home", and that is a promise the app is in no
+    // position to keep: Android's geofencing delivered the same crossing
+    // twice 52 seconds apart on the test device, and a fence around a
+    // neighbourhood — which is what a geocoded place gets — is 800 m wide.
+    // "Near" survives both. "Reach" is wrong by time and by distance.
+    //
+    // The server says the same thing in `core/named_places.py::NEAR_WORDING`
+    // and these two have to agree, because the confirmation card quotes the
+    // server's phrasing and the row quotes this one.
+    const arriving = triggerLabel('arrive', 'Manikonda');
+
+    expect(arriving).toContain('near');
+    for (const promise of ['reach', 'as I pass', 'the moment']) {
+      expect(arriving).not.toContain(promise);
+    }
+  });
+
   it('still says something useful before a place is chosen', () => {
-    expect(triggerLabel('arrive', null)).toBe('When I arrive');
+    // And still does not promise arrival. "When I arrive" was the old
+    // placeless wording and carries the same implication as "reach".
+    expect(triggerLabel('arrive', null)).toBe('When I get there');
   });
 
   it('has a word for every trigger', () => {

@@ -6928,6 +6928,17 @@
             ],
             "title": "Place Id"
           },
+          "place_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Label"
+          },
           "place_text": {
             "anyOf": [
               {
