@@ -84,6 +84,25 @@ export default function RemindersScreen() {
     void flow.refresh();
     void obligations.refresh();
   });
+  /**
+   * And the obligation events, which this screen was not listening for.
+   *
+   * It refreshed obligations only as a side effect of a *reminder* event,
+   * which worked by accident for anything the chat path found: the old
+   * assist engine creates a reminder from the same message, so a
+   * `reminder:changed` arrived and swept the obligations up with it.
+   *
+   * A recording has no such side effect. So a task found in a recording did
+   * not appear until somebody pulled to refresh — the event was there to be
+   * heard and nothing on this screen was listening. The two tabs that show
+   * the same rows must subscribe to the same things.
+   */
+  useSocketEvent('obligation:changed', () => {
+    void obligations.refresh();
+  });
+  useSocketEvent('obligation:due', () => {
+    void obligations.refresh();
+  });
 
   const busy =
     flow.stage === 'transcribing' || flow.stage === 'parsing' || flow.stage === 'saving';

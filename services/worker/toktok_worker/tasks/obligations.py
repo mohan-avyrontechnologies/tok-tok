@@ -147,23 +147,37 @@ async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict
                     Obligation.task,
                     Obligation.state,
                     User.notify_obligations,
+                    Obligation.auto_created_at,
                 )
                 .join(User, User.id == Obligation.owner_id)
                 .where(
                     Obligation.id.in_(obligation_ids),
-                    # Only the ones nobody was asked about. A suggestion has
-                    # its own place on screen and announcing it would be a
-                    # notification asking somebody to come and fill in a form.
-                    Obligation.auto_created_at.is_not(None),
                     Obligation.deleted_at.is_(None),
                 )
             )
         ).all()
 
+    # Two audiences for one batch, and conflating them was the bug.
+    #
+    # `by_owner` is everything created, because every list showing this
+    # person's tasks is now stale whatever kind of row it is. `to_announce`
+    # is only the rows nobody was asked about, because a *notification* about
+    # a suggestion is a notification asking somebody to come and fill in a
+    # form.
+    #
+    # The filter used to sit in the query above and so applied to both. A
+    # task from a recording arrives `suggested` — deliberately, since only
+    # the person can choose its place — so it was excluded from the socket
+    # event as well, and the Notes tab did not know it existed until
+    # somebody pulled to refresh. Chat-sourced tasks hid it: those are
+    # created live, so they passed the filter.
     by_owner: dict[str, list[tuple[str, str, str]]] = {}
+    to_announce: dict[str, list[str]] = {}
     wants: dict[str, bool] = {}
-    for obligation_id, owner_id, task, state, notify in rows:
+    for obligation_id, owner_id, task, state, notify, auto_at in rows:
         by_owner.setdefault(owner_id, []).append((obligation_id, task, state))
+        if auto_at is not None:
+            to_announce.setdefault(owner_id, []).append(task)
         wants[owner_id] = notify is not False
 
     emitter = _emitter()
@@ -193,6 +207,11 @@ async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict
                     error=type(exc).__name__,
                 )
 
+        announceable = to_announce.get(owner_id, [])
+        if not announceable:
+            # Everything created for this person is a suggestion. The screen
+            # knows about them now; nothing buzzes.
+            continue
         if not wants.get(owner_id, True):
             skipped += 1
             continue
@@ -203,7 +222,7 @@ async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict
             continue
 
         try:
-            await _push_added(push, owner_id, [task for _id, task, _state in added])
+            await _push_added(push, owner_id, announceable)
             announced += 1
         except Exception as exc:
             log.warning(
