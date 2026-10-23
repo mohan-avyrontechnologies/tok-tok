@@ -121,6 +121,9 @@ Event = Literal[
     "promised",
     "declined",
     "completed",
+    # Chasing something that had been given up on. The two endings that stay
+    # visible are not decisions, so they can be undone — see `GIVEN_UP`.
+    "revived",
     # One occurrence of a repeat is done, and the thing itself is not.
     #
     # Its own event rather than `completed` with a special case, because
@@ -220,6 +223,28 @@ for _live in LIVE:
 # else who has not replied yet has nothing to tick off.
 for _live in LIVE - {"waiting_for_response"}:
     TRANSITIONS[(_live, "occurrence_completed")] = "accepted"
+
+#: Endings that stay visible, and can therefore be acted on again.
+#:
+#: `abandoned` and `unacknowledged` are the two endings that do not claim
+#: anything was decided — the chasing stopped, the work did not go away. So a
+#: person looking at one and saying "actually, I did that" or "chase me about
+#: this again" is making a sensible request, and there has to be a move for
+#: it.
+#:
+#: This matters most through `/v1/reminders`, whose four statuses have no word
+#: for "given up on": such a row reports as `pending`, so a client may act on
+#: it, and acting has to work. See `modules/reminders/as_obligations`.
+GIVEN_UP: frozenset[State] = frozenset({"abandoned", "unacknowledged"})
+
+for _given_up in GIVEN_UP:
+    # Back to the state a thing is in when it is agreed to and not yet
+    # scheduled, which is what a revived task is. The deadline machinery
+    # then applies again from wherever it stands.
+    TRANSITIONS[(_given_up, "revived")] = "accepted"
+    # And done is done, whenever somebody says so. "I gave up chasing you
+    # and you did it anyway" is a completion, not an anomaly.
+    TRANSITIONS[(_given_up, "completed")] = "completed"
 
 
 class IllegalTransitionError(Exception):

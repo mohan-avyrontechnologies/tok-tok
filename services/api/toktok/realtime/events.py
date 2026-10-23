@@ -429,6 +429,10 @@ ObligationChange = Literal[
     # item 7 stage 3; this list is what lets an endpoint say so.
     "paused",
     "resumed",
+    # Chasing something that had been given up on. Reachable because the
+    # reminder surface reports the two endings nobody chose as `pending`, so
+    # a client can act on one — see `modules/reminders/as_obligations`.
+    "revived",
     "due_soon",
     "overdue",
     "abandoned",

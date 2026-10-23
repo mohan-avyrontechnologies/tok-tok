@@ -26,7 +26,14 @@ from sqlalchemy import select
 
 from tests.conftest import auth_headers, open_direct, register
 from toktok.config import get_settings
-from toktok.db.models import Conversation, Message, MessageIntent, Reminder, ReplyWatch
+from toktok.db.models import (
+    Conversation,
+    Message,
+    MessageIntent,
+    Obligation,
+    Reminder,
+    ReplyWatch,
+)
 from toktok.db.session import session_scope
 from toktok.modules.assist.service import AssistService
 from toktok.modules.reminders.service import ReminderService
@@ -736,12 +743,18 @@ class TestTheOldPathIsRetired:
             assert watch.status == "answered"
         assert (await reminders_for(abhi["user"]["id"]))[0].status == "cancelled"
 
-    async def test_a_reminder_somebody_set_themselves_is_untouched(
+    async def test_a_reminder_somebody_set_themselves_is_nobody_elses_business(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
-        """Only the commitments read out of chat move. "Remind me to call the
-        dentist" has no assigner, no acceptance and nobody waiting, and the
-        obligation engine deliberately does not claim it."""
+        """ "Remind me to call the dentist" has no assigner and nobody waiting.
+
+        This asserted that such a reminder stayed in the `reminders` table,
+        which stopped being the point at item 7 stage 4b: a reminder is now
+        an obligation, deliberately, and the table it lives in was never what
+        the test was about. What it was about survives unchanged — a thing
+        somebody set for themselves does not acquire a second party, an
+        acceptance to wait for, or an escalation path to anybody.
+        """
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         await register(second_device, email="abhi@example.com", display_name="Abhi")
 
@@ -755,10 +768,16 @@ class TestTheOldPathIsRetired:
         )
         assert created.status_code == 201, created.text
 
-        mine = await reminders_for(mohan["user"]["id"])
-        assert len(mine) == 1
-        assert mine[0].source_message_id is None
-        assert mine[0].status == "pending"
+        listed = await client.get("/v1/reminders", headers=auth_headers(mohan))
+        assert [r["title"] for r in listed.json()["reminders"]] == ["Call the dentist"]
+        assert listed.json()["reminders"][0]["status"] == "pending"
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created.json()["id"])
+            assert row is not None
+            assert row.assigner_id is None
+            assert row.waiting_ids == []
+            assert row.conversation_id is None
 
     @pytest.mark.parametrize("notify", [True, False])
     async def test_exactly_one_path_schedules(

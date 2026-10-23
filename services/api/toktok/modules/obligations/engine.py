@@ -1184,6 +1184,15 @@ class ObligationEngine:
                 # reminder coming round on schedule is not.
                 reason = _REASON_FOR_EVENT.get(event)
                 if reason is not None:
+                    if event == "triggered":
+                        # The trigger says it at once rather than waiting out
+                        # the first nag interval, so this is the moment the
+                        # thing speaks — and the lifetime counter has to be
+                        # bumped here as well as in the nag loop below, or a
+                        # reminder that went off exactly once reports never
+                        # having gone off at all.
+                        moved.fire_count += 1
+                        moved.last_nag_at = now
                     nudges.append(
                         await self._nudge(
                             moved, reason=reason, audience="owner", now=now, prefs=prefs
@@ -1211,6 +1220,11 @@ class ObligationEngine:
                 importance = machine.importance_of(obligation.importance)
                 obligation.nag_count += 1
                 obligation.last_nag_at = now
+                # And the lifetime count, which is a different number: the
+                # one above is reset whenever a new chasing episode starts,
+                # and "how many times has this thing reminded me" survives
+                # that. The reminder surface reports it as `fire_count`.
+                obligation.fire_count += 1
                 plan = machine.schedule_for(
                     state=state,
                     created_at=obligation.created_at,

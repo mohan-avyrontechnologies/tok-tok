@@ -195,7 +195,12 @@ async def obligation_views(
         done_since=now - DONE_WINDOW,
     )
 
-    everything = await reminders.list_for(user_id=user_id, include_done=True)
+    # `legacy_only`, not `list_for`: as of item 7 stage 4b a reminder is
+    # stored as an obligation, and those already arrive through `views`
+    # above. Taking the union here would list one reminder twice on the same
+    # screen, once as an obligation and once as a reminder, with different
+    # actions wired to each. Stage 7 deletes this whole block with the table.
+    everything = await reminders.legacy_only(user_id=user_id, include_done=True)
     own = [r for r in everything if r.source_message_id is None]
     for reminder in own:
         item = service.reminder_item(reminder)

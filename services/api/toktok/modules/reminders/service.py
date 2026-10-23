@@ -25,8 +25,10 @@ from toktok.config import Settings
 from toktok.core import reminders as rules
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import AuditLog, Reminder, User
+from toktok.db.models import AuditLog, Obligation, Reminder, User
 from toktok.logging import get_logger
+from toktok.modules.obligations.service import ObligationService
+from toktok.modules.reminders import as_obligations, facade
 from toktok.modules.reminders.schemas import (
     RecurrenceIn,
     RecurrenceOut,
@@ -51,6 +53,22 @@ UPCOMING_DAYS = 30
 # A single listing is a screen, not a data export.
 MAX_LIST = 200
 
+#: A row of this surface, in either table.
+#:
+#: Item 7, stage 4b. New reminders are written as obligations and the ones
+#: already stored are still reminders, so every read here is a union and
+#: every method that takes an id has to work on whichever it finds. The alias
+#: exists so that is visible in the signatures rather than discovered.
+#:
+#: Temporary by design: once the data migration has run and stage 7 has
+#: removed the old table, this becomes `Obligation` and the branches go.
+Row = Reminder | Obligation
+
+
+def is_legacy(row: Row) -> bool:
+    """Whether this row is still in the `reminders` table."""
+    return isinstance(row, Reminder)
+
 # How close two matches have to be before a phrase is treated as ambiguous.
 # Deliberately not a similarity threshold: any two rows whose titles both
 # contain the phrase are ambiguous, full stop. Ranking them and taking the
@@ -63,6 +81,17 @@ class ReminderService:
         self.db = db
         self.settings = settings
         self.llm = llm
+
+    @property
+    def obligations(self) -> ObligationService:
+        """The other half of the facade, on this session.
+
+        A property rather than a constructor argument so that every caller
+        of `ReminderService` — the router, the views, the assist engine —
+        keeps working untouched. Cheap: it holds the session and nothing
+        else.
+        """
+        return ObligationService(self.db)
 
     # -- the user's zone --------------------------------------------------
     async def zone_for(self, user_id: str, override: str | None = None) -> str:
@@ -196,7 +225,7 @@ class ReminderService:
         zone = await self.zone_for(user_id, timezone)
         request = await self.understand(user_id=user_id, text=text, timezone=zone, now=now)
 
-        matches: list[Reminder] = []
+        matches: list[Row] = []
         ambiguous = False
         if request.action in ("cancel", "reschedule", "snooze", "complete", "pause", "resume"):
             matches = await self.find_matching(user_id=user_id, query=request.match_query)
@@ -218,7 +247,7 @@ class ReminderService:
         )
 
     # -- matching ---------------------------------------------------------
-    async def find_matching(self, *, user_id: str, query: str) -> list[Reminder]:
+    async def find_matching(self, *, user_id: str, query: str) -> list[Row]:
         """Reminders whose title contains the phrase the user used.
 
         Substring, case-insensitive, and **every** hit is returned — the
@@ -244,7 +273,14 @@ class ReminderService:
             .order_by(Reminder.due_at.asc())
             .limit(MAX_MATCHES_SHOWN + 1)
         )
-        return list(rows)
+        # And the new table, or "cancel my six o'clock reminder" silently
+        # stops working for anything created from today onward.
+        theirs = await facade.matching(
+            self.obligations, user_id=user_id, text=cleaned, limit=MAX_MATCHES_SHOWN + 1
+        )
+        found: list[Row] = [*rows, *theirs]
+        found.sort(key=self.due_of)
+        return found[: MAX_MATCHES_SHOWN + 1]
 
     @staticmethod
     def _owned(user_id: str) -> Select[tuple[Reminder]]:
@@ -259,7 +295,21 @@ class ReminderService:
         return select(Reminder).where(Reminder.user_id == user_id, Reminder.deleted_at.is_(None))
 
     # -- reading ----------------------------------------------------------
-    async def load(self, reminder_id: str, user_id: str) -> Reminder:
+    async def load(self, reminder_id: str, user_id: str) -> Row:
+        """The row with this id, from whichever table holds it.
+
+        One place decides which storage an id belongs to, and every method
+        that acts on an id goes through here. Deciding twice is how the two
+        halves would come to disagree about who owns a row.
+
+        The new table is asked first: everything created from now on is
+        there, so the common case is one query.
+        """
+        obligation = await self.db.scalar(
+            facade.owned(user_id).where(Obligation.id == reminder_id)
+        )
+        if obligation is not None:
+            return obligation
         reminder = await self.db.scalar(self._owned(user_id).where(Reminder.id == reminder_id))
         if reminder is None:
             # Same answer whether it never existed or belongs to someone else.
@@ -268,24 +318,75 @@ class ReminderService:
             raise NotFoundError("That reminder no longer exists.")
         return reminder
 
+    # -- the parts of a row this surface reads, whichever table it is in ---
+    @staticmethod
+    def due_of(row: Row) -> dt.datetime:
+        return row.due_at if isinstance(row, Reminder) else as_obligations.due_at_of(row)
+
+    @staticmethod
+    def title_of(row: Row) -> str:
+        return row.title if isinstance(row, Reminder) else row.task
+
+    @staticmethod
+    def status_of(row: Row) -> str:
+        return row.status if isinstance(row, Reminder) else as_obligations.status_of(row)
+
+    @staticmethod
+    def zone_of(row: Row) -> str:
+        return row.timezone
+
     async def list_for(
         self,
         *,
         user_id: str,
         status: str | None = None,
         include_done: bool = False,
-    ) -> list[Reminder]:
+    ) -> list[Row]:
+        """Everything of this person's, from both tables, soonest first.
+
+        Sorted after the union rather than in SQL. A single `UNION` would
+        need both halves to project the same columns, which they do not —
+        `title` against `task`, `due_at` against `deadline_at` — and faking
+        that in the query would put the translation in two places. The cap
+        is a screenful either way.
+        """
         query = self._owned(user_id)
         if status:
             query = query.where(Reminder.status == status)
         elif not include_done:
+            query = query.where(Reminder.status.in_(("pending", "paused")))
+        legacy = await self.db.scalars(query.order_by(Reminder.due_at.asc()).limit(MAX_LIST))
+
+        theirs = await self.db.scalars(
+            facade.listed(user_id, include_done=include_done or bool(status)).limit(MAX_LIST)
+        )
+        rows: list[Row] = [*legacy, *theirs]
+        if status:
+            # Filtered here because the four statuses are derived for an
+            # obligation rather than stored, so there is no column to compare
+            # against. Only `list_for(status=...)` reaches this, and nothing
+            # in the product asks for more than one status at a time.
+            rows = [row for row in rows if self.status_of(row) == status]
+        rows.sort(key=self.due_of)
+        return rows[:MAX_LIST]
+
+    async def legacy_only(self, *, user_id: str, include_done: bool = False) -> list[Reminder]:
+        """The rows still in the `reminders` table, and nothing else.
+
+        For the merged views, which show obligations through their own path:
+        a reminder-backed obligation returned here as well would appear twice
+        on one screen under two different names. Stage 7 deletes this along
+        with the table.
+        """
+        query = self._owned(user_id)
+        if not include_done:
             query = query.where(Reminder.status.in_(("pending", "paused")))
         rows = await self.db.scalars(query.order_by(Reminder.due_at.asc()).limit(MAX_LIST))
         return list(rows)
 
     async def split_buckets(
         self, *, user_id: str, timezone: str | None = None
-    ) -> tuple[list[Reminder], list[Reminder], list[Reminder], list[Reminder]]:
+    ) -> tuple[list[Row], list[Row], list[Row], list[Row]]:
         """Everything live, and the same rows split by when they are due.
 
         "Today" is the user's calendar day in their own zone, not a rolling
@@ -316,9 +417,11 @@ class ReminderService:
         horizon = now + dt.timedelta(days=UPCOMING_DAYS)
 
         live = await self.list_for(user_id=user_id)
-        overdue = [r for r in live if r.due_at < start_of_today]
-        today = [r for r in live if start_of_today <= r.due_at < end_of_today]
-        upcoming = [r for r in live if end_of_today <= r.due_at <= horizon]
+        # `due_of` rather than the column: half of these rows are obligations
+        # now, where the same instant is `deadline_at`.
+        overdue = [r for r in live if self.due_of(r) < start_of_today]
+        today = [r for r in live if start_of_today <= self.due_of(r) < end_of_today]
+        upcoming = [r for r in live if end_of_today <= self.due_of(r) <= horizon]
         return live, overdue, today, upcoming
 
     # -- writing ----------------------------------------------------------
@@ -341,7 +444,24 @@ class ReminderService:
         source: str = "text",
         source_transcript: str | None = None,
         language: str | None = None,
-    ) -> Reminder:
+    ) -> Row:
+        """A new reminder, stored as an obligation.
+
+        Every validation above the storage is unchanged and runs first: the
+        past-time refusal, the horizon, the recomputation of a repeating
+        reminder's first instant from its own rule, and the one-minute
+        double-submit window. Those are the rules of this surface and they
+        do not care which table the row lands in.
+
+        One exception, and it is deliberate. A reminder carrying a
+        `source_message_id` comes from the old assist engine reading a chat
+        message, and keeps going to the old table. Those rows are already
+        excluded from the merged views — they are the same commitments the
+        obligation engine records, and showing both would show one promise
+        twice — so moving them now would mean deciding what to do about that
+        duplication in the middle of a storage change. Stage 7 retires that
+        engine and this branch with it.
+        """
         cleaned = (title or "").strip()
         if not cleaned:
             raise ValidationError("A reminder needs something to say.")
@@ -389,18 +509,26 @@ class ReminderService:
         # the duplicates had *different* due times — computed relative to
         # their own creation — so comparing the instants would have missed
         # exactly the case this exists for.
-        existing = await self.db.scalar(
-            select(Reminder)
-            .where(
-                Reminder.user_id == user_id,
-                Reminder.title == cleaned[: rules.MAX_TITLE_LENGTH],
-                Reminder.status == "pending",
-                Reminder.deleted_at.is_(None),
-                Reminder.created_at >= moment - DOUBLE_SUBMIT_WINDOW,
-            )
-            .order_by(Reminder.created_at.desc())
-            .limit(1)
+        existing: Row | None = await facade.recent_duplicate(
+            self.obligations,
+            user_id=user_id,
+            title=cleaned[: rules.MAX_TITLE_LENGTH],
+            window=DOUBLE_SUBMIT_WINDOW,
+            now=moment,
         )
+        if existing is None:
+            existing = await self.db.scalar(
+                select(Reminder)
+                .where(
+                    Reminder.user_id == user_id,
+                    Reminder.title == cleaned[: rules.MAX_TITLE_LENGTH],
+                    Reminder.status == "pending",
+                    Reminder.deleted_at.is_(None),
+                    Reminder.created_at >= moment - DOUBLE_SUBMIT_WINDOW,
+                )
+                .order_by(Reminder.created_at.desc())
+                .limit(1)
+            )
         if existing is not None:
             # The first one, returned as though it had just been created.
             # Deliberately not an error: from the caller's side the request
@@ -413,6 +541,21 @@ class ReminderService:
                 seconds_since=int((moment - existing.created_at).total_seconds()),
             )
             return existing
+
+        if source_message_id is None:
+            return await facade.create(
+                self.obligations,
+                user_id=user_id,
+                title=cleaned[: rules.MAX_TITLE_LENGTH],
+                due_at=when,
+                timezone=zone_name,
+                recurrence=self._to_rule(recurrence) if recurrence else None,
+                reminder_type=reminder_type,
+                source=source,
+                source_transcript=source_transcript,
+                language=language,
+                now=moment,
+            )
 
         reminder = Reminder(
             id=new_id(),
@@ -459,8 +602,22 @@ class ReminderService:
         timezone: str | None = None,
         recurrence: RecurrenceIn | None = None,
         clear_recurrence: bool = False,
-    ) -> Reminder:
-        reminder = await self.load(reminder_id, user_id)
+    ) -> Row:
+        row = await self.load(reminder_id, user_id)
+        if isinstance(row, Obligation):
+            return await facade.update(
+                self.obligations,
+                row,
+                user_id=user_id,
+                title=title,
+                due_at=due_at,
+                timezone=timezone,
+                recurrence=recurrence,
+                clear_recurrence=clear_recurrence,
+                now=dt.datetime.now(dt.UTC),
+            )
+
+        reminder = row
         if reminder.status == "cancelled":
             raise ValidationError("That reminder was cancelled. Create a new one.")
 
@@ -516,8 +673,18 @@ class ReminderService:
         log.info("reminders.updated", reminder_id=reminder.id)
         return reminder
 
-    async def snooze(self, *, reminder_id: str, user_id: str, minutes: int) -> Reminder:
-        reminder = await self.load(reminder_id, user_id)
+    async def snooze(self, *, reminder_id: str, user_id: str, minutes: int) -> Row:
+        row = await self.load(reminder_id, user_id)
+        if isinstance(row, Obligation):
+            return await facade.snooze(
+                self.obligations,
+                row,
+                user_id=user_id,
+                minutes=minutes,
+                now=dt.datetime.now(dt.UTC),
+            )
+
+        reminder = row
         if reminder.status == "cancelled":
             raise ValidationError("That reminder was cancelled.")
 
@@ -534,14 +701,18 @@ class ReminderService:
         log.info("reminders.snoozed", reminder_id=reminder.id, minutes=minutes)
         return reminder
 
-    async def complete(self, *, reminder_id: str, user_id: str) -> Reminder:
+    async def complete(self, *, reminder_id: str, user_id: str) -> Row:
         """Mark as done — and for a repeat, move to the next occurrence.
 
         Completing one instance of "every Monday" does not end the series.
         Treating it as the end is the single most common way a recurring
         reminder disappears without the user asking it to.
         """
-        reminder = await self.load(reminder_id, user_id)
+        row = await self.load(reminder_id, user_id)
+        if isinstance(row, Obligation):
+            return await facade.complete(self.obligations, row, user_id=user_id)
+
+        reminder = row
         now = dt.datetime.now(dt.UTC)
 
         if reminder.freq:
@@ -563,7 +734,7 @@ class ReminderService:
         await self.db.flush()
         return reminder
 
-    async def delete(self, *, reminder_id: str, user_id: str) -> Reminder:
+    async def delete(self, *, reminder_id: str, user_id: str) -> Row:
         """Take it off the list for good, without losing the row.
 
         Different from `cancel`, which is a status and stays visible under
@@ -584,7 +755,11 @@ class ReminderService:
             select(Reminder).where(Reminder.id == reminder_id, Reminder.user_id == user_id)
         )
         if reminder is None:
-            raise NotFoundError("That reminder no longer exists.")
+            # Not in the old table, so either in the new one or gone. The
+            # same idempotence applies there and for the same reason.
+            return await facade.delete(
+                self.obligations, obligation_id=reminder_id, user_id=user_id
+            )
         if reminder.deleted_at is None:
             reminder.deleted_at = dt.datetime.now(dt.UTC)
             await self.db.flush()
@@ -613,18 +788,32 @@ class ReminderService:
             count += 1
         await self.db.flush()
         log.info("reminders.cleared_done", count=count)
-        return count
+        return count + await facade.delete_finished(
+            self.obligations, user_id=user_id, since=since, now=now
+        )
 
-    async def cancel(self, *, reminder_id: str, user_id: str) -> Reminder:
-        reminder = await self.load(reminder_id, user_id)
+    async def cancel(self, *, reminder_id: str, user_id: str) -> Row:
+        row = await self.load(reminder_id, user_id)
+        if isinstance(row, Obligation):
+            return await facade.cancel(self.obligations, row, user_id=user_id)
+
+        reminder = row
         reminder.status = "cancelled"
         await self.db.flush()
         log.info("reminders.cancelled", reminder_id=reminder.id)
         return reminder
 
-    async def set_paused(self, *, reminder_id: str, user_id: str, paused: bool) -> Reminder:
+    async def set_paused(self, *, reminder_id: str, user_id: str, paused: bool) -> Row:
         """Hold a repeating reminder without losing it."""
-        reminder = await self.load(reminder_id, user_id)
+        row = await self.load(reminder_id, user_id)
+        if isinstance(row, Obligation):
+            # The same refusals, enforced there: only a repeat can be held,
+            # and not one that is already finished.
+            return await self.obligations.set_paused(
+                user_id=user_id, obligation_id=row.id, paused=paused
+            )
+
+        reminder = row
         if not reminder.freq:
             raise ValidationError("Only a repeating reminder can be paused.")
         if reminder.status == "cancelled":
@@ -733,7 +922,19 @@ class ReminderService:
             label=rule.describe(),
         )
 
-    def to_out(self, reminder: Reminder) -> ReminderOut:
+    def to_out(self, reminder: Row) -> ReminderOut:
+        """One row, as a reminder, from either table.
+
+        The label is rendered here for both, so "Tomorrow · 10:00 AM" cannot
+        come out differently depending on where the row happens to live.
+        """
+        if isinstance(reminder, Obligation):
+            return facade.to_out(
+                reminder,
+                due_label=self.describe_due(
+                    as_obligations.due_at_of(reminder), reminder.timezone
+                ),
+            )
         return ReminderOut(
             id=reminder.id,
             title=reminder.title,
@@ -753,25 +954,30 @@ class ReminderService:
         )
 
     # -- the record -------------------------------------------------------
-    async def record(self, *, reminder: Reminder, action: str, **meta: object) -> None:
+    async def record(self, *, reminder: Row, action: str, **meta: object) -> None:
         """Append what happened, using the audit log the rest of the app uses.
 
         Reminders fire on their own, hours after anyone asked for them. When
         somebody says "it never went off", this is the only thing that can
         answer.
         """
+        # Written for both storages, with the same action names. "It never
+        # went off" is answered from this log, and an answer that only
+        # covers rows created before a particular Thursday is not one.
         self.db.add(
             AuditLog(
                 id=new_id(),
-                actor_id=reminder.user_id,
+                actor_id=(
+                    reminder.user_id if isinstance(reminder, Reminder) else reminder.owner_id
+                ),
                 action=f"reminders.{action}",
                 target_type="reminder",
                 target_id=reminder.id,
                 meta={
-                    "title": reminder.title,
-                    "due_at": reminder.due_at.isoformat(),
+                    "title": self.title_of(reminder),
+                    "due_at": self.due_of(reminder).isoformat(),
                     "timezone": reminder.timezone,
-                    "status": reminder.status,
+                    "status": self.status_of(reminder),
                     "recurring": bool(reminder.freq),
                     **meta,
                 },

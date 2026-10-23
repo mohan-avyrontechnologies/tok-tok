@@ -22,6 +22,7 @@ import pytest
 from toktok.core.commitments import triage
 from toktok.core.obligations import (
     DEFAULT_POLICY,
+    GIVEN_UP,
     LIVE,
     TERMINAL,
     IllegalTransitionError,
@@ -192,15 +193,50 @@ class TestTheLifecycle:
         assert next_state(state, "cancelled") == "cancelled"
         assert next_state(state, "reassigned") == "reassigned"
 
-    @pytest.mark.parametrize("state", sorted(TERMINAL))
-    def test_nothing_finished_can_be_moved(self, state: Any) -> None:
-        """An ending is an ending.
+    @pytest.mark.parametrize("state", sorted(TERMINAL - GIVEN_UP))
+    def test_nothing_decided_can_be_moved(self, state: Any) -> None:
+        """An ending somebody decided is an ending.
 
         Without this a model that decides a completed task was just accepted
         would quietly resurrect it, and the owner would be reminded about work
         they finished last week.
+
+        `GIVEN_UP` is excluded, and the exclusion is the point of the next
+        two tests: `abandoned` and `unacknowledged` are the endings nobody
+        chose — the chasing stopped, the work did not go away — so they are
+        the two that can come back.
         """
-        for event in ("accepted", "promised", "completed", "deadline_passed"):
+        for event in ("accepted", "promised", "completed", "deadline_passed", "revived"):
+            with pytest.raises(IllegalTransitionError):
+                next_state(state, event)
+
+    @pytest.mark.parametrize("state", sorted(GIVEN_UP))
+    def test_an_ending_nobody_chose_can_come_back(self, state: Any) -> None:
+        """ "No, chase me about this again."
+
+        Reachable because the reminder surface has only four statuses and no
+        word for "given up on chasing": such a row reports as `pending`
+        there, so a client may act on it, and acting has to work. See
+        `modules/reminders/as_obligations`.
+        """
+        assert next_state(state, "revived") == "accepted"
+
+    @pytest.mark.parametrize("state", sorted(GIVEN_UP))
+    def test_and_can_still_be_finished(self, state: Any) -> None:
+        # "I gave up chasing you and you did it anyway" is a completion, not
+        # an anomaly — the same argument as `overdue` being completable.
+        assert next_state(state, "completed") == "completed"
+
+    @pytest.mark.parametrize("state", sorted(GIVEN_UP))
+    def test_but_is_not_simply_accepted_again(self, state: Any) -> None:
+        """Reviving is its own event, and that is deliberate.
+
+        A model reading "ok, will do" must not resurrect something that was
+        given up on weeks ago — only a person asking for it can, which is
+        what makes `revived` worth a word of its own rather than widening
+        `accepted`.
+        """
+        for event in ("accepted", "promised", "deadline_passed"):
             with pytest.raises(IllegalTransitionError):
                 next_state(state, event)
 
