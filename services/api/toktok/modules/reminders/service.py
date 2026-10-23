@@ -69,6 +69,7 @@ def is_legacy(row: Row) -> bool:
     """Whether this row is still in the `reminders` table."""
     return isinstance(row, Reminder)
 
+
 # How close two matches have to be before a phrase is treated as ambiguous.
 # Deliberately not a similarity threshold: any two rows whose titles both
 # contain the phrase are ambiguous, full stop. Ranking them and taking the
@@ -292,7 +293,26 @@ class ReminderService:
         excluded once, here, rather than in each of the callers — which is the
         difference between a rule and a habit, and this module already made
         that choice once for ownership."""
-        return select(Reminder).where(Reminder.user_id == user_id, Reminder.deleted_at.is_(None))
+        return select(Reminder).where(
+            Reminder.user_id == user_id,
+            Reminder.deleted_at.is_(None),
+            # And it must not already have moved.
+            #
+            # The data migration copies a reminder into `obligations` keeping
+            # its id, and leaves the original row in place so that rolling
+            # back is dropping an insert rather than restoring a delete. For
+            # the window between that migration and stage 7, then, both
+            # tables hold the same reminder — and a union that read both
+            # returned every migrated row twice, under one id, with two
+            # different sets of actions wired to it.
+            #
+            # Caught by the migration's own tests, which is what they are
+            # for. Excluded here rather than de-duplicated after the fact,
+            # because this is the one place every read of the old table goes
+            # through, and because a row dropped by a cap in one half and
+            # not the other would slip past a de-duplication.
+            ~select(Obligation.id).where(Obligation.id == Reminder.id).exists(),
+        )
 
     # -- reading ----------------------------------------------------------
     async def load(self, reminder_id: str, user_id: str) -> Row:
@@ -305,9 +325,7 @@ class ReminderService:
         The new table is asked first: everything created from now on is
         there, so the common case is one query.
         """
-        obligation = await self.db.scalar(
-            facade.owned(user_id).where(Obligation.id == reminder_id)
-        )
+        obligation = await self.db.scalar(facade.owned(user_id).where(Obligation.id == reminder_id))
         if obligation is not None:
             return obligation
         reminder = await self.db.scalar(self._owned(user_id).where(Reminder.id == reminder_id))
@@ -751,15 +769,20 @@ class ReminderService:
         the card for an operation that had in fact succeeded. Ownership is
         still checked, which is the part `_owned` exists for.
         """
+        # The new table first, like `load`: a migrated reminder is in both,
+        # and soft-deleting the old row would leave the live one behind —
+        # the reminder would vanish from the list and go off anyway.
+        moved = await self.db.scalar(facade.owned(user_id).where(Obligation.id == reminder_id))
+        if moved is not None:
+            return await facade.delete(self.obligations, obligation_id=reminder_id, user_id=user_id)
+
         reminder = await self.db.scalar(
             select(Reminder).where(Reminder.id == reminder_id, Reminder.user_id == user_id)
         )
         if reminder is None:
             # Not in the old table, so either in the new one or gone. The
             # same idempotence applies there and for the same reason.
-            return await facade.delete(
-                self.obligations, obligation_id=reminder_id, user_id=user_id
-            )
+            return await facade.delete(self.obligations, obligation_id=reminder_id, user_id=user_id)
         if reminder.deleted_at is None:
             reminder.deleted_at = dt.datetime.now(dt.UTC)
             await self.db.flush()
@@ -931,9 +954,7 @@ class ReminderService:
         if isinstance(reminder, Obligation):
             return facade.to_out(
                 reminder,
-                due_label=self.describe_due(
-                    as_obligations.due_at_of(reminder), reminder.timezone
-                ),
+                due_label=self.describe_due(as_obligations.due_at_of(reminder), reminder.timezone),
             )
         return ReminderOut(
             id=reminder.id,
