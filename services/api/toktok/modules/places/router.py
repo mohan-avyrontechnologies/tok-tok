@@ -1,6 +1,6 @@
-"""Places: save where you are, list them, forget one.
+"""Places: save where you are, name one you only mentioned, forget one.
 
-Four endpoints. A place is a name and a circle, and everything interesting
+Six endpoints. A place is a name and a circle, and everything interesting
 that happens because of one happens in `obligations` — which is why this is
 deliberately a small module of its own rather than a corner of the location
 one. It is the only part of the location feature that *stores* a coordinate,
@@ -9,18 +9,29 @@ and keeping it separate is what makes that sentence checkable.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
 
 from toktok.api.deps import CurrentUserId, DbSession
+from toktok.modules.places.naming import PlaceNaming
 from toktok.modules.places.schemas import (
+    CandidateOut,
+    ConfirmPlaceRequest,
     PlaceListResponse,
     PlaceOut,
+    ResolvePlaceRequest,
+    ResolvePlaceResponse,
     SavePlaceRequest,
     UpdatePlaceRequest,
 )
 from toktok.modules.places.service import PlaceService
+from toktok.providers.interfaces import GeocodingProvider
+from toktok.providers.registry import get_geocoding_provider
 
 router = APIRouter(prefix="/places", tags=["places"])
+
+GeocoderDep = Annotated[GeocodingProvider, Depends(get_geocoding_provider)]
 
 
 @router.get("", response_model=PlaceListResponse, summary="Places you have saved")
@@ -37,6 +48,94 @@ async def list_places(db: DbSession, user_id: CurrentUserId) -> PlaceListRespons
     return PlaceListResponse(
         places=[service.to_out(place, task_count=counts.get(place.id, 0)) for place in places]
     )
+
+
+@router.post(
+    "/resolve",
+    response_model=ResolvePlaceResponse,
+    summary="What does this person mean by this place name?",
+)
+async def resolve_place(
+    body: ResolvePlaceRequest,
+    db: DbSession,
+    user_id: CurrentUserId,
+    geocoder: GeocoderDep,
+) -> ResolvePlaceResponse:
+    """A name, and either the answer or the question.
+
+    Declared before `/{place_id}` so the matcher cannot read "resolve" as a
+    place id — the lesson from `/fences`, which answered 404 for everybody
+    for a week because a literal route sat below a parameterised one.
+
+    Three outcomes and the client reads them in order. A `place` means this
+    person has already chosen for this name and nothing is asked, which is
+    what makes the confirmation one-time. `candidates` is a choice to put in
+    front of them. `unavailable` is the geocoder being unreachable, which is
+    a different thing from there being no such place: one is worth retrying.
+    """
+    naming = PlaceNaming(db, geocoder)
+    near = (
+        (body.latitude, body.longitude)
+        if body.latitude is not None and body.longitude is not None
+        else None
+    )
+    found = await naming.resolve(user_id=user_id, said=body.said, near=near)
+    service = PlaceService(db)
+    counts = await service.task_counts(user_id=user_id) if found.place else {}
+    return ResolvePlaceResponse(
+        said=found.said,
+        place=(
+            service.to_out(found.place, task_count=counts.get(found.place.id, 0))
+            if found.place
+            else None
+        ),
+        candidates=[
+            CandidateOut(
+                label=one.label,
+                latitude=one.latitude,
+                longitude=one.longitude,
+                kind=one.kind,
+            )
+            for one in found.candidates
+        ],
+        unavailable=found.failed,
+    )
+
+
+@router.post(
+    "/mentioned",
+    response_model=PlaceOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Yes, that one",
+)
+async def confirm_place(
+    body: ConfirmPlaceRequest,
+    db: DbSession,
+    user_id: CurrentUserId,
+    geocoder: GeocoderDep,
+) -> PlaceOut:
+    """Record which candidate a person picked, and remember it for ever.
+
+    The whole candidate rather than an index into the list they were shown:
+    that list came from a cache which may have been refreshed between the
+    question and the answer, and an index would then point at a different
+    place.
+
+    Not in the Places screen. A mentioned place belongs to the task that
+    named it until a second task names it too — see
+    `PlaceService.for_user`.
+    """
+    place = await PlaceNaming(db, geocoder).confirm(
+        user_id=user_id,
+        said=body.said,
+        label=body.label,
+        latitude=body.latitude,
+        longitude=body.longitude,
+        radius_m=body.radius_m,
+    )
+    service = PlaceService(db)
+    counts = await service.task_counts(user_id=user_id)
+    return service.to_out(place, task_count=counts.get(place.id, 0))
 
 
 @router.post(

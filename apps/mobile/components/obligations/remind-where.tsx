@@ -30,6 +30,7 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
+import { NameThePlace } from '@/components/obligations/name-the-place';
 import { usePlaceConsent } from '@/components/location/place-consent';
 import type { ObligationFlow, ViewItem } from '@/lib/obligations';
 import type { PlacesFlow } from '@/lib/places';
@@ -74,9 +75,26 @@ export function RemindWhere({
   // more than one to choose from. Held so the next tap picks the place rather
   // than sending something the server would refuse.
   const [pending, setPending] = useState<Trigger | null>(null);
+  // Whether the one-time "which Manikonda?" card is open, and whether this
+  // person has waved it away for this task.
+  const [naming, setNaming] = useState(false);
+  const [gaveUp, setGaveUp] = useState(false);
 
   const current = triggerOf(item.trigger);
   const currentPlace = places.places.find((place) => place.id === item.place_id) ?? null;
+  /**
+   * A place this task named that is not yet a place on the map.
+   *
+   * "Meet Hari at Manikonda" arrives with `place_text` and no `place_id`,
+   * and until now that task could not be set to fire anywhere: the picker
+   * below only ever offered saved places, and a locality nobody had saved
+   * was not among them. This is the gap the one-time confirmation fills.
+   *
+   * Only offered while there is no place yet. Once answered the task has a
+   * `place_id` like any other and the ordinary picker is the right tool for
+   * changing it.
+   */
+  const unplacedName = item.place_id ? null : (item.place_text?.trim() ?? null);
   // Nothing saved to fire at. The line is still shown — see below.
   const nowhereYet = places.places.length === 0;
 
@@ -149,7 +167,42 @@ export function RemindWhere({
         </Text>
       </Pressable>
 
-      {open && nowhereYet && !hasDeadline && (
+      {/* The words the task named, offered as a question before the list of
+          saved places — because for a task that said "Manikonda" the saved
+          places are all the wrong answer, and making somebody scroll past
+          them to find out is the long way round. */}
+      {open && unplacedName && !gaveUp && !naming && (
+        <Pressable
+          onPress={() => setNaming(true)}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`Set this to remind you at ${unplacedName}`}
+        >
+          <Text style={[typeScale.caption, { color: theme.color.accent }]}>
+            Remind me at “{unplacedName}”…
+          </Text>
+        </Pressable>
+      )}
+
+      {open && naming && unplacedName && (
+        <NameThePlace
+          said={unplacedName}
+          onChosen={(place) => {
+            setNaming(false);
+            // Straight to the trigger. The person asked for a reminder at
+            // this place; answering "which one" and then making them pick a
+            // trigger as well would be two questions for one decision.
+            void places.refresh();
+            void send(current === 'none' ? 'arrive' : current, place.id);
+          }}
+          onGiveUp={() => {
+            setNaming(false);
+            setGaveUp(true);
+          }}
+        />
+      )}
+
+      {open && nowhereYet && !hasDeadline && !unplacedName && (
         /* Opened with nothing to offer.
          *
          * This used to render nothing at all — the line was hidden whenever

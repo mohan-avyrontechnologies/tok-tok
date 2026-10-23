@@ -31,7 +31,7 @@ from typing import cast
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from toktok.core import autonomy
+from toktok.core import autonomy, named_places
 from toktok.core import obligations as machine
 from toktok.core import task_triggers as triggers
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
@@ -656,9 +656,28 @@ class ObligationService:
         because a place with both an arriving and a leaving task is one fence
         with two interesting edges, and expressing that as a `GROUP BY` with
         two conditional aggregates is harder to read than the loop.
+
+        ## Capped, soonest first
+
+        Android allows 100 geofences per app and crossing it is not graceful:
+        the registration call fails outright, so a person past the limit
+        would find that place reminders had stopped working altogether, with
+        nothing in a bug report to say why.
+
+        That ceiling was unreachable while every place was one somebody had
+        deliberately saved. It stopped being unreachable when a place could
+        come out of a sentence — so the cap arrives in the same change as
+        named places, rather than after somebody hit it.
+
+        Ordered by deadline, so the ones that survive are the ones that
+        matter soonest. The alternative is whichever rows the database
+        happened to return, which would make the feature depend on insertion
+        order. Undated tasks sort last: a place reminder with no deadline is
+        waiting for a door rather than a clock, and the dated ones are the
+        ones with a reason to be urgent.
         """
         rows = await self.db.execute(
-            select(Obligation.place_id, Obligation.trigger, Place)
+            select(Obligation.place_id, Obligation.trigger, Obligation.deadline_at, Place)
             .join(Place, Place.id == Obligation.place_id)
             .where(
                 Obligation.owner_id == user_id,
@@ -666,14 +685,28 @@ class ObligationService:
                 Obligation.trigger.in_(("arrive", "leave")),
                 Obligation.deleted_at.is_(None),
             )
+            # Soonest first, undated last, so the cap below keeps the right
+            # ones and does not depend on the planner.
+            .order_by(Obligation.deadline_at.asc().nulls_last())
         )
 
         by_place: dict[str, FenceOut] = {}
-        for place_id, trigger, place in rows:
+        for place_id, trigger, _deadline, place in rows:
             if place_id is None:
                 continue
             fence = by_place.get(place_id)
             if fence is None:
+                if len(by_place) >= named_places.FENCE_LIMIT:
+                    # Said out loud rather than silently truncated. A cap
+                    # nobody logs reads, three months later, as a place
+                    # reminder that simply did not fire.
+                    log.warning(
+                        "obligations.fences_capped",
+                        user_id=user_id,
+                        limit=named_places.FENCE_LIMIT,
+                        dropped_place=place_id,
+                    )
+                    continue
                 fence = FenceOut(
                     place_id=place.id,
                     label=place.label,

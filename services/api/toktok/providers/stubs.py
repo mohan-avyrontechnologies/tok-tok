@@ -7,9 +7,10 @@ being stubs: nothing here pretends to be a real transcription.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from toktok.core.errors import ProviderError
+from toktok.core.named_places import Candidate
 from toktok.logging import get_logger
 from toktok.providers.interfaces import (
     GroundedAnswer,
@@ -259,3 +260,41 @@ class StubMailProvider:
 
     async def send(self, *, to: str, subject: str, text: str, html: str | None = None) -> None:
         log.info("mail.not_sent", to=to, subject=subject, body=text)
+
+
+class StubGeocoder:
+    """A geocoder for tests and for a laptop with no network.
+
+    Answers three names and nothing else, and the three are chosen to make
+    the interesting cases reachable: one that is genuinely ambiguous, one
+    that is not, and one whose only answer is too broad to put a fence
+    around. A stub that always returned a single usable result would let a
+    one-candidate shortcut pass every test.
+    """
+
+    name = "stub"
+
+    #: Keyed on the case-folded name, which is how a caller has it after
+    #: `named_places.said_key`.
+    ANSWERS: ClassVar[dict[str, list[Candidate]]] = {
+        "manikonda": [
+            Candidate("Manikonda, Rangareddy, Telangana", 17.3927, 78.3875, kind="suburb"),
+            Candidate("Manikonda, Mahbubnagar, Telangana", 16.7310, 78.0030, kind="village"),
+        ],
+        "gachibowli": [
+            Candidate("Gachibowli, Hyderabad, Telangana", 17.4401, 78.3489, kind="suburb"),
+        ],
+        "telangana": [
+            Candidate("Telangana, India", 17.8495, 79.1151, kind="state"),
+        ],
+    }
+
+    async def geocode(
+        self,
+        query: str,
+        *,
+        near: tuple[float, float] | None = None,
+        country: str | None = "in",
+        limit: int = 5,
+    ) -> list[Candidate]:
+        return list(self.ANSWERS.get((query or "").strip().casefold(), []))[:limit]

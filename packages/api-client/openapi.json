@@ -955,6 +955,35 @@
         "title": "Body_upload_document_v1_documents_post",
         "type": "object"
       },
+      "CandidateOut": {
+        "description": "One answer a geocoder gave, for the confirmation card.\n\n`label` is the geocoder's own description — \"Manikonda, Rangareddy,\nTelangana\" — rather than the word somebody said, because the card's whole\njob is to tell two Manikondas apart and two identical buttons would not.",
+        "properties": {
+          "kind": {
+            "default": "unknown",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "latitude",
+          "longitude"
+        ],
+        "title": "CandidateOut",
+        "type": "object"
+      },
       "ChangePasswordRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1015,6 +1044,53 @@
           "storage_key"
         ],
         "title": "ConfirmAvatarRequest",
+        "type": "object"
+      },
+      "ConfirmPlaceRequest": {
+        "additionalProperties": false,
+        "description": "\"Yes, that Manikonda.\"\n\nThe whole candidate rather than an index into the list: the list came\nfrom a cache that may have been refreshed between the question and the\nanswer, and an index would then point at a different place.",
+        "properties": {
+          "label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          },
+          "radius_m": {
+            "anyOf": [
+              {
+                "maximum": 2000.0,
+                "minimum": 50.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radius M"
+          },
+          "said": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Said",
+            "type": "string"
+          }
+        },
+        "required": [
+          "said",
+          "label",
+          "latitude",
+          "longitude"
+        ],
+        "title": "ConfirmPlaceRequest",
         "type": "object"
       },
       "ConfirmRoutingRequest": {
@@ -4885,6 +4961,92 @@
           "expires_at"
         ],
         "title": "ResetLink",
+        "type": "object"
+      },
+      "ResolvePlaceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
+          },
+          "said": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Said",
+            "type": "string"
+          }
+        },
+        "required": [
+          "said"
+        ],
+        "title": "ResolvePlaceRequest",
+        "type": "object"
+      },
+      "ResolvePlaceResponse": {
+        "description": "The answer, the question, or the reason there is neither.",
+        "properties": {
+          "candidates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlaceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "said": {
+            "title": "Said",
+            "type": "string"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable"
+          },
+          "wording": {
+            "default": "when you are near",
+            "title": "Wording",
+            "type": "string"
+          }
+        },
+        "required": [
+          "said"
+        ],
+        "title": "ResolvePlaceResponse",
         "type": "object"
       },
       "RouteTranscriptRequest": {
@@ -11890,6 +12052,100 @@
           }
         ],
         "summary": "Save where this phone is",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/v1/places/mentioned": {
+      "post": {
+        "description": "Record which candidate a person picked, and remember it for ever.\n\nThe whole candidate rather than an index into the list they were shown:\nthat list came from a cache which may have been refreshed between the\nquestion and the answer, and an index would then point at a different\nplace.\n\nNot in the Places screen. A mentioned place belongs to the task that\nnamed it until a second task names it too — see\n`PlaceService.for_user`.",
+        "operationId": "confirm_place_v1_places_mentioned_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPlaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Yes, that one",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/v1/places/resolve": {
+      "post": {
+        "description": "A name, and either the answer or the question.\n\nDeclared before `/{place_id}` so the matcher cannot read \"resolve\" as a\nplace id — the lesson from `/fences`, which answered 404 for everybody\nfor a week because a literal route sat below a parameterised one.\n\nThree outcomes and the client reads them in order. A `place` means this\nperson has already chosen for this name and nothing is asked, which is\nwhat makes the confirmation one-time. `candidates` is a choice to put in\nfront of them. `unavailable` is the geocoder being unreachable, which is\na different thing from there being no such place: one is worth retrying.",
+        "operationId": "resolve_place_v1_places_resolve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolvePlaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvePlaceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What does this person mean by this place name?",
         "tags": [
           "places"
         ]

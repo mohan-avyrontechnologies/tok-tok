@@ -32,6 +32,7 @@ REAL_DRIVERS: dict[str, Any] = {
     "mail_driver": "smtp",
     "push_driver": "firebase",
     "llm_driver": "google",
+    "geocoding_driver": "nominatim",
 }
 
 #: What a real relay and a deployed front end look like.

@@ -104,6 +104,22 @@ services:
     envVars:
       - key: TOKTOK_ENV
         value: production
+      # Geocoding, for the place names that come out of what people say —
+      # "meet Hari at Manikonda". Nominatim is OpenStreetMap's, free, and
+      # needs no key; what it does need is to be used politely, which
+      # `providers/nominatim.py` handles and `geocode_results` makes possible
+      # by asking once per name rather than once per task.
+      #
+      # Named explicitly because `geocoding_driver` is in `GUARDED_DRIVERS`:
+      # the stub answers plausibly, with invented Hyderabad coordinates, so a
+      # deployment left on it would save somebody a fence around a point
+      # nobody has ever been to. The guard refuses to boot instead.
+      - key: TOKTOK_GEOCODING_DRIVER
+        value: nominatim
+      # Sent as the User-Agent. Nominatim's policy requires an identifying one
+      # and blocks by IP for a generic one, so this carries a contact route.
+      - key: TOKTOK_GEOCODING_AGENT
+        value: Tok-Tok/0.1 (+https://github.com/rugvailabs/Tok-Tok)
       # Neon's connection string. Paste it as-is — `config.py` normalises the
       # driver prefix and strips the `sslmode`/`channel_binding` parameters
       # that asyncpg rejects, so the value copied out of the Neon dashboard

@@ -2025,6 +2025,65 @@ export interface paths {
         patch: operations["update_place_v1_places__place_id__patch"];
         trace?: never;
     };
+    "/v1/places/mentioned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Yes, that one
+         * @description Record which candidate a person picked, and remember it for ever.
+         *
+         *     The whole candidate rather than an index into the list they were shown:
+         *     that list came from a cache which may have been refreshed between the
+         *     question and the answer, and an index would then point at a different
+         *     place.
+         *
+         *     Not in the Places screen. A mentioned place belongs to the task that
+         *     named it until a second task names it too — see
+         *     `PlaceService.for_user`.
+         */
+        post: operations["confirm_place_v1_places_mentioned_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/places/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What does this person mean by this place name?
+         * @description A name, and either the answer or the question.
+         *
+         *     Declared before `/{place_id}` so the matcher cannot read "resolve" as a
+         *     place id — the lesson from `/fences`, which answered 404 for everybody
+         *     for a week because a literal route sat below a parameterised one.
+         *
+         *     Three outcomes and the client reads them in order. A `place` means this
+         *     person has already chosen for this name and nothing is asked, which is
+         *     what makes the confirmation one-time. `candidates` is a choice to put in
+         *     front of them. `unavailable` is the geocoder being unreachable, which is
+         *     a different thing from there being no such place: one is worth retrying.
+         */
+        post: operations["resolve_place_v1_places_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/recordings": {
         parameters: {
             query?: never;
@@ -2898,6 +2957,27 @@ export interface components {
              */
             file: string;
         };
+        /**
+         * CandidateOut
+         * @description One answer a geocoder gave, for the confirmation card.
+         *
+         *     `label` is the geocoder's own description — "Manikonda, Rangareddy,
+         *     Telangana" — rather than the word somebody said, because the card's whole
+         *     job is to tell two Manikondas apart and two identical buttons would not.
+         */
+        CandidateOut: {
+            /**
+             * Kind
+             * @default unknown
+             */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+        };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
             /** Current Password */
@@ -2927,6 +3007,26 @@ export interface components {
         ConfirmAvatarRequest: {
             /** Storage Key */
             storage_key: string;
+        };
+        /**
+         * ConfirmPlaceRequest
+         * @description "Yes, that Manikonda."
+         *
+         *     The whole candidate rather than an index into the list: the list came
+         *     from a cache that may have been refreshed between the question and the
+         *     answer, and an index would then point at a different place.
+         */
+        ConfirmPlaceRequest: {
+            /** Label */
+            label: string;
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /** Radius M */
+            radius_m?: number | null;
+            /** Said */
+            said: string;
         };
         /** ConfirmRoutingRequest */
         ConfirmRoutingRequest: {
@@ -4461,6 +4561,36 @@ export interface components {
             token: string;
             /** Url */
             url: string;
+        };
+        /** ResolvePlaceRequest */
+        ResolvePlaceRequest: {
+            /** Latitude */
+            latitude?: number | null;
+            /** Longitude */
+            longitude?: number | null;
+            /** Said */
+            said: string;
+        };
+        /**
+         * ResolvePlaceResponse
+         * @description The answer, the question, or the reason there is neither.
+         */
+        ResolvePlaceResponse: {
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: components["schemas"]["CandidateOut"][];
+            place?: components["schemas"]["PlaceOut"] | null;
+            /** Said */
+            said: string;
+            /** Unavailable */
+            unavailable?: string | null;
+            /**
+             * Wording
+             * @default when you are near
+             */
+            wording: string;
         };
         /** RouteTranscriptRequest */
         RouteTranscriptRequest: {
@@ -8396,6 +8526,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlaceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_place_v1_places_mentioned_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPlaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_place_v1_places_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolvePlaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolvePlaceResponse"];
                 };
             };
             /** @description Validation Error */

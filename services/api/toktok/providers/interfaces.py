@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from toktok.core.named_places import Candidate
+
 
 # ---------------------------------------------------------------------------
 # Speech to text
@@ -332,6 +334,33 @@ class PresignedUpload:
     fields: dict[str, str]
     storage_key: str
     expires_in: int
+
+
+@runtime_checkable
+class GeocodingProvider(Protocol):
+    """A name to somewhere on the map.
+
+    Returns *candidates* rather than an answer, which is the whole shape of
+    the feature: for Indian locality names a free geocoder offers several
+    plausible results almost every time, and the product asks once and
+    remembers rather than guessing well. A protocol that returned a single
+    coordinate would have made that impossible to build on.
+
+    An empty list is a real answer — most of what people say is not a place.
+    Raising is reserved for the service having failed, so a caller can tell
+    "there is no such place" from "ask again later".
+    """
+
+    name: str
+
+    async def geocode(
+        self,
+        query: str,
+        *,
+        near: tuple[float, float] | None = None,
+        country: str | None = "in",
+        limit: int = 5,
+    ) -> list[Candidate]: ...
 
 
 @runtime_checkable

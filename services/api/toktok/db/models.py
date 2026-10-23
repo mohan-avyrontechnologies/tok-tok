@@ -1710,11 +1710,72 @@ class Place(Base, TimestampMixin):
         Integer, default=150, server_default="150", nullable=False
     )
 
+    # --- places that came out of something somebody said ---
+    #
+    # `kind='mentioned'` is a place the product geocoded from a task — "meet
+    # Hari at Manikonda" — and confirmed once with the person. It is a real
+    # place in every way a fence cares about, and the Places screen does not
+    # list it: home and office are places somebody deliberately set up, and a
+    # locality from one sentence is a detail of the task that named it.
+    #
+    #: The normalised words, from `named_places.said_key`. What makes the
+    #: confirmation a one-time thing: the next task naming this place finds
+    #: this row and asks nothing. Per person, because two people saying
+    #: "Manikonda" may mean different ones.
+    said_as: Mapped[str | None] = mapped_column(String(120))
+    #: How many tasks have named it. At `named_places.PROMOTE_AT` a mentioned
+    #: place becomes a `custom` one and appears in the Places screen — twice
+    #: is evidence that this is somewhere the person goes, once is a
+    #: coincidence.
+    mention_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
     __table_args__ = (
-        CheckConstraint("kind IN ('home', 'office', 'custom')", name="valid_place_kind"),
+        CheckConstraint(
+            "kind IN ('home', 'office', 'custom', 'mentioned')", name="valid_place_kind"
+        ),
         CheckConstraint("radius_m BETWEEN 50 AND 2000", name="sane_radius"),
         CheckConstraint("latitude BETWEEN -90 AND 90", name="sane_latitude"),
         CheckConstraint("longitude BETWEEN -180 AND 180", name="sane_longitude"),
+        Index(
+            "ix_places_said_as",
+            "user_id",
+            "said_as",
+            postgresql_where=text("said_as IS NOT NULL"),
+        ),
+    )
+
+
+class GeocodeResult(Base):
+    """What a geocoder answered for a name, kept so it is asked once.
+
+    Not keyed on a user, deliberately: a locality resolves to the same
+    coordinates for everybody who ever says it, so the second person to
+    mention Manikonda costs a database read rather than a request to a
+    volunteer-run service. That is the whole of what makes using Nominatim
+    defensible — its usage policy refuses bulk use, and without this a shared
+    geocoder would be hit once per task per person.
+
+    It is also what makes the confirmation card fast enough to put in front of
+    somebody. A geocode is a round trip across the world; a cached one is an
+    index lookup.
+    """
+
+    __tablename__ = "geocode_results"
+
+    id: Mapped[str] = id_column()
+    #: The normalised query plus the bias. "Manikonda" searched near Hyderabad
+    #: and near Delhi are different questions with different best answers, so
+    #: they are different keys.
+    query_key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    candidates: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    #: Which driver answered. A cached result from the stub must never be
+    #: served to a request that expects the real geocoder — which is exactly
+    #: what would happen on a machine that had run the tests.
+    driver: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

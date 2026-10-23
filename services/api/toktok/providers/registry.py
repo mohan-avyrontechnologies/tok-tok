@@ -22,6 +22,7 @@ from toktok.providers.google import GoogleLlmProvider, GoogleTranslationProvider
 from toktok.providers.groq import GroqLlmProvider
 from toktok.providers.interfaces import (
     AsrProvider,
+    GeocodingProvider,
     LlmProvider,
     MailProvider,
     PushProvider,
@@ -29,12 +30,14 @@ from toktok.providers.interfaces import (
     TranslationProvider,
     TtsProvider,
 )
+from toktok.providers.nominatim import NominatimGeocoder
 from toktok.providers.resend import ResendMailProvider
 from toktok.providers.s3 import S3StorageProvider
 from toktok.providers.sarvam import SarvamAsrProvider, SarvamTtsProvider
 from toktok.providers.smtp import SmtpMailProvider
 from toktok.providers.stubs import (
     StubAsrProvider,
+    StubGeocoder,
     StubLlmProvider,
     StubMailProvider,
     StubPushProvider,
@@ -153,6 +156,18 @@ def get_mail_provider() -> MailProvider:
 
 
 @lru_cache(maxsize=1)
+def get_geocoding_provider() -> GeocodingProvider:
+    settings: Settings = get_settings()
+    match settings.geocoding_driver:
+        case "nominatim":
+            return NominatimGeocoder(settings)
+        case "stub":
+            return StubGeocoder()
+        case driver:
+            raise UnknownDriverError("geocoding", driver)
+
+
+@lru_cache(maxsize=1)
 def get_storage_provider() -> StorageProvider:
     settings: Settings = get_settings()
     match settings.storage_driver:
@@ -174,5 +189,6 @@ def reset_provider_cache() -> None:
         get_push_provider,
         get_storage_provider,
         get_mail_provider,
+        get_geocoding_provider,
     ):
         fn.cache_clear()

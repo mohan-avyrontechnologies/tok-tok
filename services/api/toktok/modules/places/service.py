@@ -12,6 +12,13 @@ replaces the first rather than adding to it, because "home" is a word that
 means one place and two of them would make every reminder tied to it
 ambiguous. Custom places have no such limit: somebody with four chemists
 needs four.
+
+## And one that arrived with named places
+
+A `mentioned` place — one the product geocoded out of "meet Hari at
+Manikonda" — is a real place in every way a fence cares about and is not
+listed on the Places screen. See `for_user`, and `modules/places/naming.py`
+for how one is created and how it earns promotion.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from __future__ import annotations
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.core import named_places as naming
 from toktok.core import obligations as machine
 from toktok.core.errors import NotFoundError
 from toktok.core.ids import new_id
@@ -56,9 +64,7 @@ class PlaceService:
         that fires somewhere nobody chose.
         """
         if kind in SINGULAR:
-            await self.db.execute(
-                delete(Place).where(Place.user_id == user_id, Place.kind == kind)
-            )
+            await self.db.execute(delete(Place).where(Place.user_id == user_id, Place.kind == kind))
 
         place = Place(
             id=new_id(),
@@ -76,10 +82,29 @@ class PlaceService:
         log.info("place.saved", place_id=place.id, kind=kind, radius_m=radius_m)
         return place
 
-    async def for_user(self, *, user_id: str) -> list[Place]:
-        rows = await self.db.scalars(
-            select(Place).where(Place.user_id == user_id).order_by(Place.created_at)
-        )
+    async def for_user(self, *, user_id: str, mentioned: bool = False) -> list[Place]:
+        """The places this person set up.
+
+        Mentioned places are excluded by default, and that is the whole of
+        what makes them a different kind. Manikonda came out of one sentence
+        — it is a detail of the task that named it, not something this person
+        chose to keep — and a Places screen that filled up with every
+        locality anybody said would stop being a list of *their* places. The
+        one list somebody curates by hand has to stay short.
+
+        They become visible by being promoted: a place two separate tasks
+        name is somewhere this person actually goes, and
+        `PlaceNaming.mention` changes its kind to `custom` at that point. So
+        the screen grows by evidence rather than by mention.
+
+        `mentioned=True` is for the paths that genuinely need all of them —
+        the fence list, which has to watch every place with a live task
+        whatever kind it is.
+        """
+        query = select(Place).where(Place.user_id == user_id)
+        if not mentioned:
+            query = query.where(Place.kind != naming.MENTIONED)
+        rows = await self.db.scalars(query.order_by(Place.created_at))
         return list(rows)
 
     async def mine(self, *, user_id: str, place_id: str) -> Place:

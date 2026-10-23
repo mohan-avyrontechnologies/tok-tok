@@ -74,6 +74,12 @@ STUB_DRIVER = "stub"
 #: is on its way, and nobody can ever reset a password. The stub also *logs the
 #: link*, which is the credential, so a stub in a deployed environment is an
 #: account-takeover vector sitting in the log aggregator.
+#: `geocoding_driver` is here because its stub is *plausible*, which is the
+#: dangerous kind. It answers "Manikonda" with two invented Hyderabad
+#: coordinates, so a stubbed deployment would show somebody a confirmation
+#: card with two believable choices, save the one they picked for ever, and
+#: put a fence around a point nobody had ever been to. Every other stub in
+#: this list fails visibly; this one fails by being convincing.
 GUARDED_DRIVERS: tuple[str, ...] = (
     "asr_driver",
     "tts_driver",
@@ -81,6 +87,7 @@ GUARDED_DRIVERS: tuple[str, ...] = (
     "mail_driver",
     "push_driver",
     "llm_driver",
+    "geocoding_driver",
 )
 
 #: Hostnames that mean "this machine", and so cannot be right in a deployment.
@@ -106,7 +113,15 @@ def _is_loopback(url: str) -> bool:
 
 Environment = Literal["local", "test", "staging", "production"]
 ProviderDriver = Literal[
-    "stub", "anthropic", "google", "sarvam", "firebase", "s3", "smtp", "resend"
+    "stub",
+    "anthropic",
+    "google",
+    "sarvam",
+    "firebase",
+    "s3",
+    "smtp",
+    "resend",
+    "nominatim",
 ]
 
 #: Mail drivers that actually put a message on the internet.
@@ -132,6 +147,18 @@ class Settings(BaseSettings):
     debug: bool = False
     api_port: int = 8000
     cors_origins: CsvList = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    # --- geocoding ---
+    #
+    # `stub` by default, which is what every test and every laptop uses. The
+    # live driver is opt-in because it talks to a volunteer-run service whose
+    # usage policy this deployment then becomes answerable to — see
+    # `providers/nominatim.py`.
+    geocoding_driver: ProviderDriver = "stub"
+    #: Sent as the User-Agent to Nominatim, which requires an identifying one
+    #: and blocks by IP for a generic one. A contact address belongs here so
+    #: that misbehaviour can be reported rather than guessed at.
+    geocoding_agent: str = "Tok-Tok/0.1 (+https://github.com/rugvailabs/Tok-Tok)"
 
     # --- postgres ---
     database_url: str = "postgresql+asyncpg://toktok:toktok@localhost:5432/toktok"
