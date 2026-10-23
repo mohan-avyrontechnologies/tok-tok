@@ -25,7 +25,8 @@ from sqlalchemy import select
 
 from toktok.config import get_settings
 from toktok.core.announcements import spoken_alert_line
-from toktok.db.models import Device, Obligation, User
+from toktok.core.money import OWED_BY_ME, format_amount
+from toktok.db.models import Device, LedgerEntry, Obligation, User
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
 from toktok.modules.obligations.engine import Nudge, ObligationEngine
@@ -59,9 +60,11 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
     because one transcript upset the name matching would be a queue that stops
     delivering everything else.
     """
+    noted: list[tuple[str, str]] = []
     async with session_scope() as db:
+        engine = ObligationEngine(db, get_llm_provider())
         try:
-            created = await ObligationEngine(db, get_llm_provider()).read_recording(recording_id)
+            created = await engine.read_recording(recording_id)
             # Captured inside the session: the rows are detached once it
             # closes, and reading an attribute off a detached instance raises
             # rather than returning a stale value.
@@ -74,10 +77,24 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
             )
             return {"ok": False, "error": type(exc).__name__}
 
+        # Its own try, for the reason the two readings are separate methods: a
+        # debt whose amount could not be read must not cost the meeting its
+        # action items, which are already written and committed by now.
+        try:
+            for entry in await engine.read_money(recording_id):
+                noted.append((entry.owner_id, _noted_line(entry)))
+        except Exception as exc:
+            log.warning(
+                "ledger.recording_failed",
+                recording_id=recording_id,
+                error=type(exc).__name__,
+            )
+
     # After the transaction, for the reason `_deliver` documents: the rows are
     # committed and the locks released before any network call.
     announced = await announce_added(ctx, added)
-    return {"ok": True, "created": len(added), **announced}
+    told = await announce_money(ctx, noted)
+    return {"ok": True, "created": len(added), "noted": told, **announced}
 
 
 async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict[str, int]:
@@ -203,6 +220,83 @@ async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict
         skipped=skipped,
     )
     return {"announced": announced}
+
+
+def _noted_line(entry: LedgerEntry) -> str:
+    """ "Hari owes you \u20b92,000" — the whole of what the notification says.
+
+    Phrased on the server, like every other sentence about a direction. One
+    wrong rendering of this is somebody chasing a friend for money they
+    themselves owe.
+    """
+    shown = format_amount(entry.amount_minor, entry.currency)
+    who = entry.counterparty_text or "Someone"
+    if entry.direction == OWED_BY_ME:
+        return f"You owe {who} {shown}"
+    return f"{who} owes you {shown}"
+
+
+async def announce_money(ctx: dict[str, Any], noted: list[tuple[str, str]]) -> int:
+    """Tell somebody a debt went into their ledger.
+
+    This notification *is* the confirmation. It is the whole reason money
+    entries are allowed to be created without being asked about: the agreed
+    design is "Noted: Hari owes you \u20b92,000 \u00b7 tap to undo", so the
+    person sees every row the moment it appears and reversing a wrong one
+    costs one tap.
+
+    Which means it is sent whether or not they are looking at the app —
+    unlike a task announcement, which is skipped for somebody already on
+    screen. A ledger entry is not a nudge about work; it is a claim about
+    money, and the claim has to reach them. Somebody with the app open is
+    told twice, once in the list and once in the shade, and that is the right
+    trade for the one table where a silent wrong row is unacceptable.
+
+    Still behind the notification switch, because an announcement nobody
+    asked for is an announcement, and the row is in the ledger either way.
+    """
+    if not noted:
+        return 0
+
+    push = get_push_provider()
+    sent = 0
+    for user_id, line in noted:
+        try:
+            async with session_scope() as db:
+                tokens = list(
+                    (
+                        await db.scalars(select(Device.push_token).where(Device.user_id == user_id))
+                    ).all()
+                )
+                quiet = await db.scalar(select(User.notify_push).where(User.id == user_id))
+                wants = await db.scalar(select(User.notify_obligations).where(User.id == user_id))
+            if not tokens or quiet is False or wants is False:
+                continue
+            result = await push.send(
+                tokens=tokens,
+                title="Noted",
+                # The sentence itself, so it is checkable at a glance in the
+                # shade without opening anything. "1 ledger entry added"
+                # would make somebody open the app to find out whether they
+                # needed to care.
+                body=f"{line} \u00b7 tap to undo",
+                data={
+                    "type": "ledger_added",
+                    "view": "ledger",
+                    "categoryId": OBLIGATION_CATEGORY,
+                },
+                channel=OBLIGATION_CHANNEL,
+                # Not tagged per person: two debts noted from one meeting are
+                # two different claims, and collapsing them into one entry in
+                # the shade would hide the second.
+            )
+            await prune(result.invalid_tokens)
+            sent += 1
+        except Exception as exc:
+            log.warning("ledger.push_failed", user_id=user_id, error=type(exc).__name__)
+
+    log.info("ledger.announced", entries=len(noted), sent=sent)
+    return sent
 
 
 async def _push_added(provider: PushProvider, user_id: str, tasks: list[str]) -> None:

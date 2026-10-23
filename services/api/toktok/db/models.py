@@ -1224,6 +1224,16 @@ class Recording(Base, TimestampMixin):
     key_points: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
     # [{"what": "Send the deck", "who": "Mohan", "due": "Friday"}]
     action_items: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    # Debts the recording mentioned, before anything has decided whether they
+    # are real: [{"who": "Hari", "direction": "owed_to_me", "amount": "2000",
+    # "currency": "INR", "confidence": 0.96}].
+    #
+    # Written here rather than straight into the ledger because the reading
+    # that creates entries is a separate job — the transcript has to be
+    # committed before anything reads it, which is what lets a long meeting
+    # survive a worker restart. `core/money.py` decides which of these
+    # survive the trip.
+    money: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
 
     __table_args__ = (
         CheckConstraint("kind IN ('meeting', 'call')", name="valid_kind"),
@@ -1249,6 +1259,132 @@ class AuditLog(Base):
     # No updated_at: the audit log is append-only by design.
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+# ---------------------------------------------------------------------------
+# Money
+#
+# One person's private note of who owes whom. Deliberately one-sided: an entry
+# lives in exactly one ledger, never appears on the counterparty's side, and
+# never notifies them. A shared ledger needs both people to agree about every
+# row, which is a much larger feature — and the one-sidedness is also what
+# makes this table safe to fill in automatically, since a wrong row
+# embarrasses nobody but the person who can delete it.
+#
+# The migration `a7d35e81b602` carries the longer argument, including why the
+# amounts are integers and why a part payment is its own row.
+
+
+class LedgerEntry(Base):
+    """A debt, in one direction, in one currency."""
+
+    __tablename__ = "ledger_entries"
+
+    id: Mapped[str] = id_column()
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # Null when the other party has no account. The text is kept either way:
+    # it is what was actually said, and it is what the row still reads as if
+    # that account is deleted.
+    counterparty_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    counterparty_text: Mapped[str | None] = mapped_column(String(120))
+
+    # 'owed_to_me' or 'owed_by_me', from the owner's side. Two words rather
+    # than a signed amount: a negative number in a money column is read
+    # wrongly by somebody about half the time, and the two directions have
+    # different consequences — one is a thing to chase, the other a thing to
+    # pay.
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Whole units of the currency's smallest denomination — paise, cents.
+    # Never a float: see `core/money.py`.
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Per row, not per account. ₹2,000 from a cousin and $50 from a colleague
+    # are two debts, and nothing may add them together.
+    currency: Mapped[str] = mapped_column(String(8), nullable=False)
+
+    # 'open' | 'settled' | 'void'. `void` is a row the person said was never
+    # real, which is a different fact from `deleted` (tidying) and from
+    # `settled` (money moved) — and keeping them apart is what lets "what did
+    # the assistant get wrong" stay a countable number.
+    state: Mapped[str] = mapped_column(String(16), default="open", nullable=False)
+
+    #: What it was for, in the words that were used.
+    note: Mapped[str | None] = mapped_column(Text)
+    due_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    due_text: Mapped[str | None] = mapped_column(String(200))
+
+    source_kind: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
+    # A reference, not always an id: one recording can mention two debts, so
+    # this holds "this recording, the second debt in it". Wider than
+    # `ID_LENGTH` for exactly that reason.
+    source_id: Mapped[str | None] = mapped_column(String(64))
+    #: The sentence this was read out of: the answer to "why does my ledger
+    #: think this", which somebody will ask about money before anything else.
+    evidence: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    #: When this was created without anybody being asked, if it was. The same
+    #: field, for the same reason, as `Obligation.auto_created_at`.
+    auto_created_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    settled_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("direction IN ('owed_to_me', 'owed_by_me')", name="valid_ledger_direction"),
+        CheckConstraint("state IN ('open', 'settled', 'void')", name="valid_ledger_state"),
+        # Here as well as in `core/money.py`: this is the one that still holds
+        # if a future caller skips the parser.
+        CheckConstraint("amount_minor > 0", name="positive_ledger_amount"),
+        Index("ix_ledger_owner_state", "owner_id", "state", "created_at"),
+        Index("ix_ledger_owner_party", "owner_id", "counterparty_id"),
+        Index(
+            "ix_ledger_source",
+            "owner_id",
+            "source_kind",
+            "source_id",
+            postgresql_where=text("source_id IS NOT NULL"),
+        ),
+    )
+
+
+class LedgerPayment(Base):
+    """Money that actually moved, against one entry.
+
+    Its own table rather than a running total on the entry, because "when did
+    they give me the first five hundred" is exactly the question a ledger is
+    kept for. Settling in full is a payment for the whole outstanding amount,
+    so there is one code path and not a settle flow and a part-payment flow
+    that have to agree with each other.
+    """
+
+    __tablename__ = "ledger_payments"
+
+    id: Mapped[str] = id_column()
+    entry_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("ledger_entries.id", ondelete="CASCADE"), nullable=False
+    )
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    paid_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="positive_payment_amount"),
+        Index("ix_ledger_payments_entry", "entry_id", "paid_at"),
     )
 
 
@@ -1433,7 +1569,9 @@ class Obligation(Base):
             name="obligation_place_trigger_has_place",
         ),
         CheckConstraint(
-            "source_kind IN ('message', 'recording', 'document')",
+            # `ledger` is a debt with a date on it, chased through this table
+            # rather than through a second reminder path written for money.
+            "source_kind IN ('message', 'recording', 'document', 'ledger')",
             name="obligation_valid_source",
         ),
         # The two list queries: what I owe, and what I am owed.

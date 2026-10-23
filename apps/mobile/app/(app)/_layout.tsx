@@ -3,13 +3,24 @@
  *
  * Bottom tabs for the places a person lives — their conversations, the
  * things they have agreed to, what was recorded, what they are asking
- * documents about, and themselves. The thread is pushed on top as a stack
- * screen rather than being a tab: a thread is somewhere you go *into* and
- * come back from, and making it a tab would lose the back gesture Android
- * users expect to close it.
+ * documents about, who owes whom, and themselves. The thread is pushed on
+ * top as a stack screen rather than being a tab: a thread is somewhere you
+ * go *into* and come back from, and making it a tab would lose the back
+ * gesture Android users expect to close it.
  *
- * Five is the most a bottom bar can hold and still be tappable, and it is
- * exactly five. The same five names appear in the web rail — see
+ * ## Six, and why it is the ceiling
+ *
+ * This said five for a long time, and five is the comfortable number. Money
+ * made it six: it is one of the two things people most reliably forget and
+ * most reliably fall out over, and a ledger you have to go looking for is a
+ * ledger nobody reconciles. The alternative was demoting Documents, which
+ * works today, to make room — a worse trade than a tighter bar.
+ *
+ * Six is the ceiling rather than a new baseline. The labels are already as
+ * short as they can honestly be ("Recs" would not be), and a seventh tab
+ * would have to replace one of these rather than join them.
+ *
+ * The same names appear in the web rail — see
  * `apps/web/components/nav/sections.ts` — because the thing that has to
  * match across the two is the vocabulary. Search, notifications and
  * settings are deliberately *not* here: a tab is a place you live, those
@@ -18,7 +29,9 @@
  *
  * Icons size themselves with flex rather than a fixed width. At four tabs a
  * fixed 64 was fine; at five it overflows a 360dp screen, and a tab bar
- * that overflows does not wrap — it clips the last one.
+ * that overflows does not wrap — it clips the last one. That is why six
+ * works at all, and it is also why nothing here may go back to a fixed
+ * width.
  */
 import { Tabs } from 'expo-router';
 import { Text, View } from 'react-native';
@@ -37,7 +50,7 @@ function TabIcon({
   label,
 }: {
   focused: boolean;
-  glyph: 'chats' | 'notes' | 'recordings' | 'documents' | 'profile';
+  glyph: 'chats' | 'notes' | 'recordings' | 'documents' | 'money' | 'profile';
   label: string;
 }) {
   const theme = useTheme();
@@ -80,6 +93,16 @@ function TabIcon({
           }}
         >
           <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: tint }} />
+        </View>
+      ) : glyph === 'money' ? (
+        // Two stacked bars, wider than tall — a ledger line rather than a
+        // currency symbol. A ₹ or $ would be wrong for half the entries in
+        // anybody's ledger, and at 18px a glyph has to read as a shape
+        // rather than a character.
+        <View style={{ width: 18, height: 18, justifyContent: 'center', gap: 3 }}>
+          <View style={{ height: 2, borderRadius: 1, backgroundColor: tint }} />
+          <View style={{ height: 2, width: 12, borderRadius: 1, backgroundColor: tint }} />
+          <View style={{ height: 2, width: 15, borderRadius: 1, backgroundColor: tint }} />
         </View>
       ) : glyph === 'documents' ? (
         // A sheet with a line on it. Squarer than the two circles either
@@ -219,6 +242,12 @@ function AppTabs() {
         }}
       />
       <Tabs.Screen
+        name="ledger"
+        options={{
+          tabBarIcon: ({ focused }) => <TabIcon focused={focused} glyph="money" label="Money" />,
+        }}
+      />
+      <Tabs.Screen
         name="profile"
         options={{
           tabBarIcon: ({ focused }) => (
@@ -229,10 +258,16 @@ function AppTabs() {
       {/* Everything below is reached from somewhere else, not the tab bar.
           `href: null` is what keeps it out: `Tabs` gives every route in this
           directory a button unless told otherwise, and an undeclared route
-          becomes a sixth or seventh slot with no icon — which both looks broken
-          and squeezes the five that belong there. The comment at the top of this
-          file says five is the most a bottom bar can hold; this is what holds
-          the app to it. */}
+          becomes a seventh or eighth slot with no icon — which both looks
+          broken and squeezes the six that belong there.
+
+          Six, not the five this comment used to say. Money went in as a tab
+          rather than a screen inside Notes because it is one of the two
+          things people most reliably forget and most reliably fall out over,
+          and a feature you have to go looking for is a feature nobody
+          reconciles. Six is tighter than five and it is the ceiling: the
+          labels are already as short as they can honestly be, and a seventh
+          would have to replace something. */}
       <Tabs.Screen name="thread/[id]" options={{ href: null }} />
       {/* Opened by the thread header, for a group. */}
       <Tabs.Screen name="group/[id]" options={{ href: null }} />

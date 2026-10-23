@@ -1039,6 +1039,137 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who owes whom
+         * @description Balances and entries in one request.
+         *
+         *     Both at once because the screen shows both, and a ledger is small: a
+         *     person with fifty open debts has a bookkeeping problem rather than a
+         *     paging problem. The balances are computed here rather than on the device
+         *     because netting is arithmetic on money and the phrasing of a negative
+         *     balance — "you owe Hari" versus "Hari owes you" — is the one thing about
+         *     it that is easy to get backwards.
+         */
+        get: operations["read_ledger_v1_ledger_get"];
+        put?: never;
+        /**
+         * Write one down
+         * @description By hand, for everything the product did not hear.
+         *
+         *     Not marked automatic, which is what keeps Undo off it: this person typed
+         *     it, and the word for reversing their own typing is delete.
+         */
+        post: operations["create_entry_v1_ledger_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ledger/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete one */
+        delete: operations["delete_entry_v1_ledger__entry_id__delete"];
+        options?: never;
+        head?: never;
+        /** Correct one */
+        patch: operations["update_entry_v1_ledger__entry_id__patch"];
+        trace?: never;
+    };
+    "/v1/ledger/{entry_id}/pay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Money moved
+         * @description A payment, or the whole thing.
+         *
+         *     One endpoint for "Settle" and for "they gave me five hundred of it",
+         *     because settling in full is a payment that happens to cover everything.
+         *     Two endpoints would be two places that decide when an entry closes.
+         *
+         *     The body is optional so that Settle is a tap with nothing attached — the
+         *     lesson from `confirm`, which promised that in its docstring and required a
+         *     body for months.
+         */
+        post: operations["pay_entry_v1_ledger__entry_id__pay_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ledger/{entry_id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Not settled after all
+         * @description Undo a settlement, keeping the payments.
+         *
+         *     The payments are facts about money that moved; the state is a summary of
+         *     them. Reopening must not throw the facts away.
+         */
+        post: operations["reopen_entry_v1_ledger__entry_id__reopen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ledger/{entry_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * I did not agree to that
+         * @description Remove a debt the product recorded on its own.
+         *
+         *     This is the half that makes automatic money entries defensible. The
+         *     notification that announced the entry is the confirmation — "Noted: Hari
+         *     owes you ₹2,000 · tap to undo" — and this is what the tap reaches.
+         *
+         *     Marks it `void` rather than deleting, so a retried job cannot recreate the
+         *     entry somebody has just dismissed, and so "what did the assistant get
+         *     wrong" stays countable.
+         */
+        post: operations["undo_entry_v1_ledger__entry_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/location/messages/{message_id}/share": {
         parameters: {
             query?: never;
@@ -2715,6 +2846,29 @@ export interface components {
             /** Upload Url */
             upload_url: string;
         };
+        /**
+         * Balance
+         * @description What one person and the reader owe each other, in one currency.
+         *
+         *     Netted within a currency, because "you owe me 500 and I owe you 200" is
+         *     one fact about one relationship and showing it as two rows makes the
+         *     reader do the subtraction. Never netted *across* currencies — see the
+         *     module docstring.
+         */
+        Balance: {
+            /** Counterparty Id */
+            counterparty_id?: string | null;
+            /** Counterparty Name */
+            counterparty_name: string;
+            /** Currency */
+            currency: string;
+            /** Entries */
+            entries: number;
+            /** Net Minor */
+            net_minor: number;
+            /** Summary */
+            summary: string;
+        };
         /** Body_transcribe_v1_ai_transcribe_post */
         Body_transcribe_v1_ai_transcribe_post: {
             /**
@@ -2869,6 +3023,38 @@ export interface components {
             type: "direct" | "group";
             /** Unread Count */
             unread_count: number;
+        };
+        /**
+         * CreateEntryRequest
+         * @description Writing one down by hand.
+         *
+         *     `amount` is a string on purpose. A float would be read out of JSON as a
+         *     float, and 20.15 is not 20.15 in binary — the one place this product must
+         *     not lose a paise is the one a person typed.
+         */
+        CreateEntryRequest: {
+            /** Amount */
+            amount: string;
+            /** Counterparty Id */
+            counterparty_id?: string | null;
+            /** Counterparty Name */
+            counterparty_name?: string | null;
+            /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "owed_to_me" | "owed_by_me";
+            /** Due At */
+            due_at?: string | null;
+            /** Due Text */
+            due_text?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /** CreateInviteRequest */
         CreateInviteRequest: {
@@ -3094,6 +3280,80 @@ export interface components {
             /** Body */
             body: string;
         };
+        /** EntryOut */
+        EntryOut: {
+            /** Amount */
+            amount: string;
+            /** Amount Minor */
+            amount_minor: number;
+            /**
+             * Auto
+             * @default false
+             */
+            auto: boolean;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /** Counterparty Id */
+            counterparty_id?: string | null;
+            /** Counterparty Name */
+            counterparty_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "owed_to_me" | "owed_by_me";
+            /** Due At */
+            due_at?: string | null;
+            /** Due Text */
+            due_text?: string | null;
+            /** Evidence */
+            evidence?: string | null;
+            /** Id */
+            id: string;
+            /** Note */
+            note?: string | null;
+            /** Outstanding */
+            outstanding: string;
+            /** Outstanding Minor */
+            outstanding_minor: number;
+            /** Paid Minor */
+            paid_minor: number;
+            /**
+             * Payments
+             * @default []
+             */
+            payments: components["schemas"]["PaymentOut"][];
+            /** Settled At */
+            settled_at?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /** Source Kind */
+            source_kind: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "open" | "settled" | "void";
+            /**
+             * Undoable
+             * @default false
+             */
+            undoable: boolean;
+        };
+        /** EntryResponse */
+        EntryResponse: {
+            entry: components["schemas"]["EntryOut"];
+        };
         /**
          * FenceListResponse
          * @description What to watch. An empty list is the normal answer and means stop.
@@ -3228,6 +3488,25 @@ export interface components {
             script: string;
             /** Tag */
             tag: string;
+        };
+        /**
+         * LedgerResponse
+         * @description The tab, in one request.
+         *
+         *     Balances and entries together rather than two endpoints, because the
+         *     screen shows both at once and a ledger is small — a person with fifty open
+         *     debts has a bookkeeping problem, not a paging problem.
+         */
+        LedgerResponse: {
+            /** Balances */
+            balances: components["schemas"]["Balance"][];
+            /**
+             * Closed
+             * @default []
+             */
+            closed: components["schemas"]["EntryOut"][];
+            /** Entries */
+            entries: components["schemas"]["EntryOut"][];
         };
         /** LocationPointOut */
         LocationPointOut: {
@@ -3619,6 +3898,39 @@ export interface components {
             password: string;
             /** Token */
             token: string;
+        };
+        /** PaymentOut */
+        PaymentOut: {
+            /** Amount */
+            amount: string;
+            /** Amount Minor */
+            amount_minor: number;
+            /** Id */
+            id: string;
+            /** Note */
+            note?: string | null;
+            /**
+             * Paid At
+             * Format: date-time
+             */
+            paid_at: string;
+        };
+        /**
+         * PayRequest
+         * @description Money that moved.
+         *
+         *     `amount` absent means the whole outstanding balance, which is what
+         *     "Settle" does. One request shape for both, so settling in full is a part
+         *     payment that happens to cover everything — there is no second code path to
+         *     keep in step.
+         */
+        PayRequest: {
+            /** Amount */
+            amount?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Paid At */
+            paid_at?: string | null;
         };
         /** PlaceListResponse */
         PlaceListResponse: {
@@ -4585,6 +4897,27 @@ export interface components {
         TranslateRequest: {
             /** Target Language */
             target_language?: string | null;
+        };
+        /**
+         * UpdateEntryRequest
+         * @description Correcting one. Every field optional, so fixing the amount cannot blank
+         *     the note.
+         */
+        UpdateEntryRequest: {
+            /** Amount */
+            amount?: string | null;
+            /** Counterparty Name */
+            counterparty_name?: string | null;
+            /** Currency */
+            currency?: string | null;
+            /** Direction */
+            direction?: ("owed_to_me" | "owed_by_me") | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Due Text */
+            due_text?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /** UpdateGroupRequest */
         UpdateGroupRequest: {
@@ -6674,6 +7007,220 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LanguageListResponse"];
+                };
+            };
+        };
+    };
+    read_ledger_v1_ledger_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerResponse"];
+                };
+            };
+        };
+    };
+    create_entry_v1_ledger_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_entry_v1_ledger__entry_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_entry_v1_ledger__entry_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pay_entry_v1_ledger__entry_id__pay_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PayRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reopen_entry_v1_ledger__entry_id__reopen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    undo_entry_v1_ledger__entry_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

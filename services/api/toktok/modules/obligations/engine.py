@@ -48,15 +48,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.config import Settings
-from toktok.core import autonomy, resolver
+from toktok.core import autonomy, money, resolver
 from toktok.core import obligations as machine
 from toktok.core import reminders as reminder_rules
 from toktok.core import speakers as voices_of
 from toktok.core import task_triggers as triggers
 from toktok.core.commitments import triage
+from toktok.core.errors import ValidationError
 from toktok.db.models import (
     Conversation,
     ConversationMember,
+    LedgerEntry,
     Message,
     Obligation,
     Profile,
@@ -65,6 +67,7 @@ from toktok.db.models import (
 )
 from toktok.logging import get_logger
 from toktok.modules.assist.service import assist_is_on
+from toktok.modules.ledger.service import LedgerService
 from toktok.modules.obligations.schemas import EXTRACTION_SCHEMA, passes, system_prompt
 from toktok.modules.obligations.service import ObligationService, task_key
 from toktok.modules.reminders.service import ReminderService
@@ -640,6 +643,128 @@ class ObligationEngine:
         )
         return created
 
+    async def read_money(self, recording_id: str) -> list[LedgerEntry]:
+        """The debts a recording mentioned, as ledger entries.
+
+        Beside `read_recording` rather than inside it, because the two have
+        different failure modes and must not share one. An amount this cannot
+        parse should cost the ledger one row, not cost the meeting its action
+        items.
+
+        ## Why these are created rather than suggested
+
+        A ledger entry has no suggested state and does not need one. An
+        obligation that nobody has agreed to must not nag, which is what the
+        confirmation gate is for — but a debt does nothing on its own: it
+        sits in one person's own ledger, never appears on the counterparty's
+        side and never notifies them. So the confirmation is the notification
+        that announces it, with an undo on the tap, which is the design
+        agreed in the assessment: zero friction, and no ledger quietly
+        accumulating things nobody agreed to.
+
+        The bar is `autonomy.ACT_ON_MONEY` and it is higher than the one for
+        tasks. "X should give me 2,000" said sarcastically, or misheard from
+        "two minutes", is the failure being guarded against.
+
+        ## Chasing
+
+        A debt with a date on it also becomes an obligation, so the proven
+        sweep nudges about it instead of a second reminder path being written
+        for money. "Hari owes you ₹2,000 by Friday" is a thing to chase, and
+        a thing to chase is an obligation — that is what the one table is
+        for. A debt with no date is recorded and not chased, because there is
+        nothing to be late for.
+        """
+        recording = await self.db.get(Recording, recording_id)
+        if recording is None or recording.status != "ready":
+            return []
+
+        said = [item for item in (recording.money or []) if isinstance(item, dict)]
+        if not said:
+            return []
+
+        candidates = await self._known_to(recording.owner_id)
+        owner = await self.db.get(User, recording.owner_id)
+        zone = (owner.timezone if owner else None) or "Asia/Kolkata"
+        ledger = LedgerService(self.db)
+        created: list[LedgerEntry] = []
+
+        for index, item in enumerate(said):
+            confidence = _confidence_of(item)
+            if not autonomy.acts_on_money(confidence):
+                # Dropped rather than kept as a suggestion. A ledger with a
+                # pending tray is a ledger nobody reconciles, and the
+                # transcript is still on screen for anybody who wants to add
+                # the row themselves.
+                log.info(
+                    "ledger.below_bar",
+                    recording_id=recording_id,
+                    confidence=round(confidence, 3),
+                )
+                continue
+
+            named = str(item.get("who") or "").strip()
+            matched = await self._by_name(named, among=candidates) if named else ""
+            try:
+                entry = await ledger.create(
+                    owner_id=recording.owner_id,
+                    direction=str(item.get("direction") or ""),
+                    amount=item.get("amount"),
+                    currency=item.get("currency") or "INR",
+                    counterparty_id=matched or None,
+                    # The name as said, always — it is what the row reads as,
+                    # and most counterparties are not accounts.
+                    counterparty_name=named or None,
+                    note=_text_or_none(item.get("note")),
+                    due_at=_parse(item.get("due_at"), zone=zone),
+                    due_text=_text_or_none(item.get("due")),
+                    source_kind="recording",
+                    # Per item, not per recording: one meeting can mention two
+                    # debts, and they must dedupe apart.
+                    source_id=f"{recording_id}:{index}",
+                    evidence=_text_or_none(item.get("note")) or named,
+                    confidence=confidence,
+                    auto=True,
+                )
+            except ValidationError as exc:
+                # One unreadable debt costs one row. The service refuses
+                # amounts, currencies and directions it cannot make sense of,
+                # and that refusal is the feature — see `core/money.py`.
+                log.info("ledger.unreadable", recording_id=recording_id, reason=str(exc))
+                continue
+            if entry is None:
+                continue
+            created.append(entry)
+
+            if entry.due_at is not None:
+                # Chased through the one table that knows how, rather than a
+                # second nudge path for money. Suggested, like everything else
+                # a model found with a deadline attached: the entry itself is
+                # the automatic part, and being nagged is a separate
+                # imposition.
+                await self.service.create(
+                    kind="promise" if entry.direction == money.OWED_BY_ME else "assignment",
+                    owner_id=recording.owner_id,
+                    assigner_id=None,
+                    task=_chase_text(entry),
+                    source_kind="ledger",
+                    source_id=entry.id,
+                    deadline_at=entry.due_at,
+                    deadline_text=entry.due_text,
+                    timezone=zone,
+                    evidence=entry.evidence,
+                    confidence=confidence,
+                    suggested=True,
+                )
+
+        log.info(
+            "ledger.from_recording",
+            recording_id=recording_id,
+            mentioned=len(said),
+            created=len(created),
+        )
+        return created
+
     async def reattribute(self, recording_id: str) -> Reattribution:
         """Re-decide who the tasks from this recording belong to.
 
@@ -1188,6 +1313,21 @@ def _is_self(named: str) -> bool:
     could resolve.
     """
     return " ".join(named.split()).casefold() in voices_of.SELF_WORDS
+
+
+def _chase_text(entry: LedgerEntry) -> str:
+    """What the task about a debt is called.
+
+    Written here rather than on the device for the reason every other line
+    like it is: the phrasing of a direction is the thing that is easy to get
+    backwards, and one wrong rendering of "you owe Hari" is a person chasing
+    somebody for money they themselves owe.
+    """
+    shown = money.format_amount(entry.amount_minor, entry.currency)
+    who = entry.counterparty_text or "someone"
+    if entry.direction == money.OWED_BY_ME:
+        return f"Pay {who} {shown}"
+    return f"Collect {shown} from {who}"
 
 
 def _confidence_of(item: dict[str, Any]) -> float:

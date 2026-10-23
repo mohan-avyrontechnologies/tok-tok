@@ -105,6 +105,54 @@ def acts_without_asking(
         return False
 
 
+#: How sure a *money* reading has to be before a ledger entry is created.
+#:
+#: Higher than the bar for tasks, and the asymmetry is the argument. A task
+#: nobody wanted is an annoyance somebody dismisses. A debt nobody agreed to
+#: is an argument with a friend, and the app would be the thing that started
+#: it — "X should give me 2,000" said sarcastically, or misheard from "two
+#: minutes", is a row that makes the whole ledger untrustworthy rather than
+#: one row to delete.
+#:
+#: It is not a refusal to act, though. The agreed design is that the
+#: notification carries the confirmation — "Noted: X owes you ₹2,000 · tap to
+#: undo" — which keeps money entries frictionless without a ledger that
+#: quietly accumulates. What this number does is decide how often that
+#: notification is wrong.
+ACT_ON_MONEY = 0.95
+
+
+def acts_on_money(confidence: float) -> bool:
+    """Whether to record a debt without asking first.
+
+    No importance and no ownership test, unlike `acts_without_asking`: a
+    ledger entry is one-sided — it lives in one person's ledger, never
+    appears on the counterparty's side and never notifies them — so there is
+    nobody else for a wrong row to reach. That is also precisely why the bar
+    is a number and not a refusal: the only person who can be wronged here is
+    the one holding the phone, and they have an undo.
+    """
+    try:
+        return float(confidence) >= ACT_ON_MONEY
+    except (TypeError, ValueError):
+        return False
+
+
+def can_undo_money(*, auto_created: bool, state: str, payments: int) -> bool:
+    """Whether "undo" is still the honest word for removing a ledger entry.
+
+    The same shape as `can_undo` and one condition different, because what
+    counts as the entry "doing something" is different. A task has acted once
+    it has interrupted somebody; a debt has acted once money has moved against
+    it. Somebody who has recorded a part payment has engaged with the row, and
+    removing it under the word "undo" would throw their payment away too.
+
+    Anything settled or already voided is likewise out: in both cases the
+    person has made the decision this would be reversing.
+    """
+    return auto_created and state == "open" and payments <= 0
+
+
 #: States an auto-created task can be in at birth.
 #:
 #: `waiting_for_response` is deliberately absent: that is the state an

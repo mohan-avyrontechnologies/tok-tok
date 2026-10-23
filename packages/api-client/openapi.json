@@ -869,6 +869,51 @@
         "title": "AvatarUploadTicket",
         "type": "object"
       },
+      "Balance": {
+        "description": "What one person and the reader owe each other, in one currency.\n\nNetted within a currency, because \"you owe me 500 and I owe you 200\" is\none fact about one relationship and showing it as two rows makes the\nreader do the subtraction. Never netted *across* currencies — see the\nmodule docstring.",
+        "properties": {
+          "counterparty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Id"
+          },
+          "counterparty_name": {
+            "title": "Counterparty Name",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "net_minor": {
+            "title": "Net Minor",
+            "type": "integer"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "counterparty_name",
+          "currency",
+          "net_minor",
+          "summary",
+          "entries"
+        ],
+        "title": "Balance",
+        "type": "object"
+      },
       "Body_transcribe_v1_ai_transcribe_post": {
         "properties": {
           "audio": {
@@ -1347,6 +1392,99 @@
           "assist_enabled"
         ],
         "title": "ConversationSummary",
+        "type": "object"
+      },
+      "CreateEntryRequest": {
+        "additionalProperties": false,
+        "description": "Writing one down by hand.\n\n`amount` is a string on purpose. A float would be read out of JSON as a\nfloat, and 20.15 is not 20.15 in binary — the one place this product must\nnot lose a paise is the one a person typed.",
+        "properties": {
+          "amount": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Amount",
+            "type": "string"
+          },
+          "counterparty_id": {
+            "anyOf": [
+              {
+                "maxLength": 26,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Id"
+          },
+          "counterparty_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Name"
+          },
+          "currency": {
+            "default": "INR",
+            "maxLength": 8,
+            "minLength": 3,
+            "title": "Currency",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "owed_to_me",
+              "owed_by_me"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "due_text": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Text"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "direction",
+          "amount"
+        ],
+        "title": "CreateEntryRequest",
         "type": "object"
       },
       "CreateInviteRequest": {
@@ -1938,6 +2076,198 @@
         "title": "EditMessageRequest",
         "type": "object"
       },
+      "EntryOut": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          },
+          "auto": {
+            "default": false,
+            "title": "Auto",
+            "type": "boolean"
+          },
+          "confidence": {
+            "default": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "counterparty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Id"
+          },
+          "counterparty_name": {
+            "title": "Counterparty Name",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "owed_to_me",
+              "owed_by_me"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "due_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Text"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "outstanding": {
+            "title": "Outstanding",
+            "type": "string"
+          },
+          "outstanding_minor": {
+            "title": "Outstanding Minor",
+            "type": "integer"
+          },
+          "paid_minor": {
+            "title": "Paid Minor",
+            "type": "integer"
+          },
+          "payments": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PaymentOut"
+            },
+            "title": "Payments",
+            "type": "array"
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled At"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_kind": {
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "settled",
+              "void"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "undoable": {
+            "default": false,
+            "title": "Undoable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "direction",
+          "counterparty_name",
+          "amount_minor",
+          "currency",
+          "amount",
+          "outstanding_minor",
+          "outstanding",
+          "paid_minor",
+          "state",
+          "source_kind",
+          "created_at"
+        ],
+        "title": "EntryOut",
+        "type": "object"
+      },
+      "EntryResponse": {
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/EntryOut"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "title": "EntryResponse",
+        "type": "object"
+      },
       "FenceListResponse": {
         "description": "What to watch. An empty list is the normal answer and means stop.",
         "properties": {
@@ -2211,6 +2541,39 @@
           "rtl"
         ],
         "title": "LanguageOut",
+        "type": "object"
+      },
+      "LedgerResponse": {
+        "description": "The tab, in one request.\n\nBalances and entries together rather than two endpoints, because the\nscreen shows both at once and a ledger is small — a person with fifty open\ndebts has a bookkeeping problem, not a paging problem.",
+        "properties": {
+          "balances": {
+            "items": {
+              "$ref": "#/components/schemas/Balance"
+            },
+            "title": "Balances",
+            "type": "array"
+          },
+          "closed": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EntryOut"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/EntryOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "balances",
+          "entries"
+        ],
+        "title": "LedgerResponse",
         "type": "object"
       },
       "LocationPointOut": {
@@ -3297,6 +3660,91 @@
           "password"
         ],
         "title": "PasswordResetRequest",
+        "type": "object"
+      },
+      "PayRequest": {
+        "additionalProperties": false,
+        "description": "Money that moved.\n\n`amount` absent means the whole outstanding balance, which is what\n\"Settle\" does. One request shape for both, so settling in full is a part\npayment that happens to cover everything — there is no second code path to\nkeep in step.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "paid_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid At"
+          }
+        },
+        "title": "PayRequest",
+        "type": "object"
+      },
+      "PaymentOut": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "paid_at": {
+            "format": "date-time",
+            "title": "Paid At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "amount_minor",
+          "amount",
+          "paid_at"
+        ],
+        "title": "PaymentOut",
         "type": "object"
       },
       "PlaceListResponse": {
@@ -5466,6 +5914,103 @@
           "translated"
         ],
         "title": "TranslatedMessage",
+        "type": "object"
+      },
+      "UpdateEntryRequest": {
+        "additionalProperties": false,
+        "description": "Correcting one. Every field optional, so fixing the amount cannot blank\nthe note.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "counterparty_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Name"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "maxLength": 8,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owed_to_me",
+                  "owed_by_me"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "due_text": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Text"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "title": "UpdateEntryRequest",
         "type": "object"
       },
       "UpdateGroupRequest": {
@@ -9248,6 +9793,334 @@
         "summary": "Languages this deployment supports",
         "tags": [
           "speech"
+        ]
+      }
+    },
+    "/v1/ledger": {
+      "get": {
+        "description": "Balances and entries in one request.\n\nBoth at once because the screen shows both, and a ledger is small: a\nperson with fifty open debts has a bookkeeping problem rather than a\npaging problem. The balances are computed here rather than on the device\nbecause netting is arithmetic on money and the phrasing of a negative\nbalance — \"you owe Hari\" versus \"Hari owes you\" — is the one thing about\nit that is easy to get backwards.",
+        "operationId": "read_ledger_v1_ledger_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Who owes whom",
+        "tags": [
+          "ledger"
+        ]
+      },
+      "post": {
+        "description": "By hand, for everything the product did not hear.\n\nNot marked automatic, which is what keeps Undo off it: this person typed\nit, and the word for reversing their own typing is delete.",
+        "operationId": "create_entry_v1_ledger_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Write one down",
+        "tags": [
+          "ledger"
+        ]
+      }
+    },
+    "/v1/ledger/{entry_id}": {
+      "delete": {
+        "operationId": "delete_entry_v1_ledger__entry_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete one",
+        "tags": [
+          "ledger"
+        ]
+      },
+      "patch": {
+        "operationId": "update_entry_v1_ledger__entry_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Correct one",
+        "tags": [
+          "ledger"
+        ]
+      }
+    },
+    "/v1/ledger/{entry_id}/pay": {
+      "post": {
+        "description": "A payment, or the whole thing.\n\nOne endpoint for \"Settle\" and for \"they gave me five hundred of it\",\nbecause settling in full is a payment that happens to cover everything.\nTwo endpoints would be two places that decide when an entry closes.\n\nThe body is optional so that Settle is a tap with nothing attached — the\nlesson from `confirm`, which promised that in its docstring and required a\nbody for months.",
+        "operationId": "pay_entry_v1_ledger__entry_id__pay_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PayRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Money moved",
+        "tags": [
+          "ledger"
+        ]
+      }
+    },
+    "/v1/ledger/{entry_id}/reopen": {
+      "post": {
+        "description": "Undo a settlement, keeping the payments.\n\nThe payments are facts about money that moved; the state is a summary of\nthem. Reopening must not throw the facts away.",
+        "operationId": "reopen_entry_v1_ledger__entry_id__reopen_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Not settled after all",
+        "tags": [
+          "ledger"
+        ]
+      }
+    },
+    "/v1/ledger/{entry_id}/undo": {
+      "post": {
+        "description": "Remove a debt the product recorded on its own.\n\nThis is the half that makes automatic money entries defensible. The\nnotification that announced the entry is the confirmation — \"Noted: Hari\nowes you ₹2,000 · tap to undo\" — and this is what the tap reaches.\n\nMarks it `void` rather than deleting, so a retried job cannot recreate the\nentry somebody has just dismissed, and so \"what did the assistant get\nwrong\" stays countable.",
+        "operationId": "undo_entry_v1_ledger__entry_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "I did not agree to that",
+        "tags": [
+          "ledger"
         ]
       }
     },

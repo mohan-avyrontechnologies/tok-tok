@@ -10,7 +10,14 @@ from __future__ import annotations
 
 import pytest
 
-from toktok.core.autonomy import ACT_WITHOUT_ASKING, acts_without_asking, can_undo
+from toktok.core.autonomy import (
+    ACT_ON_MONEY,
+    ACT_WITHOUT_ASKING,
+    acts_on_money,
+    acts_without_asking,
+    can_undo,
+    can_undo_money,
+)
 
 
 class TestActingWithoutAsking:
@@ -103,3 +110,49 @@ class TestWhetherUndoIsStillTheWord:
         # Nothing happened to undo. A suggestion is dismissed, which is a
         # different word for a different thing, and it already has a button.
         assert can_undo(auto_created=False, state="suggested", reminder_count=0) is False
+
+
+class TestMoneyIsHeldToAHigherBar:
+    """The asymmetry that sets the number.
+
+    A task nobody wanted is an annoyance somebody dismisses. A debt nobody
+    agreed to is an argument with a friend, and the app would be the thing
+    that started it.
+    """
+
+    def test_it_is_stricter_than_the_bar_for_tasks(self) -> None:
+        # Asserted as a relationship rather than two literals, so lowering
+        # the money bar to the task bar cannot pass unnoticed.
+        assert ACT_ON_MONEY > ACT_WITHOUT_ASKING
+
+    def test_a_reading_good_enough_for_a_task_is_not_good_enough_for_a_debt(self) -> None:
+        assert acts_without_asking(confidence=0.91) is True
+        assert acts_on_money(0.91) is False
+
+    def test_a_plainly_stated_amount_is_recorded(self) -> None:
+        assert acts_on_money(0.97) is True
+
+    @pytest.mark.parametrize("confidence", [None, "", "high", float("nan"), 0.0])
+    def test_anything_unreadable_asks(self, confidence: object) -> None:
+        assert acts_on_money(confidence) is False  # type: ignore[arg-type]
+
+
+class TestUndoingADebt:
+    def test_a_fresh_automatic_entry_can_be_undone(self) -> None:
+        assert can_undo_money(auto_created=True, state="open", payments=0) is True
+
+    def test_an_entry_somebody_wrote_themselves_cannot(self) -> None:
+        assert can_undo_money(auto_created=False, state="open", payments=0) is False
+
+    def test_an_entry_money_has_moved_against_cannot(self) -> None:
+        """The condition that differs from the task rule, and why.
+
+        A task has acted once it has interrupted somebody. A debt has acted
+        once money has moved against it — and removing the entry under the
+        word "undo" would throw the person's recorded payment away with it.
+        """
+        assert can_undo_money(auto_created=True, state="open", payments=1) is False
+
+    @pytest.mark.parametrize("state", ["settled", "void"])
+    def test_a_decision_already_made_is_not_undone(self, state: str) -> None:
+        assert can_undo_money(auto_created=True, state=state, payments=0) is False

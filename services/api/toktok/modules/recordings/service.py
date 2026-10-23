@@ -232,6 +232,98 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                 "took on — but a request with no deadline is still a request."
             ),
         },
+        "money": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "who": {
+                        "type": "string",
+                        "description": (
+                            "The other person, as named in the recording. "
+                            "Not the person reading the summary — this is "
+                            "always who the money is with."
+                        ),
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["owed_to_me", "owed_by_me"],
+                        "description": (
+                            "'owed_to_me' when the reader is owed the money "
+                            "— they lent it, or somebody promised to pay "
+                            "them. 'owed_by_me' when the reader owes it. "
+                            "Getting this backwards is the worst mistake "
+                            "available here: it asks somebody for money they "
+                            "are in fact owed. If the recording does not "
+                            "make the direction clear, leave the whole entry "
+                            "out."
+                        ),
+                    },
+                    "amount": {
+                        "type": "string",
+                        "description": (
+                            "The number only, as digits: '2000', '1500.50'. "
+                            "Write out words — 'two thousand' is '2000', "
+                            "'two lakh' is '200000'. No symbols and no "
+                            "commas."
+                        ),
+                    },
+                    "currency": {
+                        "type": "string",
+                        "description": (
+                            "The ISO code: 'INR' for rupees, 'USD' for "
+                            "dollars. Use 'INR' when somebody says rupees, "
+                            "or when an Indian conversation names a bare "
+                            "number of money without saying the unit."
+                        ),
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": (
+                            "What the money was for, in a few words, in the "
+                            "words that were used: 'for the tickets'."
+                        ),
+                    },
+                    "due": {
+                        "type": "string",
+                        "description": (
+                            "When it is to be paid, as said: 'by Friday'. Omit when nobody said."
+                        ),
+                    },
+                    "due_at": {
+                        "type": "string",
+                        "description": (
+                            "The same moment as an ISO 8601 instant, when the recording named one."
+                        ),
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "How plainly the recording states this debt, 0 "
+                            "to 1. Money is recorded without asking the "
+                            "person first, so this number decides whether a "
+                            "sentence becomes a row in their ledger. Use "
+                            "0.95 or above only when the amount, the "
+                            "direction and the person are all unambiguous — "
+                            "'I will give you 2000 on Friday'. Use less for "
+                            "anything joking, hypothetical, reported "
+                            "second-hand, or where the number might have "
+                            "been something other than money. A wrong debt "
+                            "is worse than a missing one."
+                        ),
+                    },
+                },
+                "required": ["who", "direction", "amount"],
+            },
+            "description": (
+                "Money owed in either direction, one entry per debt. Only "
+                "what was actually agreed or stated — not prices discussed, "
+                "not costs mentioned, not amounts somebody wondered about. "
+                "An empty list is the normal answer."
+            ),
+        },
         "spoken_language": {
             "type": "string",
             "description": (
@@ -581,6 +673,11 @@ class RecordingService:
         recording.action_items = [
             item for item in (data.get("action_items") or []) if isinstance(item, dict)
         ]
+        # Kept as the model gave them. Nothing here decides whether a debt is
+        # real — `ObligationEngine.read_recording` does that through
+        # `core/money.py`, and an amount this cannot parse must not be able to
+        # fail a transcription that otherwise succeeded.
+        recording.money = [item for item in (data.get("money") or []) if isinstance(item, dict)]
         # What was actually spoken, which is not the same question as which
         # language the reading is in.
         #
