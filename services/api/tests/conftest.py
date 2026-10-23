@@ -72,11 +72,80 @@ def _redirect_to_a_test_database() -> str:
         if not name.endswith("_test"):
             url = urlunsplit(split._replace(path=f"/{name}_test"))
 
+    url = _per_worker(url)
     os.environ["TOKTOK_DATABASE_URL"] = url
     return url
 
 
+def _worker_id() -> str | None:
+    """Which parallel worker this process is, or None when running alone.
+
+    xdist sets this in each worker's environment before conftest is imported,
+    which is the only reason the split below can happen at import time.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    return worker if worker and worker != "master" else None
+
+
+def _per_worker(url: str) -> str:
+    """One database per parallel worker, named so the guard still recognises it.
+
+    The suite truncates every table before each test. Two workers sharing one
+    database would therefore delete each other's rows mid-test, which is the
+    exact failure this suite has already been bitten by twice — a 201 for a
+    row that is not there afterwards, failing in a different place each run.
+    So parallelism has to mean separate databases, not a shared one with
+    careful tests.
+
+    The worker id goes *before* the suffix — `toktok_gw0_test`, not
+    `toktok_test_gw0` — because `_is_test_database` refuses to truncate
+    anything whose name does not end in `_test`. Named the other way round
+    every worker would stop on that guard, which is the guard working
+    correctly and would look like the parallel run being broken.
+
+    Each database is created and migrated on demand by `_test_database`
+    below, so nothing has to be set up by hand.
+    """
+    worker = _worker_id()
+    if worker is None:
+        return url
+    split = urlsplit(url)
+    name = split.path.lstrip("/")
+    base = name.removesuffix("_test")
+    return urlunsplit(split._replace(path=f"/{base}_{worker}_test"))
+
+
+def _isolate_redis_for_this_worker() -> None:
+    """A Redis database index of this worker's own.
+
+    Redis holds rate-limit counters, the worker heartbeat and the socket.io
+    backplane, and `clean_state` deletes all three between tests. Shared
+    across workers that is the same cross-deletion problem as the Postgres
+    one: one worker clearing `ratelimit:*` mid-test hands another worker a
+    fresh allowance halfway through the test that was proving the limit
+    works.
+
+    Numbered databases rather than key prefixes because the code under test
+    builds its own keys and must not have to know it is being tested. Redis
+    ships with sixteen, index 0 is left to whatever the developer is running,
+    so fifteen workers is the ceiling — far above the `cpu_count - 2` that
+    `-n auto` actually asks for.
+    """
+    worker = _worker_id()
+    if worker is None:
+        return
+    index = int(worker.removeprefix("gw")) + 1
+    if index > 15:
+        raise RuntimeError(
+            f"{worker} has no Redis database to itself: Redis has sixteen and "
+            "index 0 is left for development. Run with at most -n 15."
+        )
+    split = urlsplit(os.environ.get("TOKTOK_REDIS_URL") or str(Settings().redis_url))
+    os.environ["TOKTOK_REDIS_URL"] = urlunsplit(split._replace(path=f"/{index}"))
+
+
 TEST_DATABASE_URL = _redirect_to_a_test_database()
+_isolate_redis_for_this_worker()
 
 # Anything that read the settings while this module was being imported saw the
 # developer's database. Nothing should have, but clearing costs nothing and

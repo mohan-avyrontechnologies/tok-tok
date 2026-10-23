@@ -19,6 +19,13 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "pytest-cov>=6.0",
+    # Parallel runs. Not in `addopts`, deliberately — serial is what you want
+    # when reading a failure, and `-n 8 --dist loadfile` is what you want when
+    # verifying the whole suite. See `conftest._per_worker`: each worker gets
+    # its own database and its own Redis index, because the suite truncates
+    # every table between tests and workers sharing one would delete each
+    # other's rows mid-test.
+    "pytest-xdist>=3.6",
     "httpx>=0.28",
     "asgi-lifespan>=2.1",
 ]
