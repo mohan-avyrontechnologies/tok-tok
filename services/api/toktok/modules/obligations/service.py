@@ -31,6 +31,7 @@ from typing import cast
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from toktok.core import autonomy
 from toktok.core import obligations as machine
 from toktok.core import task_triggers as triggers
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
@@ -130,6 +131,18 @@ class ObligationService:
         # from `engine`. False is for a task somebody typed themselves, where
         # asking them to confirm what they just wrote would be absurd.
         suggested: bool = False,
+        # Whether nobody was asked about this.
+        #
+        # Separate from `suggested` rather than derived from it, because the
+        # two say different things and only one of them is about who decided.
+        # A task somebody typed is also not `suggested`, and offering to
+        # "undo" their own typing would be wrong about whose action it was.
+        #
+        # Ignored when `suggested` is true: a suggestion has not been created
+        # automatically, it has been *proposed*, and nothing has happened
+        # that could be undone. Enforced below so the contradiction cannot
+        # be stored.
+        auto: bool = False,
         now: dt.datetime | None = None,
     ) -> Obligation | None:
         """One obligation, or `None` if this source already made one for them.
@@ -194,6 +207,8 @@ class ObligationService:
             place_text=place_text,
             place_id=place_id,
             trigger=triggers.trigger_of(trigger),
+            # See the parameter: a suggestion is proposed, not performed.
+            auto_created_at=now if (auto and not suggested) else None,
         )
         plan = machine.schedule_for(
             state=state,
@@ -591,6 +606,41 @@ class ObligationService:
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
         if obligation.state != "suggested":
             raise ValidationError("That is not a suggestion.")
+        return await self.apply(obligation, "dismissed", actor="person", actor_id=user_id)
+
+    async def undo(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """Reverse a task nobody asked for.
+
+        The other half of acting without asking, and the half that makes it
+        safe. A task created because a model was confident is a claim about
+        what somebody said, and the person is the only one who can say the
+        claim is wrong — so the cost of being wrong has to be one tap, every
+        time, with no dialog and no explaining.
+
+        Lands on `dismissed` rather than `cancelled`. Those answer different
+        questions — work called off versus work never agreed to — and an
+        automatic task the person never wanted belongs squarely in the
+        second. It also keeps "what did the assistant get wrong" countable,
+        which is the number worth watching as the thresholds move.
+
+        Refused once the task has done anything: see
+        `core/autonomy.py::can_undo` for why "undo" stops being the honest
+        word, and for what replaces it. The message says so rather than
+        saying no, because a person tapping a button that was on screen a
+        moment ago deserves to know which of the two happened.
+
+        Only the owner. An automatic task appears on one person's list, and
+        it is theirs to keep or throw away.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.owner_id != user_id:
+            raise PermissionDeniedError("Only the person this was added for can undo it.")
+        if not autonomy.can_undo(
+            auto_created=obligation.auto_created_at is not None,
+            state=obligation.state,
+            reminder_count=obligation.reminder_count,
+        ):
+            raise ValidationError("This one is no longer new — cancel it or mark it done instead.")
         return await self.apply(obligation, "dismissed", actor="person", actor_id=user_id)
 
     async def fences(self, *, user_id: str) -> list[FenceOut]:
@@ -1001,6 +1051,17 @@ class ObligationService:
             trigger=obligation.trigger,
             place_id=obligation.place_id,
             place_text=obligation.place_text,
+            auto=obligation.auto_created_at is not None,
+            # Resolved here rather than left to the clients. Two apps working
+            # out "is undo still the word" from three fields is two chances
+            # to answer it differently, and the one that gets it wrong shows
+            # a button that 422s.
+            undoable=mine
+            and autonomy.can_undo(
+                auto_created=obligation.auto_created_at is not None,
+                state=obligation.state,
+                reminder_count=obligation.reminder_count,
+            ),
         )
 
     async def views(
@@ -1067,6 +1128,25 @@ class ObligationService:
                 # though they had something to do.
                 if item.role == "mine":
                     suggested.append(item)
+                continue
+
+            # A thing the person said was never a task appears nowhere.
+            #
+            # Not in Mine, which is what they are on the hook for — they have
+            # just said they are not. And not in Done either: Done is what
+            # happened, and `machine.DONE` is deliberately one element so
+            # that "what did I finish" cannot be answered by counting
+            # everything that stopped. The row stays in the database for the
+            # audit trail and the dedupe guard, like a deleted one.
+            #
+            # This was wrong before any of it was automatic. `dismissed` is
+            # terminal, but the filter below names two states explicitly
+            # rather than asking the machine, so a dismissed suggestion fell
+            # through into Mine and sat there as an outstanding commitment —
+            # the one thing a list of outstanding work must never contain.
+            # Undo made it impossible to miss: every undone task left a ghost
+            # of itself in the list it had just been removed from.
+            if state == "dismissed":
                 continue
 
             # Finished work goes to Done, or nowhere once it is old enough.

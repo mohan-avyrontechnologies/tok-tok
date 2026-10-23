@@ -701,6 +701,27 @@ class TestTheZoneTheOtherTestsAskIn:
         assert 10 <= there.hour <= 14
         assert there.date() == (moment + dt.timedelta(hours=1)).astimezone(there.tzinfo).date()
 
+    def test_some_of_these_names_contain_a_plus(self) -> None:
+        """Which is why callers must not interpolate them into a URL.
+
+        A query string decodes `+` as a space, so `?timezone=Etc/GMT+1`
+        arrives as `Etc/GMT 1`, fails to resolve, and the endpoint falls back
+        to the account's own zone — indistinguishable from the server
+        ignoring the parameter. It cost a test failure the same day the
+        helper was written, and only for the eleven hours of the day when the
+        computed offset comes out positive, which is how the first run
+        missed it.
+
+        Anchored here because the rule ("always pass it through `params=`")
+        is only obviously necessary once you know the names look like this.
+        """
+        names = {
+            a_zone_where_it_is_midday(dt.datetime(2026, 9, 20, hour, tzinfo=dt.UTC))
+            for hour in range(24)
+        }
+
+        assert any("+" in name for name in names)
+
     def test_it_names_a_zone_the_server_will_accept(self) -> None:
         # The string goes out as a query parameter and is resolved by the same
         # code every client's timezone goes through. A name Python knows and

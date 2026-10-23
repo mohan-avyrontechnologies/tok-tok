@@ -1663,6 +1663,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * No, I did not ask for that
+         * @description Reverse a task that appeared on its own.
+         *
+         *     The other half of acting without asking. The product may create a task
+         *     out of something somebody said, which means it may create the wrong one —
+         *     and what makes that acceptable is not a better model, it is that being
+         *     wrong costs one tap and the person can see the button.
+         *
+         *     Separate from `dismiss`, which refuses anything that is not a
+         *     `suggestion`, because the two guard different things: a suggestion has
+         *     never acted, and this has. Both land the row on `dismissed`, which keeps
+         *     "what did the assistant get wrong" one countable thing rather than two.
+         */
+        post: operations["undo_task_v1_obligations__obligation_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/clear-done": {
         parameters: {
             query?: never;
@@ -2312,6 +2342,11 @@ export interface components {
     schemas: {
         /** ActionItem */
         ActionItem: {
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
             /** Due */
             due?: string | null;
             /** Due At */
@@ -3372,6 +3407,11 @@ export interface components {
             assigner_id: string | null;
             /** Assigner Name */
             assigner_name?: string | null;
+            /**
+             * Auto
+             * @default false
+             */
+            auto: boolean;
             /** Completed At */
             completed_at: string | null;
             /** Confidence */
@@ -3435,6 +3475,11 @@ export interface components {
              * @default none
              */
             trigger: string;
+            /**
+             * Undoable
+             * @default false
+             */
+            undoable: boolean;
         };
         /**
          * ObligationViewsResponse
@@ -4729,6 +4774,11 @@ export interface components {
         ViewItem: {
             /** Asked By Text */
             asked_by_text?: string | null;
+            /**
+             * Auto
+             * @default false
+             */
+            auto: boolean;
             /** Conversation Id */
             conversation_id?: string | null;
             /** Deadline At */
@@ -4775,6 +4825,11 @@ export interface components {
              * @default none
              */
             trigger: string;
+            /**
+             * Undoable
+             * @default false
+             */
+            undoable: boolean;
         };
         /** VoiceNoteInput */
         VoiceNoteInput: {
@@ -7507,6 +7562,37 @@ export interface operations {
                 "application/json": components["schemas"]["SnoozeRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    undo_task_v1_obligations__obligation_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

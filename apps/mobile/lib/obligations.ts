@@ -30,6 +30,19 @@ export type ObligationAction =
   | 'confirm'
   | 'dismiss'
   /**
+   * No, I did not ask for that.
+   *
+   * Distinct from `dismiss`, which is the answer to a suggestion, and from
+   * `cancel`, which is work called off. This one reverses something the
+   * product did on its own — and it is what makes acting without asking
+   * acceptable, so it has to be one tap with no dialog.
+   *
+   * Offered only while `item.undoable`, which the server decides. The client
+   * does not work that out from the state: two apps computing it is two
+   * chances to show a button that 422s.
+   */
+  | 'undo'
+  /**
    * Off the list for good.
    *
    * Distinct from `cancel`, which is a state and stays visible under Done.
@@ -148,7 +161,7 @@ export function useObligations(): ObligationFlow {
           // these two cannot reach the branch below. Refused rather than
           // mapped onto something: silently completing a reminder because a
           // confirm button was wired to the wrong row would be worse.
-          if (action === 'confirm' || action === 'dismiss') return;
+          if (action === 'confirm' || action === 'dismiss' || action === 'undo') return;
 
           // Still the reminders API: this row came from that table and the
           // old path still owns it. Snooze is not offered on these rows, so
@@ -182,6 +195,8 @@ export function useObligations(): ObligationFlow {
                 ? await api.POST('/v1/obligations/{obligation_id}/delete', target)
                 : action === 'dismiss'
                   ? await api.POST('/v1/obligations/{obligation_id}/dismiss', target)
+                  : action === 'undo'
+                    ? await api.POST('/v1/obligations/{obligation_id}/undo', target)
                   : action === 'complete'
                     ? await api.POST('/v1/obligations/{obligation_id}/complete', target)
                     : action === 'cancel'

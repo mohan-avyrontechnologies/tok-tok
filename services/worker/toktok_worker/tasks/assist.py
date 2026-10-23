@@ -25,6 +25,7 @@ from toktok.modules.assist.service import AssistService
 from toktok.modules.obligations.engine import ObligationEngine
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.registry import get_llm_provider
+from toktok_worker.tasks.obligations import announce_added
 
 log = get_logger(__name__)
 
@@ -64,37 +65,54 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
             failure = type(exc).__name__
             log.warning("assist.read_failed", message_id=message_id, error=failure)
 
-        # Phase 1: the new engine reads the same message, writes obligations,
-        # and notifies nobody. Deliberately after the old path and in its own
-        # try — the reminders people are already relying on must not start
-        # failing because the engine being compared against them has a bad
-        # day.
+        # The new engine reads the same message and writes obligations.
+        # Deliberately after the old path and in its own try — the reminders
+        # people are already relying on must not start failing because the
+        # engine being compared against them has a bad day.
+        #
+        # It used to notify nobody, which was the right way to start a second
+        # engine running beside a live one and the wrong way to leave it: the
+        # first a person heard of a task it had created was the reminder
+        # firing. `announce_added` below is that half, and it runs outside
+        # this session for the reason the sweep's delivery does.
         obligations: list[str] = []
+        added: list[str] = []
         try:
-            obligations = [
-                row.state
-                for row in await ObligationEngine(db, get_llm_provider()).read_message(message_id)
-            ]
+            rows = await ObligationEngine(db, get_llm_provider()).read_message(message_id)
+            # Both read inside the session: these instances are detached once
+            # it closes.
+            obligations = [row.state for row in rows]
+            added = [row.id for row in rows]
         except Exception as exc:
             log.warning("obligation.read_failed", message_id=message_id, error=type(exc).__name__)
 
         if failure is not None:
-            return {
+            result: dict[str, Any] = {
                 "read": False,
                 "closed": closed,
                 "error": failure,
                 "obligations": obligations,
             }
-        if intent is None:
-            return {
+        elif intent is None:
+            result = {
                 "read": False,
                 "closed": closed,
                 "reason": "not a candidate",
                 "obligations": obligations,
             }
-        return {
-            "read": True,
-            "closed": closed,
-            "kind": intent.kind,
-            "obligations": obligations,
-        }
+        else:
+            result = {
+                "read": True,
+                "closed": closed,
+                "kind": intent.kind,
+                "obligations": obligations,
+            }
+
+    # Outside the session on purpose, and outside every early return — which
+    # is why the three results above became one variable. A task was created
+    # whether or not the old assist path read the message successfully, and
+    # the person has to be told either way: a silent creation is the thing
+    # this exists to stop, and "we were busy failing at something else" is
+    # not a reason it would be acceptable.
+    announced = await announce_added(ctx, added)
+    return {**result, **announced}

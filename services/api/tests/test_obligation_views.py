@@ -149,9 +149,12 @@ async def views_for(client: AsyncClient, session: dict[str, Any]) -> dict[str, A
     # account's own zone — and failed that way during a suite run that
     # crossed midnight, looking exactly like a regression. See
     # `a_zone_where_it_is_midday`.
-    zone = a_zone_where_it_is_midday()
     response = await client.get(
-        f"/v1/obligations/views?timezone={zone}", headers=auth_headers(session)
+        "/v1/obligations/views",
+        # Through `params=`: half of these zone names contain a `+`, which a
+        # query string decodes as a space. See `a_zone_where_the_local_hour_is`.
+        params={"timezone": a_zone_where_it_is_midday()},
+        headers=auth_headers(session),
     )
     assert response.status_code == 200, response.text
     return response.json()  # type: ignore[no-any-return]

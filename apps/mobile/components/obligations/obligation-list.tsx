@@ -152,7 +152,18 @@ function ObligationRow({
   // a button that cannot do anything, and Done is the view most of these
   // live in.
   const finished = item.state === 'completed' || item.state === 'cancelled';
-  const detail = [item.state_label, deadlineLabel(item.deadline_at), partyLabel(item)]
+  const detail = [
+    item.state_label,
+    deadlineLabel(item.deadline_at),
+    partyLabel(item),
+    // Where it came from, when nobody made it.
+    //
+    // A task somebody does not remember creating is the thing that makes an
+    // assistant feel out of control, and the answer is not a better model —
+    // it is the row saying so. Last in the line because the task and its
+    // deadline are what somebody is reading for.
+    item.auto ? 'Added automatically' : null,
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -212,6 +223,16 @@ function ObligationRow({
           Deleting a finished task is tidying, not destruction — most of what
           this button is for is a Done list nobody wants to read any more. */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space[2] }}>
+        {/* First, and only while the server says it still means something.
+            A task that appeared on its own is the one a person is most
+            likely to be reaching for, and "Undo" has to be the easiest
+            thing on the row rather than something found among four verbs.
+
+            It disappears once the task has reminded anybody — by then they
+            have seen it, and Cancel is the honest word. The server decides
+            that, and it refuses the call too, so a client one version behind
+            cannot undo something from last week. */}
+        {item.undoable && <RowAction label="Undo" onPress={() => void onAct('undo')} />}
         {!finished && <RowAction label="Done" onPress={() => void onAct('complete')} />}
         {!finished && item.source === 'obligation' && (
           <RowAction label="Snooze" onPress={() => void onAct('snooze')} />

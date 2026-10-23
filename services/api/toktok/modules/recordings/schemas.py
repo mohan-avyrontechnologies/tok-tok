@@ -45,6 +45,13 @@ class ActionItem(BaseModel):
     # the first thing somebody wants to know when three people took something
     # on. Defaulted false: an item nobody attributed is not the reader's.
     for_me: bool = False
+    #: How plainly the recording states this, 0 to 1.
+    #:
+    #: On the wire because it is why one item became a task and the one
+    #: underneath it became a suggestion, and a person asking "why is this on
+    #: my list" is asking about this number. Zero when the model did not say,
+    #: which is also every recording read before the field existed.
+    confidence: float = 0.0
 
 
 class SpeakerOut(BaseModel):

@@ -3,6 +3,11 @@
     "schemas": {
       "ActionItem": {
         "properties": {
+          "confidence": {
+            "default": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
           "due": {
             "anyOf": [
               {
@@ -2766,6 +2771,11 @@
             ],
             "title": "Assigner Name"
           },
+          "auto": {
+            "default": false,
+            "title": "Auto",
+            "type": "boolean"
+          },
           "completed_at": {
             "anyOf": [
               {
@@ -2943,6 +2953,11 @@
             "default": "none",
             "title": "Trigger",
             "type": "string"
+          },
+          "undoable": {
+            "default": false,
+            "title": "Undoable",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6120,6 +6135,11 @@
             ],
             "title": "Asked By Text"
           },
+          "auto": {
+            "default": false,
+            "title": "Auto",
+            "type": "boolean"
+          },
           "conversation_id": {
             "anyOf": [
               {
@@ -6262,6 +6282,11 @@
             "default": "none",
             "title": "Trigger",
             "type": "string"
+          },
+          "undoable": {
+            "default": false,
+            "title": "Undoable",
+            "type": "boolean"
           }
         },
         "required": [
@@ -10866,6 +10891,54 @@
           }
         ],
         "summary": "Not right now",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/undo": {
+      "post": {
+        "description": "Reverse a task that appeared on its own.\n\nThe other half of acting without asking. The product may create a task\nout of something somebody said, which means it may create the wrong one —\nand what makes that acceptable is not a better model, it is that being\nwrong costs one tap and the person can see the button.\n\nSeparate from `dismiss`, which refuses anything that is not a\n`suggestion`, because the two guard different things: a suggestion has\nnever acted, and this has. Both land the row on `dismissed`, which keeps\n\"what did the assistant get wrong\" one countable thing rather than two.",
+        "operationId": "undo_task_v1_obligations__obligation_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "No, I did not ask for that",
         "tags": [
           "obligations"
         ]

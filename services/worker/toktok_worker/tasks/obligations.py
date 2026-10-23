@@ -25,14 +25,14 @@ from sqlalchemy import select
 
 from toktok.config import get_settings
 from toktok.core.announcements import spoken_alert_line
-from toktok.db.models import Device, User
+from toktok.db.models import Device, Obligation, User
 from toktok.db.session import session_scope
 from toktok.logging import get_logger
 from toktok.modules.obligations.engine import Nudge, ObligationEngine
 from toktok.providers.interfaces import PushProvider
 from toktok.providers.registry import get_llm_provider, get_push_provider
 from toktok.realtime import presence
-from toktok.realtime.broadcast import broadcast_obligation_due
+from toktok.realtime.broadcast import broadcast_obligation_changed, broadcast_obligation_due
 from toktok_worker.tasks.push import prune
 from toktok_worker.tasks.spoken import Spoken, channel_for, send_spoken_push
 
@@ -62,6 +62,10 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
     async with session_scope() as db:
         try:
             created = await ObligationEngine(db, get_llm_provider()).read_recording(recording_id)
+            # Captured inside the session: the rows are detached once it
+            # closes, and reading an attribute off a detached instance raises
+            # rather than returning a stale value.
+            added = [row.id for row in created]
         except Exception as exc:
             log.warning(
                 "obligation.recording_failed",
@@ -69,7 +73,179 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
                 error=type(exc).__name__,
             )
             return {"ok": False, "error": type(exc).__name__}
-    return {"ok": True, "created": len(created)}
+
+    # After the transaction, for the reason `_deliver` documents: the rows are
+    # committed and the locks released before any network call.
+    announced = await announce_added(ctx, added)
+    return {"ok": True, "created": len(added), **announced}
+
+
+async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict[str, int]:
+    """Tell people about tasks that appeared without them asking.
+
+    ## Why this exists at all
+
+    The engine has been creating tasks from chat messages for weeks and
+    "notifies nobody" was written into the code as a deliberate first phase.
+    It was the right way to start and it is the wrong way to live: the first
+    a person hears of an automatic task is the reminder firing, which is the
+    worst possible introduction — an interruption about work they do not
+    remember agreeing to, with no way to tell whether the product or their
+    own memory is at fault.
+
+    So acting without asking comes with saying so. That is the trade that
+    makes it acceptable, and it is the half that was missing rather than a
+    nicety on top.
+
+    ## One message per batch, not per task
+
+    A meeting with four action items sends one notification saying four, not
+    four saying one. The rate is then the rate at which somebody records
+    meetings and sends messages, which is a rate they have already accepted
+    notifications at — where per-task would make a long meeting a burst.
+
+    ## What it deliberately does not do
+
+    Nothing insistent. This arrives on the ordinary obligation channel and
+    never the alarm: a task appearing is information, and the nudges it will
+    later produce are the interruption. It also respects the same
+    `notify_obligations` switch the nudges do, because somebody who turned
+    task notifications off did not mean "except the ones about tasks you made
+    yourself".
+
+    Best effort, nothing retried, like every other delivery here. The row is
+    already written; a notification that failed to send is a task the person
+    finds in their list, which is the old behaviour rather than a new
+    failure.
+    """
+    if not obligation_ids:
+        return {"announced": 0}
+
+    async with session_scope() as db:
+        rows = (
+            await db.execute(
+                select(
+                    Obligation.id,
+                    Obligation.owner_id,
+                    Obligation.task,
+                    Obligation.state,
+                    User.notify_obligations,
+                )
+                .join(User, User.id == Obligation.owner_id)
+                .where(
+                    Obligation.id.in_(obligation_ids),
+                    # Only the ones nobody was asked about. A suggestion has
+                    # its own place on screen and announcing it would be a
+                    # notification asking somebody to come and fill in a form.
+                    Obligation.auto_created_at.is_not(None),
+                    Obligation.deleted_at.is_(None),
+                )
+            )
+        ).all()
+
+    by_owner: dict[str, list[tuple[str, str, str]]] = {}
+    wants: dict[str, bool] = {}
+    for obligation_id, owner_id, task, state, notify in rows:
+        by_owner.setdefault(owner_id, []).append((obligation_id, task, state))
+        wants[owner_id] = notify is not False
+
+    emitter = _emitter()
+    push = get_push_provider()
+    redis: Redis = ctx["redis"]
+    announced = 0
+    skipped = 0
+
+    for owner_id, added in by_owner.items():
+        for obligation_id, _task, state in added:
+            try:
+                # Free, and not a notification: every list showing this
+                # person's tasks is now stale, including the one they may be
+                # looking at. Sent whatever their notification switch says —
+                # a stale screen is not a nag.
+                await broadcast_obligation_changed(
+                    emitter,
+                    user_ids=[owner_id],
+                    obligation_id=obligation_id,
+                    change="created",
+                    state=state,
+                )
+            except Exception as exc:
+                log.warning(
+                    "obligation.added_socket_failed",
+                    obligation_id=obligation_id,
+                    error=type(exc).__name__,
+                )
+
+        if not wants.get(owner_id, True):
+            skipped += 1
+            continue
+        if await presence.is_online(redis, owner_id):
+            # Already told, by the events above, on the screen they are
+            # looking at. A notification on top of that is where an assistant
+            # becomes an irritation — the same rule `_push_nudge` follows.
+            continue
+
+        try:
+            await _push_added(push, owner_id, [task for _id, task, _state in added])
+            announced += 1
+        except Exception as exc:
+            log.warning(
+                "obligation.added_push_failed",
+                user_id=owner_id,
+                error=type(exc).__name__,
+            )
+
+    log.info(
+        "obligation.announced",
+        people=len(by_owner),
+        tasks=len(rows),
+        announced=announced,
+        skipped=skipped,
+    )
+    return {"announced": announced}
+
+
+async def _push_added(provider: PushProvider, user_id: str, tasks: list[str]) -> None:
+    """One notification naming what was added.
+
+    The task itself when there is one, because the words are what let somebody
+    decide in the shade whether this is right — "Added: send the deck" is
+    checkable at a glance, and "1 task added" makes them open the app to find
+    out whether they need to.
+
+    Tagged per person rather than per task, so a second batch replaces the
+    first rather than stacking. Somebody who recorded two meetings wants to
+    know what the product thinks they owe, not to scroll a history of
+    additions.
+    """
+    async with session_scope() as db:
+        tokens = list(
+            (await db.scalars(select(Device.push_token).where(Device.user_id == user_id))).all()
+        )
+        quiet = await db.scalar(select(User.notify_push).where(User.id == user_id))
+
+    if not tokens or quiet is False:
+        return
+
+    body = tasks[0] if len(tasks) == 1 else "\n".join(f"\u2022 {task}" for task in tasks[:4])
+    if len(tasks) > 4:
+        body += f"\n\u2022 and {len(tasks) - 4} more"
+
+    result = await provider.send(
+        tokens=tokens,
+        title="Added to your tasks" if len(tasks) == 1 else f"{len(tasks)} tasks added",
+        body=body,
+        data={
+            "type": "obligation_added",
+            # Opens the list rather than one row: the person is deciding about
+            # a batch, and the undo is on each row there.
+            "view": "today",
+            "categoryId": OBLIGATION_CATEGORY,
+        },
+        channel=OBLIGATION_CHANNEL,
+        tag=f"added:{user_id}",
+    )
+    await prune(result.invalid_tokens)
 
 
 async def sweep_obligations(ctx: dict[str, Any]) -> dict[str, int]:

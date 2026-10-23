@@ -435,6 +435,31 @@ async def confirm_task(
 
 
 @router.post(
+    "/{obligation_id}/undo",
+    response_model=ObligationOut,
+    summary="No, I did not ask for that",
+)
+async def undo_task(
+    obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId
+) -> ObligationOut:
+    """Reverse a task that appeared on its own.
+
+    The other half of acting without asking. The product may create a task
+    out of something somebody said, which means it may create the wrong one —
+    and what makes that acceptable is not a better model, it is that being
+    wrong costs one tap and the person can see the button.
+
+    Separate from `dismiss`, which refuses anything that is not a
+    `suggestion`, because the two guard different things: a suggestion has
+    never acted, and this has. Both land the row on `dismissed`, which keeps
+    "what did the assistant get wrong" one countable thing rather than two.
+    """
+    obligation = await service.undo(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "dismissed", actor_id=user_id)
+    return _out(obligation)
+
+
+@router.post(
     "/{obligation_id}/dismiss",
     response_model=ObligationOut,
     summary="No, this was not a task",

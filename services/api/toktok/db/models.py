@@ -1389,6 +1389,14 @@ class Obligation(Base):
     # the second lot being silenced by the first.
     reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     escalated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # When this was created without anybody being asked, if it was.
+    #
+    # The difference between a task a person made and a task that appeared
+    # because a model was confident — which is the whole of whether "undo" is
+    # an honest word for reversing it. Null means nobody did this
+    # automatically, and that is also the truthful value for every row
+    # written before the distinction existed. See `core/autonomy.py`.
+    auto_created_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

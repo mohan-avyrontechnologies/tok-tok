@@ -139,6 +139,21 @@ TRANSITIONS: dict[tuple[State, Event], State] = {
     # second. The chasing starts when the trigger fires.
     ("suggested", "confirmed"): "accepted",
     ("suggested", "dismissed"): "dismissed",
+    # Undoing a task nobody was asked about.
+    #
+    # `dismissed` and not `cancelled`, because those answer different
+    # questions and the difference is the point of having both: cancelled is
+    # work called off, dismissed is work that was never agreed to. A task
+    # created automatically out of a mis-heard sentence belongs in the second
+    # category however live its state was.
+    #
+    # Reachable only through `ObligationService.undo`, which refuses any row
+    # a person made themselves or has already dealt with — see
+    # `core/autonomy.py::can_undo`. Without that guard these two entries
+    # would let anybody mark a real commitment "the agent got it wrong",
+    # which is exactly the distinction they exist to keep.
+    ("accepted", "dismissed"): "dismissed",
+    ("promised", "dismissed"): "dismissed",
     # Finishing something that was only ever a suggestion. Somebody who does
     # the thing and then taps Done should not have to confirm it first.
     ("suggested", "completed"): "completed",
@@ -279,7 +294,6 @@ class Policy:
 
     # When a deadline counts as near, which is what moves a row to `due_soon`.
     due_soon_within: dt.timedelta = dt.timedelta(hours=24)
-
 
     # --- the nag loop -----------------------------------------------------
     #

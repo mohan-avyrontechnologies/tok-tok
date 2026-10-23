@@ -256,8 +256,11 @@ class TestManaging:
         # zone this failed in the ten minutes before midnight there — an hour
         # a suite run does eventually hit, and when it did it looked exactly
         # like a regression. See `a_zone_where_it_is_midday`.
-        zone = a_zone_where_it_is_midday()
-        listing = await client.get(f"/v1/reminders?timezone={zone}", headers=auth_headers(session))
+        listing = await client.get(
+            "/v1/reminders",
+            params={"timezone": a_zone_where_it_is_midday()},
+            headers=auth_headers(session),
+        )
         body = listing.json()
         assert [r["title"] for r in body["today"]] == ["Soon"]
         assert [r["title"] for r in body["upcoming"]] == ["Next week"]
@@ -279,8 +282,14 @@ class TestManaging:
         await make_reminder(client, session, title="Soon", in_minutes=120)
 
         async def buckets(zone: str) -> tuple[list[str], list[str]]:
+            # `params=`, not an f-string. See `a_zone_where_the_local_hour_is`:
+            # a zone name with a `+` in it decodes to a space in a query
+            # string, so the server cannot resolve it and falls back to the
+            # account's own zone — which looks exactly like the bucketing
+            # being wrong, and only for the eleven hours of the day when the
+            # computed offset comes out positive.
             listing = await client.get(
-                f"/v1/reminders?timezone={zone}", headers=auth_headers(session)
+                "/v1/reminders", params={"timezone": zone}, headers=auth_headers(session)
             )
             body = listing.json()
             return (

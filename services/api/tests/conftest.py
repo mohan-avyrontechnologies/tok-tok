@@ -321,6 +321,14 @@ def a_zone_where_the_local_hour_is(hour: int, now: dt.datetime | None = None) ->
         offset += 24
     # POSIX inverts the sign: `Etc/GMT+7` is seven hours *behind* UTC. Hence
     # the negation, which is the one thing here that reads wrong and is right.
+    #
+    # Callers must pass this through `params=` and never interpolate it into a
+    # URL. Half of these names contain a `+`, which a query string decodes as
+    # a space — so `?timezone=Etc/GMT+1` arrives as `Etc/GMT 1`, fails to
+    # resolve, and the endpoint quietly falls back to the account's own zone.
+    # That reads as the server ignoring the parameter, and it only happens for
+    # the eleven hours of the day when the computed offset comes out positive,
+    # which is how it got past a first run.
     return f"Etc/GMT{-offset:+d}"
 
 

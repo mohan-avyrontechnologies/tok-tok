@@ -232,6 +232,16 @@ class ObligationOut(BaseModel):
     # Only on the detail view: a list of fifty obligations does not want fifty
     # event logs attached to it.
     events: list[ObligationEventOut] = []
+    #: Whether this appeared because a model was confident, rather than
+    #: because somebody made it. Shown on the row — a task nobody remembers
+    #: creating needs to say where it came from, and that is most of what
+    #: makes acting without asking acceptable.
+    auto: bool = False
+    #: Whether one tap still reverses it. Computed by the server from the
+    #: state, the reminder count and how it was created, so that two clients
+    #: cannot disagree about whether to show the button. See
+    #: `core/autonomy.py::can_undo`.
+    undoable: bool = False
 
 
 class ObligationListResponse(BaseModel):
@@ -289,6 +299,16 @@ class ViewItem(BaseModel):
     #: resolve to an account. `other_party_name` covers the resolvable case;
     #: this is what keeps "asked by Amma" from becoming "asked by nobody".
     asked_by_text: str | None = None
+    #: Whether this appeared because a model was confident, rather than
+    #: because somebody made it. Shown on the row — a task nobody remembers
+    #: creating needs to say where it came from, and that is most of what
+    #: makes acting without asking acceptable.
+    auto: bool = False
+    #: Whether one tap still reverses it. Computed by the server from the
+    #: state, the reminder count and how it was created, so that two clients
+    #: cannot disagree about whether to show the button. See
+    #: `core/autonomy.py::can_undo`.
+    undoable: bool = False
 
 
 class ObligationViewsResponse(BaseModel):

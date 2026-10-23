@@ -194,12 +194,36 @@ SUMMARY_SCHEMA: dict[str, Any] = {
                             "person rather than addressed directly."
                         ),
                     },
+                    "confidence": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": (
+                            "How plainly the recording states this, from 0 "
+                            "to 1. Use 0.9 or above only when somebody said "
+                            "it in so many words and it is clear who it is "
+                            "for — 'I will send the deck by Friday'. Use "
+                            "0.6 to 0.8 when it was implied, or when the "
+                            "wording leaves room for it to have been "
+                            "something else. Anything at or above 0.9 is "
+                            "added to the person's list without asking "
+                            "them, and anything below it is shown as a "
+                            "suggestion for them to confirm, so a "
+                            "confidence that is too high turns a guess into "
+                            "a reminder nobody wanted."
+                        ),
+                    },
                 },
                 # `due` is deliberately not required. Requiring it taught the
                 # model that a commitment is a thing with a time on it, and
                 # an eleven-second recording of somebody being asked to bring
                 # tiffin came back with an empty list and the explanation
                 # that "no concrete commitments with deadlines were made".
+                # `confidence` is deliberately not required either, for a
+                # different reason from `due`: a model that omits it produces
+                # a suggestion, which is exactly what every action item was
+                # before this field existed. The absent case degrades to the
+                # old behaviour rather than to a guess.
                 "required": ["what", "who"],
             },
             "description": (

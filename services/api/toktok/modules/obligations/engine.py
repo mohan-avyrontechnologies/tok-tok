@@ -48,9 +48,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.config import Settings
+from toktok.core import autonomy, resolver
 from toktok.core import obligations as machine
 from toktok.core import reminders as reminder_rules
-from toktok.core import resolver
 from toktok.core import speakers as voices_of
 from toktok.core import task_triggers as triggers
 from toktok.core.commitments import triage
@@ -345,6 +345,16 @@ class ObligationEngine:
             timezone=zone,
             evidence=quote,
             confidence=confidence,
+            # Live, at the thresholds in `schemas.THRESHOLDS`, exactly as
+            # before — this path has been creating tasks from chat messages
+            # for weeks and people are relying on it, so its bar is
+            # deliberately left where it is.
+            #
+            # What is new is that the rows now say nobody was asked, which is
+            # what gives them an undo and a line saying where they came from.
+            # That was the actual complaint: not that the product acted, but
+            # that it acted silently.
+            auto=True,
             now=now,
         )
 
@@ -575,6 +585,25 @@ class ObligationEngine:
             owner_id, assigner_id = await self._attribute(
                 item, recording=recording, voices=voices, candidates=candidates
             )
+            importance = str(item.get("importance") or "normal")
+            # Act, or ask.
+            #
+            # Until now every action item from a recording arrived as a
+            # suggestion, however plainly the transcript had stated it — so
+            # "I'll send the deck by Friday" produced a card asking whether
+            # the person had meant it. Four of those from one meeting is a
+            # form, and the product's whole claim is that it keeps track so
+            # nobody has to.
+            #
+            # The refusals are in `core/autonomy.py` and are not negotiable
+            # by a confidence score: nothing medical, and nothing owned by
+            # anybody but the person whose recording this is.
+            acting = autonomy.acts_without_asking(
+                confidence=_confidence_of(item),
+                importance=importance,
+                for_owner=owner_id == recording.owner_id,
+                names_a_place=bool(_text_or_none(item.get("where"))),
+            )
 
             obligation = await self.service.create(
                 kind="assignment" if assigner_id else "promise",
@@ -587,16 +616,18 @@ class ObligationEngine:
                 deadline_text=_text_or_none(item.get("due")),
                 timezone=zone,
                 evidence=task,
-                confidence=0.9,
-                importance=str(item.get("importance") or "normal"),
+                confidence=_confidence_of(item),
+                importance=importance,
                 place_text=_text_or_none(item.get("where")),
-                # Nothing a model found acts on its own. A meeting that
-                # produced four action items produces four things to decide
-                # about, not four reminders — and the owner of the recording
-                # is the person deciding, which is why this is safe to do for
-                # obligations assigned to *other* people too: they see a
-                # suggestion, not a nag.
-                suggested=True,
+                # A task the transcript states plainly is created; everything
+                # else is proposed. The one invariant that has not moved is
+                # the one this comment used to describe: an obligation owned
+                # by somebody *else* is always a suggestion, because a
+                # recording is not their agreement — they were not asked and
+                # they did not press record. `acts_without_asking` enforces
+                # that through `for_owner`.
+                suggested=not acting,
+                auto=acting,
             )
             if obligation is not None:
                 created.append(obligation)
@@ -1157,6 +1188,21 @@ def _is_self(named: str) -> bool:
     could resolve.
     """
     return " ".join(named.split()).casefold() in voices_of.SELF_WORDS
+
+
+def _confidence_of(item: dict[str, Any]) -> float:
+    """How sure the extraction was about one action item.
+
+    Zero when it did not say, which is the safe direction: a recording read
+    before the field existed, or a model that omitted it, produces a
+    suggestion rather than a task nobody asked for. Inventing a number here
+    would be the one place in this chain where confidence was manufactured
+    rather than reported.
+    """
+    try:
+        return float(item.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _text_or_none(raw: object) -> str | None:
