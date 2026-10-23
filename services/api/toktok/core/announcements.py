@@ -551,18 +551,24 @@ _SPOKEN_ALERTS: dict[str, dict[str, str]] = {
         # another person's work.
         "waiting": "{who} has not replied about: {what}",
         "waiting_anon": "Still waiting on: {what}",
+        # A task firing because of where the phone is. The place comes first
+        # because it is the reason, and hearing the reason is what lets
+        # somebody notice a fence that fired in the wrong street.
+        "at_place": "You're near {where}: {what}",
     },
     "hi-IN": {
         "task": "आपके लिए एक काम है: {what}",
         "reminder": "याद दिलाना: {what}",
         "waiting": "{who} ने अब तक जवाब नहीं दिया: {what}",
         "waiting_anon": "अब तक जवाब नहीं आया: {what}",
+        "at_place": "आप {where} के पास हैं: {what}",
     },
     "te-IN": {
         "task": "మీకు ఒక పని ఉంది: {what}",
         "reminder": "గుర్తు చేస్తున్నాను: {what}",
         "waiting": "{who} ఇంకా సమాధానం ఇవ్వలేదు: {what}",
         "waiting_anon": "ఇంకా సమాధానం రాలేదు: {what}",
+        "at_place": "మీరు {where} దగ్గర ఉన్నారు: {what}",
     },
 }
 
@@ -573,8 +579,15 @@ def spoken_alert_line(
     kind: str = "task",
     language: str | None = None,
     who: str | None = None,
+    where: str | None = None,
 ) -> str:
     """The sentence a phone reads out for a task or a reminder.
+
+    `where` is the place a crossing fired at, when one did. It changes the
+    whole sentence rather than being appended: "You're near Home: meet
+    friend" leads with the reason, which is what lets somebody notice a fence
+    that fired in the wrong street. `kind` is ignored when it is given — a
+    task is a task, and why it went off now is the more useful half.
 
     Built on the server for the same reason the message line is: it has to
     exist before the push leaves, for a phone that may be asleep and whose
@@ -598,9 +611,20 @@ def spoken_alert_line(
         return ""
 
     name = (who or "").strip()
-    key = kind if kind != "waiting" else ("waiting" if name else "waiting_anon")
+    somewhere = (where or "").strip()
+    if kind == "waiting":
+        key = "waiting" if name else "waiting_anon"
+    elif somewhere:
+        # A task firing because of where the phone is says so. The place is
+        # the *reason*, and a spoken line that gave only the task would tell
+        # a different story from the notification beside it — which is worse
+        # than either alone, because the two disagreeing is what makes
+        # somebody distrust both.
+        key = "at_place"
+    else:
+        key = kind
     template = catalogue.get(key) or catalogue.get("task") or _SPOKEN_ALERTS["en-IN"]["task"]
-    return template.format(what=words, who=name)
+    return template.format(what=words, who=name, where=somewhere)
 
 
 def clip_name(*, category: str, language: str | None) -> str:

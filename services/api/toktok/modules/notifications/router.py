@@ -324,9 +324,7 @@ async def list_deliveries(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="This phone received a notification",
 )
-async def record_receipt(
-    body: ReceiptRequest, db: DbSession, user_id: CurrentUserId
-) -> None:
+async def record_receipt(body: ReceiptRequest, db: DbSession, user_id: CurrentUserId) -> None:
     """Complete the row with what happened at the other end.
 
     ## Why the phone has to tell us
@@ -349,9 +347,7 @@ async def record_receipt(
     attention.
     """
     # When the server accepted the message, which is the start of the clock.
-    accepted_at = await db.scalar(
-        select(Message.created_at).where(Message.id == body.message_id)
-    )
+    accepted_at = await db.scalar(select(Message.created_at).where(Message.id == body.message_id))
     row = await db.scalar(
         select(NotificationDelivery).where(
             NotificationDelivery.message_id == body.message_id,

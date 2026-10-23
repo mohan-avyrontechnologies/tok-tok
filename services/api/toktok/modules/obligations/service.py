@@ -788,7 +788,13 @@ class ObligationService:
         return count
 
     async def crossed(
-        self, *, user_id: str, place_id: str, crossing: str, now: dt.datetime | None = None
+        self,
+        *,
+        user_id: str,
+        place_id: str,
+        crossing: str,
+        initial: bool = False,
+        now: dt.datetime | None = None,
     ) -> list[Obligation]:
         """The phone detected a place crossing. Start chasing whatever cares.
 
@@ -802,6 +808,20 @@ class ObligationService:
         Returns the obligations that started chasing, so the caller can tell
         the phone what to say. An empty list is the common answer: most
         crossings concern no task at all.
+
+        ## Already being somewhere is not arriving there
+
+        `initial` means the phone is reporting where it already is. Android
+        volunteers that the moment a fence is registered, and registering
+        happens whenever the fence set changes — so setting a reminder for
+        "near home" while at home produced an immediate enter, and the
+        reminder went off in the kitchen.
+
+        An initial report fires nothing and instead makes every task at that
+        place wait for a departure. The next *arrival* then counts, which is
+        what somebody meant by setting it. A departure clears the wait, and
+        also still triggers anything set to fire on leaving — one crossing,
+        two jobs.
         """
         now = now or dt.datetime.now(dt.UTC)
         # Narrowed here rather than typed at the boundary, because the value
@@ -827,8 +847,42 @@ class ObligationService:
             )
         )
 
+        waiting = list(candidates)
+
+        if initial and edge == "arrive":
+            # Nothing fires, and everything here learns to wait. Recorded
+            # rather than ignored because "the phone is inside this place" is
+            # the one useful thing an initial report says, and it is what
+            # makes the next arrival meaningful.
+            for obligation in waiting:
+                obligation.awaiting_exit = True
+            await self.db.flush()
+            log.info(
+                "obligation.inside_at_registration",
+                place_id=place_id,
+                tasks=len(waiting),
+            )
+            return []
+
         started: list[Obligation] = []
-        for obligation in candidates:
+        for obligation in waiting:
+            if edge == "leave":
+                # The departure this task was waiting for. Cleared before the
+                # trigger check below, so a task set to fire on *leaving*
+                # still fires on the same crossing that released it.
+                obligation.awaiting_exit = False
+            elif obligation.awaiting_exit:
+                # Arriving somewhere the phone never left. This is the
+                # duplicate that `_just_triggered` cannot catch, because it
+                # can be hours later — a phone sitting at home all afternoon
+                # re-registers its fences on every app launch.
+                log.info(
+                    "obligation.crossing_ignored",
+                    obligation_id=obligation.id,
+                    crossing=edge,
+                    reason="has not left this place since the task was armed",
+                )
+                continue
             task = triggers.Task(
                 trigger=triggers.trigger_of(obligation.trigger),
                 place_id=obligation.place_id,

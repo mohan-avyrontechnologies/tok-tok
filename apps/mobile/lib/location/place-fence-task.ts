@@ -17,7 +17,7 @@
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 
-import { crossingFor, reportCrossing, PLACE_FENCE_TASK } from './place-fences';
+import { crossingFor, isInitialState, reportCrossing, PLACE_FENCE_TASK } from './place-fences';
 
 TaskManager.defineTask(PLACE_FENCE_TASK, async ({ data, error }) => {
   if (error) {
@@ -58,5 +58,9 @@ TaskManager.defineTask(PLACE_FENCE_TASK, async ({ data, error }) => {
     return;
   }
 
-  await reportCrossing(placeId, crossing);
+  // An enter arriving on the heels of registration is Android telling us
+  // where the phone already is. Reported as such rather than as an arrival:
+  // see `isInitialState`.
+  const initial = crossing === 'arrive' && isInitialState();
+  await reportCrossing(placeId, crossing, { initial });
 });

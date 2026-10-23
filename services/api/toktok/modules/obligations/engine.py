@@ -61,6 +61,7 @@ from toktok.db.models import (
     LedgerEntry,
     Message,
     Obligation,
+    Place,
     Profile,
     Recording,
     User,
@@ -121,6 +122,14 @@ class Nudge:
     role: str
     reason: str
     counterparty: str | None
+    #: The place this task is tied to, when it is tied to one.
+    #:
+    #: Carried so the notification can say *why* it went off — "You're near
+    #: Home: meet friend" rather than "You should do this now". A person who
+    #: can see the reason can tell a wrong trigger at a glance; without it, a
+    #: reminder that fired at the wrong place is indistinguishable from one
+    #: that fired at the right place for a task they had forgotten.
+    place_label: str | None = None
     #: Read off the recipient's own preferences by the sweep, so the delivery
     #: half does not need a second query to find out whether to stay quiet.
     notify_obligations: bool = True
@@ -1308,6 +1317,7 @@ class ObligationEngine:
             role=role,
             reason=reason,
             counterparty=counterparty,
+            place_label=await self._place_label(obligation.place_id),
             # The recipient's own opt-out, not the owner's. Somebody who has
             # turned obligation nudges off should not start receiving them
             # because a task they assigned went late.
@@ -1316,6 +1326,18 @@ class ObligationEngine:
             speak_aloud=prefs.get(recipient, DEFAULT_PREFS).announce_enabled,
             importance=obligation.importance,
         )
+
+    async def _place_label(self, place_id: str | None) -> str | None:
+        """What the place a task fires at is called, if it has one.
+
+        One row by primary key, and only for a task that has a place at all —
+        which is a small minority — so this is not worth batching into the
+        sweep's own query until it is.
+        """
+        if not place_id:
+            return None
+        found: str | None = await self.db.scalar(select(Place.label).where(Place.id == place_id))
+        return found
 
     async def _escalation(
         self, obligation: Obligation, *, now: dt.datetime, prefs: dict[str, Prefs]

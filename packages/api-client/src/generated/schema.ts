@@ -3230,6 +3230,11 @@ export interface components {
              * @enum {string}
              */
             crossing: "arrive" | "leave";
+            /**
+             * Initial
+             * @default false
+             */
+            initial: boolean;
             /** Place Id */
             place_id: string;
         };

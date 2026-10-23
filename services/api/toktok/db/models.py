@@ -1525,6 +1525,17 @@ class Obligation(Base):
     # the second lot being silenced by the first.
     reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     escalated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Whether this task is waiting for the phone to leave before an arrival
+    # at its place counts again.
+    #
+    # Set when a phone reports standing inside the place — which Android
+    # volunteers the moment a fence is registered, and registering happens
+    # whenever the fence set changes or the process restarts. Without this, a
+    # reminder set to fire near home, set while at home, fired in the
+    # kitchen. Cleared by a departure. See `crossed`.
+    awaiting_exit: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     # When this was created without anybody being asked, if it was.
     #
     # The difference between a task a person made and a task that appeared

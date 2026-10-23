@@ -67,6 +67,46 @@ export const PLACE_FENCE_TASK = 'toktok.location.place-fences';
  */
 let registered: string | null = null;
 
+/**
+ * When the fences were last handed to Android, as epoch milliseconds.
+ *
+ * Android answers "am I inside this?" the moment a fence is registered, by
+ * delivering an enter event for every circle the phone is standing in. That
+ * is reasonable of it and it is not an arrival — nobody went anywhere.
+ *
+ * The fingerprint above suppresses the *re-registration* case within one
+ * process. This covers the cases it cannot: a fence set that genuinely
+ * changed, which is what happens the moment somebody sets a new place
+ * reminder while sitting at home, and a fresh process after a reboot or a
+ * force-stop. Both hand Android a new list and both produce an immediate
+ * enter.
+ *
+ * Zero means "not registered in this process", and an enter arriving then is
+ * a real crossing — Android woke this process to deliver it.
+ */
+let registeredAt = 0;
+
+/**
+ * How long after registering an enter is still the platform answering a
+ * question rather than reporting a journey.
+ *
+ * Android delivers the initial state within a second or two. Fifteen is
+ * generous, and the direction of the error matters more than the number: a
+ * real arrival inside the window is reported as initial, which costs one
+ * delayed trigger — it fires on the next arrival instead. An initial state
+ * mistaken for an arrival costs a reminder that goes off in somebody's
+ * kitchen the moment they set it, which is the failure being fixed.
+ */
+const INITIAL_WINDOW_MS = 15_000;
+
+/**
+ * Whether an enter arriving now is Android reporting where the phone already
+ * is, rather than a boundary being crossed.
+ */
+export function isInitialState(now: number = Date.now()): boolean {
+  return registeredAt > 0 && now - registeredAt < INITIAL_WINDOW_MS;
+}
+
 /** The fences as a comparable string. Order-independent. */
 function fingerprint(regions: Location.LocationRegion[]): string {
   return regions
@@ -155,6 +195,9 @@ export async function syncFences(): Promise<number> {
     // Replaces the whole set rather than adding to it, which is what
     // `startGeofencingAsync` does when called again with the same task name.
     await Location.startGeofencingAsync(PLACE_FENCE_TASK, regions);
+    // Stamped after the call, so the window starts when Android actually has
+    // the fences rather than when this function was entered.
+    registeredAt = Date.now();
     registered = wanted;
     // The ids as well as the count. A count answers "is anything watched";
     // the ids answer "is the thing I am standing in one of them", which is
@@ -216,15 +259,28 @@ export async function stopFences(): Promise<void> {
 export async function reportCrossing(
   placeId: string,
   crossing: 'arrive' | 'leave',
+  options: { initial?: boolean } = {},
 ): Promise<void> {
   try {
     const { data, error } = await backgroundApi.POST('/v1/obligations/crossings', {
-      body: { place_id: placeId, crossing },
+      body: {
+        place_id: placeId,
+        crossing,
+        // Reported rather than suppressed here.
+        //
+        // Dropping it on the device would lose the one useful thing it
+        // says: the phone is inside this place *now*. The server uses that
+        // to require a departure before the next arrival counts, which is
+        // what stops a reminder set at home from firing in the kitchen —
+        // and it survives a reboot, where this process has no memory at all.
+        initial: options.initial ?? false,
+      },
     });
     const started = data?.started?.length ?? 0;
     // eslint-disable-next-line no-console
     console.log(
-      `[fences] ${crossing} at ${placeId}: ${error ? 'rejected' : `${started} task(s) started`}`,
+      `[fences] ${crossing}${options.initial ? ' (initial state)' : ''} at ${placeId}: ` +
+        `${error ? 'rejected' : `${started} task(s) started`}`,
     );
   } catch (error) {
     // eslint-disable-next-line no-console

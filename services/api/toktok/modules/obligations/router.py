@@ -294,7 +294,12 @@ async def report_crossing(
     twice finds the task already `nagging` the second time, and `triggered`
     from `nagging` restarts the episode rather than stacking a second one.
     """
-    started = await service.crossed(user_id=user_id, place_id=body.place_id, crossing=body.crossing)
+    started = await service.crossed(
+        user_id=user_id,
+        place_id=body.place_id,
+        crossing=body.crossing,
+        initial=body.initial,
+    )
     names = await service.names_for({user_id})
     # The place's own name, so a row that just fired can say where. Resolved
     # here for the same reason the views do it: the client's place list

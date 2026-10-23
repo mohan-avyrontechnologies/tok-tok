@@ -256,9 +256,7 @@ class ReminderService:
         excluded once, here, rather than in each of the callers — which is the
         difference between a rule and a habit, and this module already made
         that choice once for ownership."""
-        return select(Reminder).where(
-            Reminder.user_id == user_id, Reminder.deleted_at.is_(None)
-        )
+        return select(Reminder).where(Reminder.user_id == user_id, Reminder.deleted_at.is_(None))
 
     # -- reading ----------------------------------------------------------
     async def load(self, reminder_id: str, user_id: str) -> Reminder:

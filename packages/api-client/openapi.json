@@ -1702,6 +1702,11 @@
             "title": "Crossing",
             "type": "string"
           },
+          "initial": {
+            "default": false,
+            "title": "Initial",
+            "type": "boolean"
+          },
           "place_id": {
             "title": "Place Id",
             "type": "string"

@@ -434,6 +434,19 @@ def _title(nudge: Nudge) -> str:
         if nudge.reason == "escalation":
             return f"{who} has not replied"
         return f"Waiting on {who}"
+    if nudge.reason == "nagging" and nudge.place_label:
+        # Why it went off, in the line a person actually reads.
+        #
+        # "You should do this now" is true of every chase and says nothing
+        # about what caused this one. A place reminder that fired at the
+        # wrong place then looks exactly like one that fired at the right
+        # place for a task somebody had forgotten about — and the fence can
+        # be wrong: it is a circle around a geocoded point, 800 m across for
+        # a locality, and it has been known to fire twice 52 seconds apart.
+        #
+        # Naming the place makes a wrong trigger obvious at a glance, which
+        # is worth more than the two words of brevity it costs.
+        return f"You're near {nudge.place_label}"
     return _TITLES.get(nudge.reason, "Tok-Tok")
 
 
@@ -521,6 +534,10 @@ async def _deliver(nudges: list[Nudge], ctx: dict[str, Any]) -> dict[str, int]:
                     kind="waiting" if nudge.role == "waiting" else "task",
                     language=nudge.language,
                     who=nudge.counterparty,
+                    # Only for a chase that a place started. A deadline
+                    # reminder about a task that happens to have a place
+                    # should not claim the place is why it rang.
+                    where=nudge.place_label if nudge.reason == "nagging" else None,
                 ),
                 language=nudge.language,
             )
@@ -615,6 +632,7 @@ async def _push_nudge(provider: PushProvider, redis: Redis, nudge: Nudge) -> Non
             kind="waiting" if nudge.role == "waiting" else "task",
             language=nudge.language,
             who=nudge.counterparty,
+            where=nudge.place_label if nudge.reason == "nagging" else None,
         )
         # Their switch and their language came with the nudge: the sweep
         # resolved every recipient's preferences in one query, so there is

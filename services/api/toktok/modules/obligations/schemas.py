@@ -504,6 +504,17 @@ class CrossingRequest(BaseModel):
 
     place_id: str
     crossing: Literal["arrive", "leave"]
+    #: Whether this is the platform saying where the phone already is, rather
+    #: than reporting a journey.
+    #:
+    #: Android volunteers an enter for every fence the phone is standing in
+    #: the moment one is registered, and registering happens whenever the
+    #: fence set changes — including when somebody sets a new place reminder
+    #: while sitting at home. The phone can tell the two apart because it
+    #: knows when it registered; the server cannot, and this is how it is
+    #: told. Defaulted false so an older client still reports crossings the
+    #: way it always has.
+    initial: bool = False
 
 
 class CrossingResponse(BaseModel):
