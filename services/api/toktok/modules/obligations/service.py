@@ -242,6 +242,8 @@ class ObligationService:
             deadline_at=deadline_at,
             reminder_count=0,
             now=now,
+            # "Remind me at six" speaks at six. See `at_deadline`.
+            at_deadline=triggers.trigger_of(trigger) == "time",
         )
         obligation.next_reminder_at = plan.next_reminder_at
         self.db.add(obligation)
@@ -322,6 +324,7 @@ class ObligationService:
             deadline_at=obligation.deadline_at,
             reminder_count=0,
             now=now,
+            at_deadline=triggers.trigger_of(obligation.trigger) == "time",
         )
         obligation.next_reminder_at = plan.next_reminder_at
 
@@ -520,6 +523,7 @@ class ObligationService:
                 deadline_at=obligation.deadline_at,
                 reminder_count=0,
                 now=now,
+                at_deadline=triggers.trigger_of(obligation.trigger) == "time",
             )
             obligation.reminder_count = 0
             obligation.next_reminder_at = plan.next_reminder_at
@@ -660,6 +664,7 @@ class ObligationService:
                 deadline_at=obligation.deadline_at,
                 reminder_count=obligation.reminder_count,
                 now=dt.datetime.now(dt.UTC),
+                at_deadline=triggers.trigger_of(obligation.trigger) == "time",
             )
             obligation.next_reminder_at = plan.next_reminder_at
 

@@ -574,6 +574,18 @@ def schedule_for(
     # written before the nag loop existed keeps working unchanged.
     importance: Importance = DEFAULT_IMPORTANCE,
     last_nag_at: dt.datetime | None = None,
+    # Whether this task speaks *at* its deadline rather than before it.
+    #
+    # True for a `time` trigger, which is what "remind me at six" is. The
+    # lead times below — a day, two hours, fifteen minutes — are for work
+    # somebody owes, where "this is nearly due" is a useful thing to hear.
+    # For a task whose deadline *is* the moment it speaks, hearing about it
+    # beforehand is being told early about the thing you asked to be told
+    # about later, which is one notification too many and reads as a bug.
+    #
+    # Defaulted false so every caller written before time triggers existed
+    # keeps the behaviour it had.
+    at_deadline: bool = False,
 ) -> Schedule:
     """The next thing that should happen to this obligation, if anything.
 
@@ -618,6 +630,16 @@ def schedule_for(
             # somebody else about: the person has been asked plenty of times
             # and the answer is to stop asking, not to report them.
             escalate=False,
+        )
+
+    if at_deadline and deadline_at is not None and state != "overdue":
+        # The moment itself, or now if it has already gone by: late beats
+        # lost, and a sweep that was down over the deadline should still
+        # deliver rather than silently skip it.
+        return Schedule(
+            state=state,
+            next_reminder_at=max(deadline_at, now) if deadline_at < now else deadline_at,
+            reminder_count=reminder_count,
         )
 
     if state == "overdue" and deadline_at is not None:

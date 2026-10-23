@@ -313,6 +313,8 @@ async def update(
         deadline_at=obligation.deadline_at,
         reminder_count=0,
         now=now,
+        # Always, for a row of this surface: a reminder speaks at its moment.
+        at_deadline=True,
     )
     obligation.reminder_count = 0
     obligation.next_reminder_at = plan.next_reminder_at

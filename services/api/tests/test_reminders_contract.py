@@ -485,3 +485,66 @@ class TestUnderstandingWhatSomebodySaid:
         body = parsed.json()
         assert "title" in body
         assert "due_at" in body
+
+
+class TestWhenItSpeaks:
+    """Not asserted by the shape of `ReminderOut`, and it should be.
+
+    Nothing above this class can see a notification, so the whole surface
+    could keep its promises while quietly saying things at the wrong time.
+    This is the one behaviour of a reminder that is not in any field: it goes
+    off once, at the moment it was set for.
+    """
+
+    async def test_nothing_is_scheduled_before_the_moment_itself(
+        self, client: AsyncClient
+    ) -> None:
+        """A reminder for tomorrow does not say anything today.
+
+        Found by inspection rather than by a failing test, which is why this
+        class exists. An obligation with a deadline is nudged a day, two
+        hours and fifteen minutes before it — useful for work somebody owes
+        and wrong for "remind me at six", where hearing about it beforehand
+        is being told early about the thing you asked to be told later.
+        """
+        from toktok.db.models import Obligation
+        from toktok.db.session import session_scope
+
+        session = await register(client, email="rc23@example.com")
+        created = await make(client, session, in_minutes=60 * 24)
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            assert row.next_reminder_at == row.deadline_at
+
+    @pytest.mark.parametrize("in_minutes", [20, 60, 60 * 5, 60 * 24 * 3])
+    async def test_at_whatever_distance(self, client: AsyncClient, in_minutes: int) -> None:
+        # Each of these falls in a different lead-time band, and every one of
+        # them used to produce an early nudge.
+        from toktok.db.models import Obligation
+        from toktok.db.session import session_scope
+
+        session = await register(client, email=f"rc24-{in_minutes}@example.com")
+        created = await make(client, session, in_minutes=in_minutes)
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            assert row.next_reminder_at == row.deadline_at
+
+    async def test_a_repeat_speaks_at_its_next_occurrence(self, client: AsyncClient) -> None:
+        from toktok.db.models import Obligation
+        from toktok.db.session import session_scope
+
+        session = await register(client, email="rc25@example.com")
+        created = await make(
+            client,
+            session,
+            recurrence={"freq": "daily", "interval": 1, "hour": 9, "minute": 0},
+        )
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            assert row.next_reminder_at == row.deadline_at
