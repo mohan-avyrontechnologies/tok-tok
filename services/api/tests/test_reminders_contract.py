@@ -91,9 +91,7 @@ async def make(
 
 
 async def listing(client: AsyncClient, session: dict[str, Any], **params: Any) -> dict[str, Any]:
-    response = await client.get(
-        "/v1/reminders", params=params, headers=auth_headers(session)
-    )
+    response = await client.get("/v1/reminders", params=params, headers=auth_headers(session))
     assert response.status_code == 200, response.text
     return response.json()  # type: ignore[no-any-return]
 
@@ -104,7 +102,7 @@ class TestTheShapeOfAReminder:
 
         created = await make(client, session)
 
-        assert REMINDER_FIELDS <= set(created)
+        assert set(created) >= REMINDER_FIELDS
 
     async def test_a_new_one_is_pending_and_unfired(self, client: AsyncClient) -> None:
         session = await register(client, email="rc2@example.com")
@@ -150,9 +148,7 @@ class TestTheShapeOfAReminder:
         assert isinstance(created["due_label"], str)
 
     @pytest.mark.parametrize("kind", ["personal", "follow_up", "promise", "deadline"])
-    async def test_the_type_comes_back_as_it_went_in(
-        self, client: AsyncClient, kind: str
-    ) -> None:
+    async def test_the_type_comes_back_as_it_went_in(self, client: AsyncClient, kind: str) -> None:
         """More load-bearing than it looks.
 
         The app's own category filters read it — `note-categories.ts` picks
@@ -262,9 +258,7 @@ class TestRecurrence:
         )
         assert body["recurrence"] is not None
 
-    async def test_a_repeating_one_can_be_held_and_started_again(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_repeating_one_can_be_held_and_started_again(self, client: AsyncClient) -> None:
         """The second capability the obligation machine lacks.
 
         `paused` is a status a person chooses. The obligation states are all
@@ -272,9 +266,7 @@ class TestRecurrence:
         "still mine, deliberately quiet".
         """
         session = await register(client, email="rc10@example.com")
-        created = await make(
-            client, session, recurrence={"freq": "daily", "interval": 1}
-        )
+        created = await make(client, session, recurrence={"freq": "daily", "interval": 1})
 
         held = await client.post(
             f"/v1/reminders/{created['id']}/pause", headers=auth_headers(session)
@@ -371,9 +363,7 @@ class TestWhatAClientCanDoToOne:
         )
 
         assert cancelled.status_code in (200, 204)
-        one = await client.get(
-            f"/v1/reminders/{created['id']}", headers=auth_headers(session)
-        )
+        one = await client.get(f"/v1/reminders/{created['id']}", headers=auth_headers(session))
         assert one.json()["status"] == "cancelled"
         assert one.json()["completed_at"] is None
 
@@ -394,9 +384,7 @@ class TestWhatAClientCanDoToOne:
         theirs = await register(client, email="rc16b@example.com")
         created = await make(client, mine)
 
-        found = await client.get(
-            f"/v1/reminders/{created['id']}", headers=auth_headers(theirs)
-        )
+        found = await client.get(f"/v1/reminders/{created['id']}", headers=auth_headers(theirs))
 
         assert found.status_code == 404
 
@@ -419,9 +407,7 @@ class TestTheListing:
         assert [row["title"] for row in body["upcoming"]] == ["Next week"]
         assert "overdue" in body
 
-    async def test_something_months_out_is_live_but_in_no_bucket(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_something_months_out_is_live_but_in_no_bucket(self, client: AsyncClient) -> None:
         """The buckets reach thirty days and no further.
 
         A client showing only the three buckets would lose a reminder set for
@@ -441,9 +427,7 @@ class TestTheListing:
         session = await register(client, email="rc18@example.com")
         live = await make(client, session, title="Live")
         done = await make(client, session, title="Done")
-        await client.post(
-            f"/v1/reminders/{done['id']}/complete", headers=auth_headers(session)
-        )
+        await client.post(f"/v1/reminders/{done['id']}/complete", headers=auth_headers(session))
 
         body = await listing(client, session)
 
@@ -455,9 +439,7 @@ class TestTheListing:
     async def test_finished_ones_can_be_asked_for(self, client: AsyncClient) -> None:
         session = await register(client, email="rc19@example.com")
         done = await make(client, session, title="Done")
-        await client.post(
-            f"/v1/reminders/{done['id']}/complete", headers=auth_headers(session)
-        )
+        await client.post(f"/v1/reminders/{done['id']}/complete", headers=auth_headers(session))
 
         body = await listing(client, session, include_done=True)
 

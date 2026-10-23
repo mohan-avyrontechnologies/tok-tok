@@ -33,6 +33,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core import autonomy, named_places
 from toktok.core import obligations as machine
+
+# The occurrence walker, shared with reminders rather than written twice.
+# Free of the database and of any model, which is what makes sharing it
+# possible — and what stops two tables disagreeing about when "every
+# Monday at 9" next falls.
+from toktok.core import reminders as rules
 from toktok.core import task_triggers as triggers
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
@@ -125,6 +131,10 @@ class ObligationService:
         place_text: str | None = None,
         place_id: str | None = None,
         trigger: str = "none",
+        # How it repeats, or None for the once-only thing almost everything
+        # is. `deadline_at` is the *first* occurrence; every later one is
+        # walked from it when the one before is ticked off.
+        recurrence: rules.Recurrence | None = None,
         # Whether this arrives as a suggestion awaiting a person's decision.
         #
         # True for anything a model found, which is everything that calls this
@@ -207,6 +217,12 @@ class ObligationService:
             place_text=place_text,
             place_id=place_id,
             trigger=triggers.trigger_of(trigger),
+            freq=recurrence.freq if recurrence else None,
+            interval=recurrence.interval if recurrence else 1,
+            by_weekday=list(recurrence.by_weekday) if recurrence else [],
+            by_monthday=recurrence.by_monthday if recurrence else None,
+            at_hour=recurrence.hour if recurrence else 9,
+            at_minute=recurrence.minute if recurrence else 0,
             # See the parameter: a suggestion is proposed, not performed.
             auto_created_at=now if (auto and not suggested) else None,
         )
@@ -373,15 +389,73 @@ class ObligationService:
 
     # -- what a person can do ---------------------------------------------
 
+    @staticmethod
+    def rule_of(obligation: Obligation) -> rules.Recurrence | None:
+        """The repeat rule on this row, or None for the once-only kind.
+
+        Checked against the three literals rather than for truthiness, the
+        same way `ReminderService.rule_of` does it: the column is a plain
+        string, and a row carrying a `freq` this code no longer understands
+        should read as "does not repeat" rather than being handed to the
+        occurrence walker. The check constraint makes that unlikely; a
+        rolled-back migration makes it possible.
+        """
+        freq = obligation.freq
+        if freq not in ("daily", "weekly", "monthly"):
+            return None
+        return rules.Recurrence(
+            freq=cast(rules.Frequency, freq),
+            interval=obligation.interval,
+            by_weekday=tuple(obligation.by_weekday or ()),
+            by_monthday=obligation.by_monthday,
+            hour=obligation.at_hour,
+            minute=obligation.at_minute,
+        )
+
     async def complete(self, *, user_id: str, obligation_id: str) -> Obligation:
         """Either party may mark it done.
 
         The assigner as well as the owner, because the person waiting often
         knows first — they received the thing. The event log records which,
         so "who said this was finished" has an answer.
+
+        For a repeat this ticks off one occurrence and advances to the next,
+        which is not the same act and must not be recorded as one. Completing
+        Monday's standup is not the end of "every Monday" — treating it as
+        the end is the most common way a recurring task disappears without
+        anybody asking it to, and `completed` being terminal here is what
+        would have made that the default.
         """
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
-        return await self.apply(obligation, "completed", actor="person", actor_id=user_id)
+
+        rule = self.rule_of(obligation)
+        if rule is None or obligation.state not in machine.LIVE:
+            return await self.apply(obligation, "completed", actor="person", actor_id=user_id)
+
+        now = dt.datetime.now(dt.UTC)
+        # Past the occurrence being ticked off, not merely past now. Somebody
+        # ticking off Monday's standup on Sunday evening means "this one is
+        # dealt with"; advancing from `now` would land on that very Monday
+        # and the tick would appear to do nothing. For one already overdue,
+        # `now` is the later of the two and skips what was missed. The same
+        # rule the reminder sweep follows, because it is the same question.
+        from_point = max(now, obligation.deadline_at or now)
+        following = rules.next_occurrence(
+            rule, after=from_point, zone=rules.resolve_zone(obligation.timezone)
+        )
+        # The chase counter belongs to one episode, and a new occurrence is a
+        # new one. Carried over, a task nagged to its cap last week would
+        # arrive at this week's occurrence already silent.
+        obligation.nag_count = 0
+        obligation.snoozed_until = None
+        return await self.apply(
+            obligation,
+            "occurrence_completed",
+            actor="person",
+            actor_id=user_id,
+            deadline_at=following,
+            now=now,
+        )
 
     async def cancel(self, *, user_id: str, obligation_id: str) -> Obligation:
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)

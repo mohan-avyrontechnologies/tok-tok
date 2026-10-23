@@ -121,6 +121,18 @@ Event = Literal[
     "promised",
     "declined",
     "completed",
+    # One occurrence of a repeat is done, and the thing itself is not.
+    #
+    # Its own event rather than `completed` with a special case, because
+    # `completed` is in `TERMINAL` and must stay there: `DONE` is how "how
+    # many did I finish" is counted, and a repeating task that landed in it
+    # every Monday would both end the series and be counted as finished
+    # fifty-two times.
+    #
+    # So this is the one move that *leaves* a live state and comes back to
+    # one. The row keeps its history, its place and its trigger; only
+    # `deadline_at` advances to the next occurrence.
+    "occurrence_completed",
     "cancelled",
     "reassigned",
     "nudge_cap_reached",
@@ -197,6 +209,17 @@ TRANSITIONS: dict[tuple[State, Event], State] = {
 for _live in LIVE:
     TRANSITIONS[(_live, "cancelled")] = "cancelled"
     TRANSITIONS[(_live, "reassigned")] = "reassigned"
+
+# Ticking off one occurrence of a repeat, from anywhere it could be ticked
+# off. Lands in `accepted` — still agreed to, nothing scheduled yet for the
+# next one until `schedule_for` is asked, which is exactly the state a fresh
+# occurrence is in.
+#
+# Not added for `waiting_for_response`: that state is waiting on a person to
+# answer, and an answer is not an occurrence. A repeat assigned to somebody
+# else who has not replied yet has nothing to tick off.
+for _live in LIVE - {"waiting_for_response"}:
+    TRANSITIONS[(_live, "occurrence_completed")] = "accepted"
 
 
 class IllegalTransitionError(Exception):

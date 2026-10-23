@@ -1469,6 +1469,32 @@ class Obligation(Base):
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # --- how it repeats. NULL freq means once, which is almost everything. ---
+    #
+    # Named and shaped exactly as the six on `reminders`, deliberately: this
+    # table is becoming the one place a thing-to-be-done lives, and when the
+    # reminders move across, a column-for-column copy is a migration anybody
+    # can read and check. A tidier shape here would have to be translated,
+    # and a translation is where a repeat rule would quietly change meaning.
+    #
+    # `deadline_at` keeps its meaning and holds the *next* occurrence, not a
+    # list of future ones — the same arrangement reminders use, for the same
+    # reason: the sweep stays one indexed range scan however many things
+    # recur for ever, and editing a repeat touches one row.
+    #
+    # The arithmetic is not duplicated. `core/reminders.next_occurrence` is
+    # already free of the database and of any model, so both tables walk
+    # occurrences with the same function rather than two that drift.
+    freq: Mapped[str | None] = mapped_column(String(16))
+    interval: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    # 0 = Monday, matching datetime.weekday(). Empty for daily and monthly.
+    by_weekday: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), default=list, server_default="{}", nullable=False
+    )
+    by_monthday: Mapped[int | None] = mapped_column(Integer)
+    at_hour: Mapped[int] = mapped_column(Integer, default=9, server_default="9", nullable=False)
+    at_minute: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+
     # Removed from every list, and still here.
     #
     # Three things need the row to exist: the event log points at it, the
@@ -1584,6 +1610,19 @@ class Obligation(Base):
             # rather than through a second reminder path written for money.
             "source_kind IN ('message', 'recording', 'document', 'ledger')",
             name="obligation_valid_source",
+        ),
+        # The same three the reminders table carries, for the same reason:
+        # a repeat rule the occurrence walker cannot read is a task that
+        # stops firing silently, and silence is the one failure nobody
+        # reports because there is nothing to see.
+        CheckConstraint(
+            "freq IS NULL OR freq IN ('daily', 'weekly', 'monthly')",
+            name="obligation_valid_freq",
+        ),
+        CheckConstraint("interval >= 1", name="obligation_positive_interval"),
+        CheckConstraint(
+            "at_hour BETWEEN 0 AND 23 AND at_minute BETWEEN 0 AND 59",
+            name="obligation_sane_clock",
         ),
         # The two list queries: what I owe, and what I am owed.
         Index("ix_obligations_owner_state", "owner_id", "state"),
