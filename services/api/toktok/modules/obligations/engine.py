@@ -774,6 +774,11 @@ class ObligationEngine:
             recording_id=recording_id,
             items=len(items),
             created=len(created),
+            # The other half of the same question. `with_place` on
+            # `recordings.ready` says the extraction captured a place; this
+            # says it reached a task. The two disagreeing is the one case
+            # neither log alone could show.
+            with_place=sum(1 for row in created if row.place_text),
         )
         return created
 

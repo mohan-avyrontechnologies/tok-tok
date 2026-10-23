@@ -845,6 +845,17 @@ class RecordingService:
             recording_id=recording.id,
             points=len(recording.key_points),
             actions=len(recording.action_items),
+            # How many action items named somewhere, and how many are the
+            # speaker's own. Both counts rather than the words themselves:
+            # these are somebody's private notes and a log is the wrong place
+            # for them, but a count is enough to tell three failures apart
+            # that otherwise look identical from a bug report — the model did
+            # not set `where`, the task was never extracted at all, or it was
+            # extracted and the screen did not show it.
+            with_place=sum(
+                1 for item in recording.action_items if str(item.get("where") or "").strip()
+            ),
+            for_me=sum(1 for item in recording.action_items if item.get("for_me") is True),
             spoken=recording.spoken_language,
             read_in=recording.language,
         )
