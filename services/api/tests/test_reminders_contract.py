@@ -496,9 +496,7 @@ class TestWhenItSpeaks:
     off once, at the moment it was set for.
     """
 
-    async def test_nothing_is_scheduled_before_the_moment_itself(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_nothing_is_scheduled_before_the_moment_itself(self, client: AsyncClient) -> None:
         """A reminder for tomorrow does not say anything today.
 
         Found by inspection rather than by a failing test, which is why this
@@ -548,3 +546,98 @@ class TestWhenItSpeaks:
             row = await db.get(Obligation, created["id"])
             assert row is not None
             assert row.next_reminder_at == row.deadline_at
+
+    async def test_the_clock_strikes_once(self, client: AsyncClient) -> None:
+        """And then the nag loop takes over, with its own cadence.
+
+        Found in production on eight migrated reminders from September. A
+        time trigger's instant stays past for ever, and
+        `("nagging", "triggered")` is a legal move — it exists so a second
+        *place crossing* can restart a chase, leaving the office twice in an
+        evening. A clock has no second crossing, so the trigger re-fired on
+        every sweep: `apply` reset the nag count each pass, the nag loop was
+        never reached, and the thing announced itself every fifteen minutes
+        with nothing counting how often.
+
+        What this asserts is the handover. The first pass triggers; the
+        second nags, and `nag_count` moving is the proof that the nag loop
+        and not the trigger is now in charge of the cadence.
+        """
+        from toktok.db.models import Obligation
+        from toktok.db.session import session_scope
+
+        session = await register(client, email="rc26@example.com")
+        created = await make(client, session, in_minutes=30)
+        gone_by = dt.datetime.now(dt.UTC) - dt.timedelta(days=30)
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            row.deadline_at = gone_by
+            row.next_reminder_at = gone_by
+
+        await _sweep()
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            assert row.state == "nagging"
+            assert row.fire_count == 1
+            assert row.nag_count == 0
+            # Bring the next chase forward rather than waiting out the real
+            # interval.
+            row.next_reminder_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
+
+        await _sweep()
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            # The nag loop ran: it counts, and the trigger does not.
+            assert row.nag_count == 1
+            assert row.state == "nagging"
+            assert row.fire_count == 2
+
+    async def test_a_passed_reminder_is_never_announced_as_late(self, client: AsyncClient) -> None:
+        """Its deadline is the moment it speaks, so there is no "late".
+
+        `deadline_passed` would be the same instant as the trigger under a
+        second name — two notifications for one moment — and with the
+        trigger now firing only once it would otherwise claim every nagging
+        row on the following pass.
+        """
+        from toktok.db.models import Obligation
+        from toktok.db.session import session_scope
+
+        session = await register(client, email="rc27@example.com")
+        created = await make(client, session, in_minutes=30)
+        gone_by = dt.datetime.now(dt.UTC) - dt.timedelta(days=2)
+
+        async with session_scope() as db:
+            row = await db.get(Obligation, created["id"])
+            assert row is not None
+            row.deadline_at = gone_by
+            row.next_reminder_at = gone_by
+
+        for _ in range(3):
+            await _sweep()
+            async with session_scope() as db:
+                row = await db.get(Obligation, created["id"])
+                assert row is not None
+                assert row.state != "overdue"
+                if row.next_reminder_at is not None:
+                    row.next_reminder_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
+
+
+async def _sweep() -> None:
+    """One pass of the obligation sweep, with the Redis the worker gets."""
+    from redis.asyncio import Redis
+
+    from toktok.config import get_settings
+    from toktok_worker.tasks.obligations import sweep_obligations
+
+    redis: Redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await sweep_obligations({"redis": redis})
+    finally:
+        await redis.aclose()

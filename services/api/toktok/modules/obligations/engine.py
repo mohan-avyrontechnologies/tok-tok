@@ -1150,16 +1150,38 @@ class ObligationEngine:
             # two fields would invite them to disagree. What differs is the
             # *event* — a time-triggered task reaching its moment starts
             # chasing, rather than going quietly overdue.
+            #
+            # Once, and `state != "nagging"` is what makes it once.
+            # `("nagging", "triggered")` exists so a second *place crossing*
+            # can restart a chase — leaving the office twice in an evening —
+            # but a clock has no second crossing. Its instant stays past for
+            # ever, so a nagging task re-triggered on every pass: `apply`
+            # reset the nag count each time, the cap was never reached, and
+            # the thing chased indefinitely. Found on eight migrated
+            # reminders from September that were still being nudged every
+            # fifteen minutes.
+            is_time = triggers.trigger_of(obligation.trigger) == "time"
             if (
-                triggers.trigger_of(obligation.trigger) == "time"
+                is_time
                 and deadline is not None
                 and deadline <= now
+                and state != "nagging"
                 and machine.can(state, "triggered")
                 and not _asleep(obligation, now=now)
             ):
                 event = "triggered"
                 counts["triggered"] += 1
-            elif deadline is not None and deadline <= now and machine.can(state, "deadline_passed"):
+            elif (
+                # Not for a time trigger, whose deadline *is* the moment it
+                # speaks. Going "overdue" at that same instant would be the
+                # trigger happening twice under two names — and with the
+                # guard above, it would claim every nagging row on the next
+                # pass and announce it as late.
+                not is_time
+                and deadline is not None
+                and deadline <= now
+                and machine.can(state, "deadline_passed")
+            ):
                 event = "deadline_passed"
                 counts["overdue"] += 1
             elif (
