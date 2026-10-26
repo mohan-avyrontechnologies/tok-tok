@@ -130,21 +130,70 @@ export function canLock(auth: DeviceAuth): boolean {
 export const NO_DEVICE_LOCK_MESSAGE =
   'Tok-Tok locks itself with your phone’s screen lock, and this phone does not have one. Add a PIN, pattern, password or fingerprint in your phone’s settings to turn the lock on.';
 
+/** Why screen capture is being blocked, for the log line and for tests. */
+export type CaptureBlock = 'sensitive-screen' | 'locked' | 'leaving' | null;
+
 /**
- * Whether the recent-apps preview should be blanked right now.
+ * Whether to block screen capture right now, and why.
  *
- * Answered at a different moment from the lock itself: the preview is taken
- * as the app *leaves*, so there is no point asking after it has gone. Now
- * that the lock is mandatory the answer is yes whenever the phone is capable
- * of locking at all — a grace period protects nothing if the chat list is
- * legible in the switcher throughout it.
+ * ## What this replaces, and why it had to change
  *
- * It is false on a phone with no screen lock, because there is no lock to
- * protect: blanking the switcher there would cost the person the preview and
- * buy them nothing.
+ * This used to be `shouldHideFromRecents(canLockNow)` — true whenever the
+ * phone was *capable* of locking, which is to say always, on every phone with
+ * a PIN. `preventScreenCaptureAsync` sets Android's `FLAG_SECURE`, and
+ * `FLAG_SECURE` blanks the recents snapshot *and* blocks screenshots. The
+ * first was wanted and the second came along with it, so nobody could take a
+ * screenshot of anything in Tok-Tok, ever. Reported as a bug, and it is one:
+ * a person cannot send a picture of their own chat to the person they are
+ * talking about it with.
+ *
+ * So the question is now asked per moment rather than per phone, and it has
+ * three answers that are each about something real:
+ *
+ * `sensitive-screen` — a mounted screen asked for it. The explicit opt-in, so
+ * that a screen which genuinely should not be photographed can say so without
+ * the whole app paying for it. See `secure-display.ts`.
+ *
+ * `locked` — the lock cover is up. The cover is opaque and the children are
+ * still mounted behind it, so a capture taken now is a capture of the thing
+ * the lock exists to hide.
+ *
+ * `leaving` — the app is no longer `active` and this phone can lock. This is
+ * the recents snapshot, and it is the one with a caveat worth stating: the
+ * snapshot is taken as the activity stops, and setting the flag on the way
+ * out is a race against it. It wins on the devices this was tried on and it
+ * is not guaranteed to. Keeping the flag on permanently is what would
+ * guarantee it, and that is the behaviour being removed — so this is a
+ * deliberate trade of a rare, brief exposure of the switcher thumbnail for
+ * screenshots that work.
+ *
+ * Null on a phone with no screen lock in the `leaving` case, because there is
+ * no lock to protect: blanking its switcher would cost the thumbnail and buy
+ * nothing. A sensitive screen still blocks there — that opt-in is about the
+ * content, not about the lock.
  */
-export function shouldHideFromRecents(canLockNow: boolean): boolean {
-  return canLockNow;
+export function captureBlock({
+  canLockNow,
+  covered,
+  foreground,
+  sensitive,
+}: {
+  /** Whether this phone has a credential the lock can use. */
+  canLockNow: boolean;
+  /** Whether the lock cover is currently over the app. */
+  covered: boolean;
+  /** Whether `AppState` says `active`. */
+  foreground: boolean;
+  /** Whether any mounted screen has asked for capture to be blocked. */
+  sensitive: boolean;
+}): CaptureBlock {
+  // Order is the order of certainty. A screen that asked is the clearest
+  // instruction in the list, and the lock being up is a fact rather than a
+  // guess about what happens next.
+  if (sensitive) return 'sensitive-screen';
+  if (covered) return 'locked';
+  if (!foreground && canLockNow) return 'leaving';
+  return null;
 }
 
 /**

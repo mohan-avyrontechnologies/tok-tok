@@ -14,12 +14,16 @@
  * protecting: the screen behind the lock is mounted, one dropped frame from
  * being visible.
  *
- * That cost is already paid elsewhere, which is why this is safe.
- * `preventScreenCaptureAsync` sets `FLAG_SECURE` whenever the phone is
- * *capable* of locking rather than only while the lock is engaged, so the
- * recents snapshot is blank either way — and `FLAG_SECURE` is also what stops
- * a screenshot. The overlay is opaque and covers the full screen, so there is
- * no frame in which anything shows through.
+ * That cost is covered by the overlay itself, which is opaque and covers the
+ * full screen, so there is no frame in which anything shows through — and by
+ * `FLAG_SECURE`, which is applied while the cover is up.
+ *
+ * `FLAG_SECURE` used to be applied whenever the phone was *capable* of
+ * locking, which is to say permanently. It blanks the recents snapshot and it
+ * also blocks screenshots, and the second was never a decision anybody took.
+ * Nobody could photograph their own chat. It is now applied per moment —
+ * cover up, app leaving, or a screen that asked — see `captureBlock` and
+ * `secure-display.ts`.
  *
  * ## Leaving is recorded, not acted on
  *
@@ -53,13 +57,14 @@ import { Button } from '@/components/ui';
 import {
   canLock,
   canPromptNow,
+  captureBlock,
   gateState,
   locksOnReturn,
-  shouldHideFromRecents,
   NO_DEVICE_LOCK_MESSAGE,
   type AppLockSettings,
   type DeviceAuth,
 } from '@/lib/app-lock';
+import { captureIsSensitive, onSensitiveChange } from '@/lib/secure-display';
 import { openSecuritySettings, promptUnlock } from '@/lib/app-lock-prompt';
 import { expectingSystemUi } from '@/lib/system-ui';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -96,23 +101,17 @@ export function AppLockGate({
   // button. A counter rather than a boolean so two attempts in a row are two
   // distinct values and the effect actually re-runs.
   const [attempt, setAttempt] = useState(0);
+  // Whether `AppState` says the app is in front. Tracked as state rather than
+  // read on demand because the capture flag is applied from an effect, and an
+  // effect cannot re-run on something it does not depend on.
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  // Bumped when a screen mounts or unmounts a capture claim.
+  const [sensitiveAt, setSensitiveAt] = useState(0);
   const leftAt = useRef<number | null>(null);
 
   const capable = auth !== null && canLock(auth);
 
-  // Capable, not engaged. See the note above about when the snapshot is
-  // taken. A phone with no screen lock is left alone: blanking its switcher
-  // would cost the preview and protect nothing.
-  useEffect(() => {
-    if (shouldHideFromRecents(capable)) {
-      void ScreenCapture.preventScreenCaptureAsync().catch(() => {});
-      return () => {
-        void ScreenCapture.allowScreenCaptureAsync().catch(() => {});
-      };
-    }
-    void ScreenCapture.allowScreenCaptureAsync().catch(() => {});
-    return undefined;
-  }, [capable]);
+  useEffect(() => onSensitiveChange(() => setSensitiveAt((n) => n + 1)), []);
 
   const unlock = useCallback(async () => {
     if (asking) return;
@@ -140,6 +139,10 @@ export function AppLockGate({
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next: AppStateStatus) => {
       if (next === 'background' || next === 'inactive') {
+        // First, so the capture flag is applied in the same tick the app is
+        // told it is leaving. The recents snapshot is taken as the activity
+        // stops and this is a race against it — see `captureBlock`.
+        setForeground(false);
         const at = Date.now();
         // Remembered either way, so the return path can judge it. What is
         // *not* done here any more is locking on the way out.
@@ -152,9 +155,8 @@ export function AppLockGate({
         // time, which made recording and uploading impossible.
         //
         // The switcher preview, which is what locking early protected, is
-        // covered by `FLAG_SECURE` instead — and that is applied whenever the
-        // phone is *capable* of locking rather than only while it is engaged,
-        // so nothing is lost by waiting.
+        // covered by `FLAG_SECURE` instead, applied as the app leaves —
+        // `setForeground(false)` above is what does it.
         // Whether this was ours is decided *here*, on the way out, and
         // remembered — not asked again on the way back.
         //
@@ -167,6 +169,7 @@ export function AppLockGate({
         return;
       }
       if (next === 'active') {
+        setForeground(true);
         // Asked again on every return, because the answer changes while the
         // app is away — this is what makes a trip to the security settings
         // take effect without a restart.
@@ -204,6 +207,33 @@ export function AppLockGate({
 
   const state = gateState({ ready, auth, unlocked, skippedThisLaunch });
 
+  // The one place that talks to the native module.
+  //
+  // Applied from the decision rather than from a permanent setting, which is
+  // the whole of the screenshot fix: `FLAG_SECURE` is on while the lock cover
+  // is up, while the app is leaving, and while a screen has asked — and off
+  // the rest of the time, which is when somebody is actually looking at the
+  // app and might want a picture of it.
+  //
+  // `sensitiveAt` is in the dependency list for its side effect only: the
+  // claim count is module state, so this is what re-runs the effect when it
+  // changes.
+  useEffect(() => {
+    const reason = captureBlock({
+      canLockNow: capable,
+      covered: state !== 'open',
+      foreground,
+      sensitive: captureIsSensitive(),
+    });
+    if (reason !== null) {
+      // eslint-disable-next-line no-console
+      console.log(`[app-lock] blocking screen capture: ${reason}`);
+      void ScreenCapture.preventScreenCaptureAsync().catch(() => {});
+      return;
+    }
+    void ScreenCapture.allowScreenCaptureAsync().catch(() => {});
+  }, [capable, state, foreground, sensitiveAt]);
+
   // Ask as soon as the lock engages *and the activity can show a prompt*, so
   // the usual path is one glance at a fingerprint reader rather than a tap
   // and then a glance.
@@ -238,9 +268,9 @@ export function AppLockGate({
   // chat list; somebody halfway through an upload came back to nothing.
   //
   // Absolutely positioned, `inset: 0`, opaque background, so there is no
-  // frame in which the screen behind shows through. The recents snapshot and
-  // screenshots are handled by `FLAG_SECURE`, which is applied on capability
-  // rather than on engagement — see the note at the top of the file.
+  // frame in which the screen behind shows through. `FLAG_SECURE` is applied
+  // for as long as this cover is up, which is what stops a capture of the
+  // mounted screen behind it — see the effect above.
   return (
     <View style={{ flex: 1 }}>
       {children}

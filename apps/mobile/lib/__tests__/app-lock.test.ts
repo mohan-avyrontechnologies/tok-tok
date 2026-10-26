@@ -19,7 +19,7 @@ import {
   gateState,
   locksOnReturn,
   parseSettings,
-  shouldHideFromRecents,
+  captureBlock,
   type AppLockSettings,
   type GateInput,
 } from '../app-lock';
@@ -63,18 +63,46 @@ describe('leaving and coming back', () => {
   });
 });
 
-describe('the recents preview', () => {
-  it('is blanked whenever the phone can lock, not only while locked', () => {
-    // The switcher snapshot is taken as the app leaves. A five-minute grace
-    // period protects nothing if the chat list is legible in the switcher
-    // for those five minutes.
-    expect(shouldHideFromRecents(true)).toBe(true);
+describe('blocking screen capture', () => {
+  const looking = { canLockNow: true, covered: false, foreground: true, sensitive: false };
+
+  it('does not block while somebody is looking at the app', () => {
+    // The reported bug, and the whole point of the change. This answered
+    // "block" for every phone with a PIN, which is to say always, so nobody
+    // could take a screenshot of anything in Tok-Tok.
+    expect(captureBlock(looking)).toBeNull();
   });
 
-  it('is left alone on a phone with no screen lock', () => {
-    // Nothing to protect there, so blanking the preview would cost the
-    // person their switcher thumbnail and buy them nothing.
-    expect(shouldHideFromRecents(false)).toBe(false);
+  it('blocks while the lock cover is up', () => {
+    // The children stay mounted behind the cover, so a capture now is a
+    // capture of exactly what the lock is for.
+    expect(captureBlock({ ...looking, covered: true })).toBe('locked');
+  });
+
+  it('blocks as the app leaves, for the switcher thumbnail', () => {
+    expect(captureBlock({ ...looking, foreground: false })).toBe('leaving');
+  });
+
+  it('leaves the thumbnail alone on a phone with no screen lock', () => {
+    // Nothing to protect: there is no lock, so blanking the preview would
+    // cost the thumbnail and buy nothing.
+    expect(captureBlock({ ...looking, foreground: false, canLockNow: false })).toBeNull();
+  });
+
+  it('blocks when a screen asks, wherever the app is', () => {
+    // The opt-in is about the content, so it holds in the foreground and on
+    // a phone with no lock — neither of which is a statement about whether
+    // this screen should be photographed.
+    expect(captureBlock({ ...looking, sensitive: true })).toBe('sensitive-screen');
+    expect(captureBlock({ ...looking, sensitive: true, canLockNow: false })).toBe(
+      'sensitive-screen',
+    );
+  });
+
+  it('still blocks while locked on a phone that cannot lock', () => {
+    // Reachable: `gateState` shows the unavailable screen on such a phone,
+    // and that screen is a cover like any other.
+    expect(captureBlock({ ...looking, canLockNow: false, covered: true })).toBe('locked');
   });
 });
 
