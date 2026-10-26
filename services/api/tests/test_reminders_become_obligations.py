@@ -38,17 +38,22 @@ from toktok.db.session import session_scope
 
 pytestmark = pytest.mark.integration
 
-MIGRATION = (
-    Path(__file__).resolve().parents[3]
-    / "infra"
-    / "alembic"
-    / "versions"
-    / "b6d24e8f1a07_reminders_become_obligations.py"
+VERSIONS = Path(__file__).resolve().parents[3] / "infra" / "alembic" / "versions"
+
+#: The move, then the correction to it, in the order alembic runs them.
+#:
+#: Both, because they are one operation as far as any database that has not
+#: migrated yet is concerned — and because the property the second one
+#: restores is a property of the pair. See
+#: `c7e35a91d268_a_migration_must_not_make_anything_speak`.
+MIGRATIONS = (
+    VERSIONS / "b6d24e8f1a07_reminders_become_obligations.py",
+    VERSIONS / "c7e35a91d268_a_migration_must_not_make_anything_speak.py",
 )
 
 
-def _load() -> Any:
-    spec = importlib.util.spec_from_file_location("reminders_become_obligations", MIGRATION)
+def _load(path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -68,7 +73,8 @@ def _apply(sync_connection: Any) -> None:
 
     context = MigrationContext.configure(sync_connection)
     with Operations.context(context):
-        _load().upgrade()
+        for path in MIGRATIONS:
+            _load(path).upgrade()
 
 
 async def migrate() -> None:
@@ -414,3 +420,110 @@ class TestWhatIsLeftBehind:
         assert await obligation(legacy) is None
         async with session_scope() as db:
             assert await db.get(Reminder, legacy) is not None
+
+
+class TestItDoesNotMakeAnythingSpeak:
+    """The rule the first migration broke, and the reason for the second.
+
+    Eight of the twenty-eight rows in production were overdue and had fired
+    weeks ago — still `pending`, sitting in Overdue, deliberately silent. The
+    old sweep kept them quiet by comparing `last_fired_at` against `due_at`.
+    Giving them a reminder time in the past woke all eight at once.
+
+    Nothing reached anybody, because none of those accounts had a registered
+    device. That is luck and not design, which is what these assert.
+    """
+
+    async def test_a_reminder_that_already_fired_stays_silent(self, client: AsyncClient) -> None:
+        me = await register(client, email="quiet1@example.com")
+        fired = dt.datetime.now(dt.UTC) - dt.timedelta(days=30)
+        legacy = await a_legacy_reminder(
+            me,
+            title="Rang last month",
+            due_at=fired,
+            last_fired_at=fired + dt.timedelta(minutes=1),
+            fire_count=1,
+        )
+
+        await migrate()
+
+        moved = await obligation(legacy)
+        assert moved is not None
+        # Still outstanding, still completable — and scheduled for nothing.
+        assert moved.state == "promised"
+        assert moved.next_reminder_at is None
+        shown = await client.get(f"/v1/reminders/{legacy}", headers=auth_headers(me))
+        assert shown.json()["status"] == "pending"
+
+    async def test_one_that_has_not_fired_yet_is_still_armed(self, client: AsyncClient) -> None:
+        # The other half: a reminder set for later must still go off.
+        me = await register(client, email="quiet2@example.com")
+        legacy = await a_legacy_reminder(me, due_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=4))
+
+        await migrate()
+
+        moved = await obligation(legacy)
+        assert moved is not None
+        assert moved.next_reminder_at == moved.deadline_at
+
+    async def test_one_overdue_that_never_fired_is_still_armed(self, client: AsyncClient) -> None:
+        """Late beats lost.
+
+        A reminder whose moment passed while the worker was down has not had
+        its say, so it still gets one. The test is `last_fired_at`, not
+        whether the deadline is in the past.
+        """
+        me = await register(client, email="quiet3@example.com")
+        legacy = await a_legacy_reminder(
+            me,
+            due_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=2),
+            last_fired_at=None,
+            fire_count=0,
+        )
+
+        await migrate()
+
+        moved = await obligation(legacy)
+        assert moved is not None
+        assert moved.next_reminder_at == moved.deadline_at
+
+    async def test_a_deleted_row_is_scheduled_for_nothing(self, client: AsyncClient) -> None:
+        me = await register(client, email="quiet4@example.com")
+        legacy = await a_legacy_reminder(
+            me,
+            due_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=4),
+            deleted_at=dt.datetime.now(dt.UTC),
+        )
+
+        await migrate()
+
+        moved = await obligation(legacy)
+        assert moved is not None
+        assert moved.next_reminder_at is None
+
+    async def test_a_row_somebody_has_acted_on_is_left_alone(self, client: AsyncClient) -> None:
+        """The limit on what the correction touches.
+
+        Undoing a person's own action to tidy up after a migration would be
+        worse than the bug. `nag_count` is the test: the trigger firing does
+        not increment it, the first nag does.
+        """
+        me = await register(client, email="quiet5@example.com")
+        fired = dt.datetime.now(dt.UTC) - dt.timedelta(days=30)
+        legacy = await a_legacy_reminder(
+            me, due_at=fired, last_fired_at=fired + dt.timedelta(minutes=1)
+        )
+        await migrate()
+        async with session_scope() as db:
+            row = await db.get(Obligation, legacy)
+            assert row is not None
+            row.state = "nagging"
+            row.nag_count = 2
+            row.next_reminder_at = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=15)
+
+        await migrate()
+
+        moved = await obligation(legacy)
+        assert moved is not None
+        assert moved.state == "nagging"
+        assert moved.nag_count == 2
