@@ -194,10 +194,19 @@ class TestADebtSaidInAMessage:
 
 
 class TestWhatChatWillNotRecord:
-    @pytest.mark.parametrize("confidence", [0.94, 0.7, 0.0])
-    async def test_anything_short_of_sure(self, client: AsyncClient, confidence: float) -> None:
-        # The same bar recordings are held to, and for the same reason. 0.94
-        # is included because it would be plenty for a task.
+    @pytest.mark.parametrize("confidence", [0.69, 0.4, 0.0])
+    async def test_anything_that_might_not_be_money(
+        self, client: AsyncClient, confidence: float
+    ) -> None:
+        """The bar moved, and it is answering a different question now.
+
+        It used to be 0.95 — the bar for acting *without asking*, back when
+        the alternative was proposing the row. Nothing is proposed any more,
+        so what is left is whether the sentence was about money at all, and
+        the schema tells the model to score low for a price being discussed,
+        a joke, or a number that might not be money. See
+        `schemas.MONEY_HEARD`.
+        """
         hari, dinesh, conversation_id = await a_chat(client)
         message = await said(client, hari, conversation_id, "maybe 2000 rupees or so")
 

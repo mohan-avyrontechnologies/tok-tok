@@ -69,10 +69,16 @@ from toktok.db.models import (
 from toktok.logging import get_logger
 from toktok.modules.assist.service import assist_is_on
 from toktok.modules.ledger.service import LedgerService
-from toktok.modules.obligations.schemas import EXTRACTION_SCHEMA, passes, system_prompt
+from toktok.modules.obligations.schemas import (
+    EXTRACTION_SCHEMA,
+    heard_as_money,
+    passes,
+    system_prompt,
+)
 from toktok.modules.obligations.service import ObligationService, task_key
+from toktok.modules.places.naming import PlaceNaming
 from toktok.modules.reminders.service import ReminderService
-from toktok.providers.interfaces import LlmProvider
+from toktok.providers.interfaces import GeocodingProvider, LlmProvider
 
 log = get_logger(__name__)
 
@@ -195,9 +201,19 @@ class Reattribution:
 
 
 class ObligationEngine:
-    def __init__(self, db: AsyncSession, llm: LlmProvider) -> None:
+    def __init__(
+        self, db: AsyncSession, llm: LlmProvider, geocoder: GeocodingProvider | None = None
+    ) -> None:
         self.db = db
         self.llm = llm
+        #: For settling a place a task named, without asking anybody.
+        #:
+        #: Optional, and None is a working configuration rather than a
+        #: degraded one: the task is still created, it simply names a place
+        #: nobody has matched yet and the row offers to fix it. That is also
+        #: what every caller written before this got, so nothing had to be
+        #: updated to keep working.
+        self.geocoder = geocoder
         self.service = ObligationService(db)
         #: Ledger entries this instance created, for the caller to announce.
         #:
@@ -211,6 +227,33 @@ class ObligationEngine:
         #: go out after the transaction commits. See `_deliver` in the worker
         #: for why that ordering is not negotiable.
         self.noted_money: list[LedgerEntry] = []
+
+    async def _settle_place(self, obligation: Obligation) -> None:
+        """Give a task that named a place somewhere to fire, and a trigger.
+
+        Both halves, because either alone is a task that cannot work: a
+        place with no trigger is never watched, and a trigger with no place
+        can never fire.
+
+        There is no confirmation card now. A task that named a place either
+        arrives ready or arrives saying it could not be matched, and the row
+        carries Change place either way.
+
+        `arrive` and not `leave`: "meet Rahul near Aminpur" is somewhere to
+        be when reminded. Leaving is a different sentence and the extraction
+        does not distinguish them yet, so the common reading is the one
+        taken — and it is one tap to change.
+        """
+        if self.geocoder is None or not obligation.place_text or obligation.place_id:
+            return
+        place = await PlaceNaming(self.db, self.geocoder).settle(
+            user_id=obligation.owner_id, said=obligation.place_text
+        )
+        if place is None:
+            return
+        obligation.place_id = place.id
+        obligation.trigger = "arrive"
+        await self.db.flush()
 
     # -- chat -------------------------------------------------------------
 
@@ -338,7 +381,7 @@ class ObligationEngine:
             return None
 
         confidence = _confidence_of(said)
-        if not autonomy.acts_on_money(confidence):
+        if not heard_as_money(confidence):
             log.info(
                 "ledger.below_bar",
                 message_id=message.id,
@@ -732,25 +775,18 @@ class ObligationEngine:
                 item, recording=recording, voices=voices, candidates=candidates
             )
             importance = str(item.get("importance") or "normal")
-            # Act, or ask.
+            # Act. There is no longer an "or ask".
             #
-            # Until now every action item from a recording arrived as a
-            # suggestion, however plainly the transcript had stated it — so
-            # "I'll send the deck by Friday" produced a card asking whether
-            # the person had meant it. Four of those from one meeting is a
-            # form, and the product's whole claim is that it keeps track so
-            # nobody has to.
+            # Every action item from a recording used to arrive as a
+            # suggestion unless a confidence score and two refusals let it
+            # through, and the result was a product that asked: four items
+            # out of one meeting was four cards, and a card is the form this
+            # is supposed to replace.
             #
-            # The refusals are in `core/autonomy.py` and are not negotiable
-            # by a confidence score: nothing medical, and nothing owned by
-            # anybody but the person whose recording this is.
-            acting = autonomy.acts_without_asking(
-                confidence=_confidence_of(item),
-                importance=importance,
-                for_owner=owner_id == recording.owner_id,
-                names_a_place=bool(_text_or_none(item.get("where"))),
-            )
-
+            # What decides whether a thing is written down at all is still
+            # `schemas.passes`, one layer up. What is gone is the second,
+            # higher bar between "recorded" and "acted on" — see
+            # `core/autonomy.py`, including what was given up with it.
             obligation = await self.service.create(
                 kind="assignment" if assigner_id else "promise",
                 owner_id=owner_id,
@@ -765,17 +801,14 @@ class ObligationEngine:
                 confidence=_confidence_of(item),
                 importance=importance,
                 place_text=_text_or_none(item.get("where")),
-                # A task the transcript states plainly is created; everything
-                # else is proposed. The one invariant that has not moved is
-                # the one this comment used to describe: an obligation owned
-                # by somebody *else* is always a suggestion, because a
-                # recording is not their agreement — they were not asked and
-                # they did not press record. `acts_without_asking` enforces
-                # that through `for_owner`.
-                suggested=not acting,
-                auto=acting,
+                # Live, and marked as nobody having been asked — which is
+                # what earns it the "Added: …" line, the undo and the
+                # "Not a task" action on the row.
+                suggested=False,
+                auto=True,
             )
             if obligation is not None:
+                await self._settle_place(obligation)
                 created.append(obligation)
 
         log.info(
@@ -839,7 +872,7 @@ class ObligationEngine:
 
         for index, item in enumerate(said):
             confidence = _confidence_of(item)
-            if not autonomy.acts_on_money(confidence):
+            if not heard_as_money(confidence):
                 # Dropped rather than kept as a suggestion. A ledger with a
                 # pending tray is a ledger nobody reconciles, and the
                 # transcript is still on screen for anybody who wants to add
@@ -887,10 +920,9 @@ class ObligationEngine:
 
             if entry.due_at is not None:
                 # Chased through the one table that knows how, rather than a
-                # second nudge path for money. Suggested, like everything else
-                # a model found with a deadline attached: the entry itself is
-                # the automatic part, and being nagged is a separate
-                # imposition.
+                # second nudge path for money. Created like everything
+                # else now: the entry and the chase arrive together, and the
+                # row says it was added automatically.
                 await self.service.create(
                     kind="promise" if entry.direction == money.OWED_BY_ME else "assignment",
                     owner_id=recording.owner_id,
@@ -903,7 +935,8 @@ class ObligationEngine:
                     timezone=zone,
                     evidence=entry.evidence,
                     confidence=confidence,
-                    suggested=True,
+                    suggested=False,
+                    auto=True,
                 )
 
         log.info(
@@ -998,7 +1031,20 @@ class ObligationEngine:
             )
             if owner_id == row.owner_id:
                 continue
-            if row.state != "suggested":
+            if not autonomy.can_undo(
+                auto_created=row.auto_created_at is not None,
+                state=row.state,
+                reminder_count=row.reminder_count,
+            ):
+                # Somebody has engaged with this one. The test used to be
+                # "is it still a suggestion", which meant the same thing
+                # while suggestions existed: a row nobody had looked at.
+                #
+                # `can_undo` asks that question directly — created without
+                # anybody being asked, still in the state it was born in,
+                # and never having interrupted anyone — so the rule survives
+                # the gate that used to express it. A task somebody accepted
+                # or has already been nagged about keeps its owner.
                 left_alone += 1
                 continue
 
@@ -1008,14 +1054,14 @@ class ObligationEngine:
             row.kind = "assignment" if assigner_id else "promise"
             row.waiting_ids = [assigner_id] if assigner_id and assigner_id != owner_id else []
             await self.db.flush()
-            # Logged as a transition from `suggested` to `suggested`, which is
+            # Logged as a transition from the state to itself, which is
             # the truth: the state did not change, the attribution did. The
             # actor is the person who filled the map in, not the model.
             await self.service.log_event(
                 row,
                 event="reattributed",
-                from_state="suggested",
-                to_state="suggested",
+                from_state=row.state,
+                to_state=row.state,
                 actor="person",
                 actor_id=recording.owner_id,
                 evidence=f"speaker map: {previous} -> {owner_id}",

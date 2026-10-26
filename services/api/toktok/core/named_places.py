@@ -56,6 +56,14 @@ from dataclasses import dataclass
 #: second kind of place, to express something that is one column.
 MENTIONED = "mentioned"
 
+#: The place somebody lives, which is the one every other guess falls back to.
+#:
+#: Named here rather than written as a literal at each call site because two
+#: of them are decisions rather than filters: `points_at_a_saved_place` maps
+#: the word "home" onto it, and `PlaceNaming.bias_for` uses it as the centre
+#: of a search when there is no phone to ask.
+HOME = "home"
+
 #: What a mentioned place is promoted to on its second use. The ordinary kind,
 #: which is exactly the point: by then it is a place this person actually
 #: goes.

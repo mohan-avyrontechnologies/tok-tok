@@ -410,15 +410,30 @@ def snooze_until(
 
 
 def ignores_quiet_hours(importance: Importance) -> bool:
-    """Whether the night applies to this task.
+    """Whether the night applies to this task. It always does, now.
 
-    It does not, for `medical`, and that is a deliberate asymmetry rather than
-    an oversight. The quiet window exists so an assistant does not wake
-    somebody over a task that can wait until eight; medication and safety are
-    the category of thing that cannot, and a dose deferred to morning is the
-    reminder failing at the one job it had.
+    This used to answer True for `medical`, on the argument that medication
+    and safety are the category of thing that cannot wait until eight — a
+    dose deferred to morning is the reminder failing at the one job it had.
+    That argument is still true, and it was affordable only while nothing
+    medical could be created without somebody being asked first.
+
+    Nothing is asked about any more. A medical item is now created from a
+    sentence in a recording like any other, so the loudest thing the product
+    can do is also the thing it can now do by mistake: a 3 AM alarm about
+    somebody else's tablets, from a misheard line, with nobody having agreed
+    to it.
+
+    So the exemption goes and the auto-creation comes in its place. A medical
+    reminder that is wrong now waits until morning to be wrong, and one that
+    is right is late rather than absent — which is the trade that makes
+    creating it without asking survivable at all.
+
+    Kept as a function rather than deleted at the call sites: it is a product
+    decision with an argument on both sides, and one place to change it back
+    is worth more than four `if` statements removed.
     """
-    return importance == "medical"
+    return False
 
 
 def next_nag_at(

@@ -140,15 +140,20 @@ class TestWhatReachesTheTask:
         # And no place is chosen yet, which is the state the card exists for.
         assert row.place_id is None
 
-    async def test_a_task_naming_a_place_is_asked_about_rather_than_created(
+    async def test_a_task_naming_a_place_is_created_with_the_words_it_named(
         self, client: AsyncClient
     ) -> None:
-        """It arrives as a suggestion even at high confidence.
+        """It used to arrive as a suggestion even at high confidence.
 
-        Agreed in `core/autonomy.py`: a place-triggered task needs a place
-        somebody has chosen, and the extraction produces only the words. A
-        confident reading does not change that, so this one is asked about —
-        which is also what puts it in front of the confirmation card.
+        The reason was real: a place-triggered task needs a place somebody
+        has chosen, the extraction produces only the words, and a confident
+        reading of the words does not choose a place. So it was asked about.
+
+        Nothing is asked about now. `PlaceNaming.settle` picks the best
+        local candidate — a locality over a business, nearer over further —
+        and the row carries Change place for when it picks wrong. With no
+        geocoder configured, as here, the task still arrives carrying the
+        words, which is what the row shows and what the lookup works from.
         """
         session = await register(client, email="fp3@example.com", display_name="Dinesh")
         recording = await a_recording(client, session)
@@ -159,7 +164,9 @@ class TestWhatReachesTheTask:
             row = await db.scalar(select(Obligation).where(Obligation.source_id == recording["id"]))
 
         assert row is not None
-        assert row.state == "suggested"
+        assert row.state != "suggested"
+        assert row.auto_created_at is not None
+        assert row.place_text
 
 
 class TestWhatTheRowCanSay:

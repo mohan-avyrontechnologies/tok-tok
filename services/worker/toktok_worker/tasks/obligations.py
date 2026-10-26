@@ -31,7 +31,7 @@ from toktok.db.session import session_scope
 from toktok.logging import get_logger
 from toktok.modules.obligations.engine import Nudge, ObligationEngine
 from toktok.providers.interfaces import PushProvider
-from toktok.providers.registry import get_llm_provider, get_push_provider
+from toktok.providers.registry import get_geocoding_provider, get_llm_provider, get_push_provider
 from toktok.realtime import presence
 from toktok.realtime.broadcast import broadcast_obligation_changed, broadcast_obligation_due
 from toktok_worker.tasks.push import prune
@@ -62,7 +62,10 @@ async def read_recording_obligations(ctx: dict[str, Any], recording_id: str) -> 
     """
     noted: list[tuple[str, str]] = []
     async with session_scope() as db:
-        engine = ObligationEngine(db, get_llm_provider())
+        # With a geocoder, so a task that named a place arrives with
+        # somewhere to fire rather than waiting for a card that no longer
+        # exists. See `ObligationEngine._settle_place`.
+        engine = ObligationEngine(db, get_llm_provider(), get_geocoding_provider())
         try:
             created = await engine.read_recording(recording_id)
             # Captured inside the session: the rows are detached once it

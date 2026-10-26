@@ -210,9 +210,7 @@ class TestTheNagLoop:
     def test_chasing_continues_until_it_is_done(self) -> None:
         """No cap, which is what was asked for. Snoozing is the relief valve."""
         assert machine.DEFAULT_POLICY.max_nags is None
-        assert (
-            machine.next_nag_at(last_nag_at=NOW, count=500, importance="normal") is not None
-        )
+        assert machine.next_nag_at(last_nag_at=NOW, count=500, importance="normal") is not None
 
     def test_the_cadence_resumes_rather_than_catching_up(self) -> None:
         """Measured from the last nag, so a phone that was off does not fire
@@ -223,9 +221,7 @@ class TestTheNagLoop:
 
     def test_a_cap_stops_it_when_one_is_set(self) -> None:
         capped = machine.Policy(max_nags=3)
-        at_cap = machine.next_nag_at(
-            last_nag_at=NOW, count=3, importance="normal", policy=capped
-        )
+        at_cap = machine.next_nag_at(last_nag_at=NOW, count=3, importance="normal", policy=capped)
         under = machine.next_nag_at(last_nag_at=NOW, count=2, importance="normal", policy=capped)
         assert at_cap is None
         assert under is not None
@@ -242,11 +238,20 @@ class TestTheNagLoop:
             gap = machine.snooze_until(NOW, importance) - NOW
             assert gap > machine.nag_interval_for(importance)
 
-    def test_medical_tasks_ignore_the_night(self) -> None:
-        """A dose deferred until morning is the reminder failing at its job."""
-        assert machine.ignores_quiet_hours("medical")
-        assert not machine.ignores_quiet_hours("important")
-        assert not machine.ignores_quiet_hours("normal")
+    def test_nothing_ignores_the_night_any_more(self) -> None:
+        """Medical used to, and a dose deferred until morning is the
+        reminder failing at its job. That argument has not changed; what
+        changed is what it was paying for.
+
+        The exemption was affordable while nothing medical could be created
+        without somebody being asked. Everything is created now, so the
+        loudest thing the product can do became something it can do by
+        mistake — a 3 AM alarm about somebody else's tablets, from a
+        misheard line. A medical reminder that is wrong now waits until
+        morning to be wrong.
+        """
+        for importance in ("medical", "important", "normal"):
+            assert not machine.ignores_quiet_hours(importance)  # type: ignore[arg-type]
 
     def test_being_done_is_reachable_from_chasing(self) -> None:
         assert machine.next_state("nagging", "completed") == "completed"

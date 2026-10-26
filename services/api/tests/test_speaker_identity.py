@@ -220,14 +220,17 @@ class TestWhatItDoesToTheTasks:
         assert {row.assigner_id for row in after} == {owner["user"]["id"]}
         assert {tuple(row.waiting_ids) for row in after} == {(owner["user"]["id"],)}
 
-    async def test_they_stay_suggestions(self, client: AsyncClient) -> None:
+    async def test_they_are_corrected_in_place(self, client: AsyncClient) -> None:
         """A correction, not a reassignment.
 
-        `reassign` closes the original and opens a replacement in
-        `waiting_for_response` — right for a person handing work over, wrong
-        here. Nothing was agreed, so there is no transfer to record, and
-        putting the new owner into `waiting_for_response` would start nudging
-        them about a task they have never seen.
+        `reassign` closes the original and opens a replacement — right for a
+        person handing work over, wrong here. Nothing was agreed by anybody,
+        so there is no transfer to record, and the row simply learns whose
+        it was all along.
+
+        This asserted the rows stayed `suggested` with nothing scheduled.
+        Nothing is a suggestion now, so what it checks is the part that
+        still matters: the same rows, edited, rather than a second pair.
         """
         owner, other = await two_people(client)
         recording_id = await a_read_meeting(client, owner)
@@ -236,8 +239,8 @@ class TestWhatItDoesToTheTasks:
         )
 
         after = await rows_for(recording_id)
-        assert [row.state for row in after] == ["suggested"] * 2
-        assert [row.next_reminder_at for row in after] == [None] * 2
+        assert all(row.state != "suggested" for row in after)
+        assert all(row.auto_created_at is not None for row in after)
         # Two rows, not four. Re-running the reader would have made a second
         # pair under the new owner, because its dedupe key includes the owner.
         assert len(after) == 2
@@ -283,24 +286,26 @@ class TestWhatItDoesToTheTasks:
     ) -> None:
         """The decision this feature is not allowed to undo.
 
-        Somebody looked at that task and accepted it. Moving it on the
+        Somebody looked at that task and dealt with it. Moving it on the
         strength of a speaker label edited afterwards would quietly reverse a
         person's decision, which is worse than a task with the wrong owner —
         and they can still reassign it themselves, which writes the transfer
         honestly in both histories.
+
+        The engagement used to be confirming a suggestion. Tasks are born
+        live now, so accepting one is not a move the machine has — what
+        marks a row as dealt with is `can_undo` saying no, and finishing it
+        is the plainest way to get there.
         """
         owner, other = await two_people(client)
         recording_id = await a_read_meeting(client, owner)
 
         rows = await rows_for(recording_id)
         accepted = next(row for row in rows if row.task == "Send the deck")
-        # No body at all, which is what a bare tap is. Until this change the
-        # signature required one and answered "body: field required" — every
-        # client we ship happens to send `{}`, so it never showed up.
-        confirmed = await client.post(
-            f"/v1/obligations/{accepted.id}/confirm", headers=auth_headers(owner)
+        answered = await client.post(
+            f"/v1/obligations/{accepted.id}/complete", headers=auth_headers(owner)
         )
-        assert confirmed.status_code == 200, confirmed.text
+        assert answered.status_code == 200, answered.text
 
         response = await set_speakers(
             client, owner, recording_id, {"Speaker 2": {"user_id": other["user"]["id"]}}
@@ -337,7 +342,7 @@ class TestWhatItDoesToTheTasks:
         # The state did not change; the attribution did. Recording it as a
         # transition between two different states would be a lie about what
         # happened.
-        assert (entry.from_state, entry.to_state) == ("suggested", "suggested")
+        assert entry.from_state == entry.to_state
         assert entry.actor == "person"
         assert entry.actor_id == owner["user"]["id"]
 

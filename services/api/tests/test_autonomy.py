@@ -1,85 +1,65 @@
-"""When the assistant acts, and when it asks.
+"""What happens after the assistant acts, now that it always acts.
 
-The decision is four lines of code and most of a product. These pin the two
-refusals that confidence is not allowed to override, because both of them are
-the kind of rule that gets relaxed by somebody who is looking at a confidence
-score and not at what acting on it would cost.
+This file used to pin the two refusals confidence was not allowed to
+override. Both are gone with the gate: every commitment heard becomes a task
+immediately, including the medical ones and the ones somebody else owes.
+
+So what is pinned here now is the other half of that bargain — undo, and the
+quiet window that medical no longer ignores — plus the absence of the gate
+itself, because a decision that is deleted rather than defaulted is the only
+kind that cannot be quietly reinstated with a threshold.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from toktok.core.autonomy import (
-    ACT_ON_MONEY,
-    ACT_WITHOUT_ASKING,
-    acts_on_money,
-    acts_without_asking,
-    can_undo,
-    can_undo_money,
-)
+from toktok.core import autonomy
+from toktok.core import obligations as machine
+from toktok.core.autonomy import can_undo, can_undo_money
+from toktok.modules.obligations.schemas import MONEY_HEARD, heard_as_money
 
 
-class TestActingWithoutAsking:
-    def test_a_confident_reading_of_my_own_task_acts(self) -> None:
-        # The whole point of the change: a meeting where somebody said in so
-        # many words that they would do something should not produce a form.
-        assert acts_without_asking(confidence=0.95) is True
+class TestThereIsNoLongerAGate:
+    """The module stopped deciding whether to act.
 
-    def test_an_unsure_reading_asks(self) -> None:
-        assert acts_without_asking(confidence=0.7) is False
+    `acts_without_asking` took a confidence and two refusals and answered
+    "create it" or "propose it". Everything is created now, so there is
+    nothing left to ask it — and these assert that the decision is really
+    gone rather than defaulted to true somewhere, because a gate that still
+    exists is a gate somebody will put a threshold back into.
+    """
 
-    def test_the_bar_is_inclusive(self) -> None:
-        # Stated rather than left to a reader of `>=`: a model that returns
-        # exactly the threshold is on the acting side of it.
-        assert acts_without_asking(confidence=ACT_WITHOUT_ASKING) is True
+    def test_the_gate_is_not_there_to_be_called(self) -> None:
+        assert not hasattr(autonomy, "acts_without_asking")
+        assert not hasattr(autonomy, "ACT_WITHOUT_ASKING")
 
-    def test_nothing_medical_acts_on_its_own(self) -> None:
-        """The loudest failure in the system, so it is decided first.
+    def test_nor_the_money_one(self) -> None:
+        # What replaced it is a *recognition* bar and lives with the other
+        # recognition thresholds — see `schemas.heard_as_money`. Keeping it
+        # here would have made it look like the old gate under a new name.
+        assert not hasattr(autonomy, "acts_on_money")
+        assert not hasattr(autonomy, "ACT_ON_MONEY")
 
-        Medical is the one importance that ignores quiet hours, by design,
-        because it is what wakes somebody about medication. A confident
-        misreading of a sentence about somebody else's tablets is therefore a
-        3 AM alarm, and no confidence score is evidence about that.
-        """
-        assert acts_without_asking(confidence=0.99, importance="medical") is False
+    def test_nothing_is_exempt_from_being_created(self) -> None:
+        # The two refusals that used to override confidence. Asserted as
+        # absences because each was a named thing somebody could reinstate
+        # by accident while fixing something else.
+        assert not hasattr(autonomy, "ALWAYS_ASK_IMPORTANCE")
 
-    def test_an_important_task_still_acts(self) -> None:
-        # Only medical is held back. "Important" raises the insistence of the
-        # nudges; it does not change what a false positive costs.
-        assert acts_without_asking(confidence=0.95, importance="important") is True
 
-    def test_nothing_is_created_live_for_somebody_else(self) -> None:
-        """A recording is not another person's agreement.
+class TestMedicalWaitsForMorningInstead:
+    """What was traded for creating medical items without asking.
 
-        They were not asked and they did not press record. A live row would
-        nag them about a commitment they have never seen, which is the exact
-        failure the confirmation gate was built for.
-        """
-        assert acts_without_asking(confidence=0.99, for_owner=False) is False
+    Medical was the one importance that ignored quiet hours, which is
+    precisely why it was also the one that was never created automatically:
+    a false positive was a 3 AM alarm about somebody else's tablets. Now
+    that it is created like everything else, the exemption cannot stand.
+    """
 
-    def test_a_task_tied_to_a_place_still_asks(self) -> None:
-        """Not a safety rule — an admission about what is missing.
-
-        "Bring a Thums Up when I leave home" needs a saved place and an edge
-        to watch, and the extraction produces neither; it has the words
-        somebody used and nothing more. Created without asking, it would be a
-        task that quietly never fires, which is worse than a card asking one
-        question.
-        """
-        assert acts_without_asking(confidence=0.97, names_a_place=True) is False
-
-    @pytest.mark.parametrize("confidence", [None, "", "high", float("nan")])
-    def test_a_confidence_it_cannot_read_asks(self, confidence: object) -> None:
-        # Including NaN, which compares false against everything and would
-        # otherwise fall through whichever way the comparison happened to be
-        # written. Unsure means ask.
-        assert acts_without_asking(confidence=confidence) is False  # type: ignore[arg-type]
-
-    def test_a_missing_confidence_asks(self) -> None:
-        # An older extraction, or a model that omitted the field. The caller
-        # passes 0.0 rather than inventing a number, and 0.0 asks.
-        assert acts_without_asking(confidence=0.0) is False
+    @pytest.mark.parametrize("importance", ["normal", "important", "medical"])
+    def test_nothing_ignores_the_quiet_window(self, importance: str) -> None:
+        assert machine.ignores_quiet_hours(importance) is False  # type: ignore[arg-type]
 
 
 class TestWhetherUndoIsStillTheWord:
@@ -112,29 +92,34 @@ class TestWhetherUndoIsStillTheWord:
         assert can_undo(auto_created=False, state="suggested", reminder_count=0) is False
 
 
-class TestMoneyIsHeldToAHigherBar:
-    """The asymmetry that sets the number.
+class TestMoneyIsStillRecognisedBeforeItIsRecorded:
+    """A floor on *hearing*, which is not the gate that went.
 
-    A task nobody wanted is an annoyance somebody dismisses. A debt nobody
-    agreed to is an argument with a friend, and the app would be the thing
-    that started it.
+    The gate asked "are we sure enough to act without asking"; there is no
+    asking to contrast with any more. This asks "was that sentence about
+    money at all", which is the same question `passes` asks about tasks —
+    and the schema explicitly tells the model to score low for a price being
+    discussed, a joke, or a number that might not be money.
     """
 
-    def test_it_is_stricter_than_the_bar_for_tasks(self) -> None:
-        # Asserted as a relationship rather than two literals, so lowering
-        # the money bar to the task bar cannot pass unnoticed.
-        assert ACT_ON_MONEY > ACT_WITHOUT_ASKING
-
-    def test_a_reading_good_enough_for_a_task_is_not_good_enough_for_a_debt(self) -> None:
-        assert acts_without_asking(confidence=0.91) is True
-        assert acts_on_money(0.91) is False
-
     def test_a_plainly_stated_amount_is_recorded(self) -> None:
-        assert acts_on_money(0.97) is True
+        assert heard_as_money(0.95) is True
 
-    @pytest.mark.parametrize("confidence", [None, "", "high", float("nan"), 0.0])
-    def test_anything_unreadable_asks(self, confidence: object) -> None:
-        assert acts_on_money(confidence) is False  # type: ignore[arg-type]
+    def test_a_number_that_might_not_be_money_is_not(self) -> None:
+        assert heard_as_money(0.4) is False
+
+    def test_the_bar_is_inclusive(self) -> None:
+        assert heard_as_money(MONEY_HEARD) is True
+
+    def test_it_is_lower_than_the_gate_it_replaced(self) -> None:
+        # 0.95 was the bar for acting without asking. Keeping it would have
+        # kept the gate under another name — most plainly stated debts sit
+        # below it, and they are exactly what should now be recorded.
+        assert MONEY_HEARD < 0.95
+
+    @pytest.mark.parametrize("confidence", [None, "", "high", float("nan")])
+    def test_anything_unreadable_is_not_money(self, confidence: object) -> None:
+        assert heard_as_money(confidence) is False  # type: ignore[arg-type]
 
 
 class TestUndoingADebt:

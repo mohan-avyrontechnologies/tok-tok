@@ -159,15 +159,21 @@ class TestWhatItRecords:
 
 
 class TestWhatItRefuses:
-    @pytest.mark.parametrize("confidence", [0.9, 0.7, 0.0])
-    async def test_anything_short_of_sure_is_not_recorded(
+    @pytest.mark.parametrize("confidence", [0.69, 0.4, 0.0])
+    async def test_anything_that_might_not_be_money_is_not_recorded(
         self, client: AsyncClient, confidence: float
     ) -> None:
-        """Including 0.9, which is enough for a task and not for a debt.
+        """The bar moved from 0.95 to 0.70, and changed meaning with it.
+
+        0.95 was the bar for acting *without asking*, which made sense while
+        the alternative was proposing the row. Nothing is proposed any more,
+        so the remaining question is whether the sentence was about money —
+        and the schema tells the model to score low for a price being
+        discussed, a joke, or a number that might not be money at all.
 
         "X should give me 2,000" said sarcastically, or misheard from "two
-        minutes", is the failure this bar exists for. A missing row costs
-        somebody a moment of typing; a wrong one costs them an argument.
+        minutes", is still the failure this guards. It is now guarded by the
+        model being asked to say so, plus an undo on the row.
         """
         session = await register(client, email=f"r{confidence}@example.com")
 
@@ -246,9 +252,11 @@ class TestChasingTheOnesWithADate:
 
         assert len(rows) == 1
         assert rows[0].task == "Collect ₹2,000 from Hari"
-        # A suggestion: the entry is the automatic part, and being nagged is a
-        # separate imposition.
-        assert rows[0].state == "suggested"
+        # Live, like everything else. The entry and the chase arrive
+        # together now; the row says it was added automatically and carries
+        # an undo, which is what replaced the card that used to ask.
+        assert rows[0].state != "suggested"
+        assert rows[0].auto_created_at is not None
 
     async def test_the_other_direction_reads_the_other_way(self, client: AsyncClient) -> None:
         # The sentence a person acts on. One wrong rendering of a direction is

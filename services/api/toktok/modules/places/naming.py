@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.core import named_places as naming
+from toktok.core import places_said
 from toktok.core.errors import ProviderError
 from toktok.core.ids import new_id
 from toktok.db.models import GeocodeResult, Place
@@ -103,6 +104,108 @@ class PlaceNaming:
                 kept=len(usable),
             )
         return Resolution(said=said, candidates=usable)
+
+    async def settle(self, *, user_id: str, said: str) -> Place | None:
+        """Pick a place for these words without asking anybody.
+
+        The confirmation card is gone — nothing is proposed any more — so a
+        task that names "Aminpur" has to arrive with somewhere to fire, and
+        this is what decides where. Three answers, in order of how much they
+        rest on a guess:
+
+        **The one they already chose.** Same words, same person, answered
+        once before. Nothing here is a guess.
+
+        **A place of their own.** "home" and "the office" are not geocoding
+        questions — sent to a geocoder they come back with a town in
+        Michigan — and this person's saved places are the right answer. The
+        same rule the client applies in `named-place-match.ts`.
+
+        **The best local candidate**, which is the only real guess, and the
+        reason every auto-created row says "Added: …" and carries a Change
+        place action. Ordered the way `_best` describes: something that is a
+        locality beats something that is a shop, and nearer beats further.
+
+        Returns None when there is nothing to pick from. The task is still
+        created — it simply names a place nobody has matched yet, which the
+        row says and offers to fix.
+
+        The chosen place is recorded as a mentioned place, exactly as a
+        tapped candidate would be, so the *next* task naming it takes the
+        first branch and no second guess is made.
+        """
+        key = naming.said_key(said)
+        if not key:
+            return None
+
+        remembered = await self.remembered(user_id=user_id, said=said)
+        if remembered is not None:
+            return remembered
+
+        wanted = places_said.points_at_a_saved_place(said)
+        if wanted is not None:
+            own: Place | None = await self.db.scalar(
+                select(Place).where(Place.user_id == user_id, Place.kind == wanted).limit(1)
+            )
+            # None is a real answer here and not a reason to geocode: they
+            # said "home" and have not saved one, so there is nothing to
+            # pick and asking a geocoder would invent something.
+            return own
+
+        near = await self.bias_for(user_id=user_id)
+        try:
+            candidates = await self._candidates(said=said, near=near)
+        except ProviderError as exc:
+            # The task still gets made. A geocoder being down is not a
+            # reason to lose what somebody said.
+            log.info("places.autopick_unavailable", reason=str(exc))
+            return None
+
+        best = _best(tuple(one for one in candidates if naming.usable(one)), near=near)
+        if best is None:
+            log.info("places.autopick_found_nothing", said=said[:60])
+            return None
+
+        log.info(
+            "places.autopicked",
+            said=said[:60],
+            label=best.label[:60],
+            kind=best.kind,
+            km=round(naming.km_between(near, (best.latitude, best.longitude)), 1) if near else None,
+        )
+        return await self.confirm(
+            user_id=user_id,
+            said=said,
+            label=best.label,
+            latitude=best.latitude,
+            longitude=best.longitude,
+        )
+
+    async def bias_for(self, *, user_id: str) -> tuple[float, float] | None:
+        """Roughly where this person's places are, for biasing a search.
+
+        The phone's own position would be better and is not available: this
+        runs in a worker reading a recording, with no device attached to ask.
+        What the server does know is where this person has saved places, and
+        somebody's home is a far better guess at which Aminpur they mean
+        than no guess at all.
+
+        Home first, because it is the one place almost everybody sets and the
+        one most likely to be in the city they live in. Any saved place
+        otherwise — including a mentioned one, since a locality they
+        confirmed last week is evidence about where they are too.
+        """
+        found = await self.db.scalars(
+            select(Place)
+            .where(Place.user_id == user_id)
+            # `home` sorts before `custom`, `mentioned` and `office`
+            # alphabetically, which is luck rather than design — so it is
+            # ordered explicitly.
+            .order_by((Place.kind != naming.HOME).asc(), Place.created_at.asc())
+            .limit(1)
+        )
+        place = found.first()
+        return (place.latitude, place.longitude) if place else None
 
     async def remembered(self, *, user_id: str, said: str) -> Place | None:
         """The place this person already chose for this name, if any.
@@ -241,6 +344,39 @@ class PlaceNaming:
             cached.created_at = dt.datetime.now(dt.UTC)
         await self.db.flush()
         return found
+
+
+def _best(
+    candidates: tuple[naming.Candidate, ...], *, near: tuple[float, float] | None
+) -> naming.Candidate | None:
+    """The one to pick when nobody is being asked.
+
+    Two rules, in this order, and the order is the lesson from what the
+    geocoder actually returns.
+
+    **A locality beats a business.** Asked for "hi tech city" near Hyderabad,
+    Nominatim's own best answer was a restaurant called Hi-Tech Bawarchi and
+    the district came third. Somebody naming a place in a sentence about
+    meeting a person means the area, not a shop that shares its name.
+
+    **Then nearer beats further.** Among things that are equally place-like,
+    the one closest to where this person's places are is the one they meant.
+
+    Without a bias there is no distance to compare, so the ordering falls
+    back to how place-like each answer is and then to the order the geocoder
+    gave — which already puts its own best guess first.
+    """
+    if not candidates:
+        return None
+    if near is None:
+        return sorted(candidates, key=naming.how_place_like)[0]
+    return sorted(
+        candidates,
+        key=lambda one: (
+            naming.how_place_like(one),
+            naming.km_between(near, (one.latitude, one.longitude)),
+        ),
+    )[0]
 
 
 def _cache_key(*, said: str, near: tuple[float, float] | None) -> str:

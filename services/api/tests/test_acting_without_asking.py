@@ -22,7 +22,6 @@ from sqlalchemy import select
 
 from tests.conftest import auth_headers, open_direct, register
 from tests.test_recordings import FakeLlm, a_recording, transcribe
-from toktok.core.autonomy import ACT_WITHOUT_ASKING
 from toktok.db.models import Obligation
 from toktok.db.session import session_scope
 from toktok.modules.obligations.engine import ObligationEngine
@@ -112,33 +111,47 @@ class TestWhenItActs:
         assert item["auto"] is True
         assert item["undoable"] is True
 
-    async def test_the_bar_is_the_one_the_module_states(self, client: AsyncClient) -> None:
+    async def test_there_is_no_bar_left_to_clear(self, client: AsyncClient) -> None:
+        """This asserted the threshold the module stated. There is none.
+
+        What still decides whether an item is written down at all is
+        `schemas.passes`, one layer up. What is gone is the second, higher
+        bar between being recorded and being acted on.
+        """
         session = await register(client, email="bar@example.com", display_name="Dinesh")
 
-        rows = await read(client, session, a_summary(confidence=ACT_WITHOUT_ASKING))
+        rows = await read(client, session, a_summary(confidence=0.5))
 
         assert rows[0].state == "accepted"
 
 
-class TestWhenItAsks:
-    async def test_an_unsure_reading_is_still_a_suggestion(self, client: AsyncClient) -> None:
+class TestItNeverAsks:
+    """The same five inputs that used to produce a suggestion.
+
+    Every one of them is now a live task. The class is kept rather than
+    deleted because these are the cases where asking was defensible, and the
+    inputs are worth keeping in front of whoever reads this next — the
+    argument for each refusal is in `core/autonomy.py`, along with what was
+    traded for removing it.
+    """
+
+    async def test_an_unsure_reading_is_added_anyway(self, client: AsyncClient) -> None:
         session = await register(client, email="unsure@example.com", display_name="Dinesh")
 
         rows = await read(client, session, a_summary(confidence=0.6))
 
-        assert rows[0].state == "suggested"
-        # And is not offered an undo: there is nothing to undo, and it
-        # already has Confirm and Dismiss.
-        assert rows[0].auto_created_at is None
+        assert rows[0].state == "accepted"
+        # And it is marked, which is what earns it the "Added: …" line, the
+        # undo and the "Not a task" action.
+        assert rows[0].auto_created_at is not None
 
-    async def test_an_old_reading_with_no_confidence_is_a_suggestion(
-        self, client: AsyncClient
-    ) -> None:
-        """The back-compatible direction.
+    async def test_a_reading_with_no_confidence_at_all_is_added(self, client: AsyncClient) -> None:
+        """A missing field used to mean "ask", because it might mean unsure.
 
-        Every recording read before the field existed, and any model that
-        omits it, behaves exactly as the product did last week. A missing
-        confidence must never be read as a confident one.
+        It cannot mean that any more — nothing asks — so it means what every
+        other reading means. Kept as a case because a model omitting the
+        field is a model that was never told to send it, which is the
+        back-compatible direction and the one that silently changed.
         """
         session = await register(client, email="old@example.com", display_name="Dinesh")
         summary = a_summary()
@@ -146,37 +159,49 @@ class TestWhenItAsks:
 
         rows = await read(client, session, summary)
 
-        assert rows[0].state == "suggested"
+        assert rows[0].state == "accepted"
 
-    async def test_nothing_medical_is_added_without_asking(self, client: AsyncClient) -> None:
-        # Medical ignores quiet hours by design, so a confident misreading is
-        # a 3 AM alarm. Confidence is evidence about the words and not about
-        # that.
+    async def test_a_medical_item_is_added_and_waits_for_morning(self, client: AsyncClient) -> None:
+        """The trade, in one test.
+
+        Medical was never created without asking, because it was the one
+        importance that ignored quiet hours — so a confident misreading was
+        a 3 AM alarm. It is created now, and the exemption is what went in
+        exchange: see `obligations.ignores_quiet_hours`.
+        """
+        from toktok.core import obligations as machine
+
         session = await register(client, email="med@example.com", display_name="Dinesh")
 
         rows = await read(client, session, a_summary(confidence=0.99, importance="medical"))
 
-        assert rows[0].state == "suggested"
+        assert rows[0].state == "accepted"
         assert rows[0].importance == "medical"
+        assert machine.ignores_quiet_hours("medical") is False
 
-    async def test_a_task_naming_a_place_is_still_asked_about(self, client: AsyncClient) -> None:
-        # Not a safety rule: a place-triggered task needs a saved place and an
-        # edge to watch, and the extraction has neither. Added silently it
-        # would be a task that never fires.
+    async def test_a_task_naming_a_place_is_added_with_its_words(self, client: AsyncClient) -> None:
+        """It used to ask because the place had to be matched by a person.
+
+        Nothing matches it by hand now — `PlaceNaming.settle` picks the best
+        local candidate — so the reason for asking is gone. With no geocoder
+        configured, as here, the task still arrives naming a place nobody
+        has matched, and the row offers Change place.
+        """
         session = await register(client, email="place@example.com", display_name="Dinesh")
 
         rows = await read(client, session, a_summary(confidence=0.99, where="home"))
 
-        assert rows[0].state == "suggested"
+        assert rows[0].state == "accepted"
         assert rows[0].place_text == "home"
 
-    async def test_nothing_is_added_live_to_somebody_elses_list(self, client: AsyncClient) -> None:
-        """A recording is not the other person's agreement.
+    async def test_somebody_elses_task_is_added_to_their_list(self, client: AsyncClient) -> None:
+        """The refusal with a cost this cannot soften.
 
-        They were not asked and they did not press record. The person whose
-        meeting it was sees a suggestion and decides — which is the rule the
-        confirmation gate was built for, and the one thing this change does
-        not move.
+        A recording is not the other person's agreement — they were not
+        asked and they did not press record — and their task used to wait as
+        a suggestion on the recorder's screen. It goes straight to their
+        list now and chases them. Undoable by the recorder, dismissable by
+        them, and still a thing they did not agree to.
         """
         owner = await register(client, email="owner2@example.com", display_name="Dinesh")
         other = await register(client, email="hari2@example.com", display_name="Hari")
@@ -185,8 +210,8 @@ class TestWhenItAsks:
         rows = await read(client, owner, a_summary(who="Hari", for_me=False, confidence=0.99))
 
         assert rows[0].owner_id == other["user"]["id"]
-        assert rows[0].state == "suggested"
-        assert rows[0].auto_created_at is None
+        assert rows[0].state == "waiting_for_response"
+        assert rows[0].auto_created_at is not None
 
 
 class TestUndoing:
@@ -244,18 +269,29 @@ class TestUndoing:
     ) -> None:
         """ "Undo" would be wrong about whose action was being reversed.
 
-        A confirmed suggestion is a decision the person made. The verb for
+        A task somebody typed is a decision they made. The verb for
         reversing that is cancel, and it already exists.
+
+        This used to confirm a suggestion to produce such a task, which is
+        no longer a thing that can happen — nothing is proposed. A reminder
+        somebody sets by hand is the same thing and is how one is made now:
+        what matters is `auto_created_at`, not which screen it came from.
         """
+        import datetime as dt
+
         session = await register(client, email="mine2@example.com", display_name="Dinesh")
-        rows = await read(client, session, a_summary(confidence=0.5))
-        confirmed = await client.post(
-            f"/v1/obligations/{rows[0].id}/confirm", headers=auth_headers(session)
+        made = await client.post(
+            "/v1/reminders",
+            json={
+                "title": "Call the bank",
+                "due_at": (dt.datetime.now(dt.UTC) + dt.timedelta(hours=3)).isoformat(),
+            },
+            headers=auth_headers(session),
         )
-        assert confirmed.status_code == 200, confirmed.text
+        assert made.status_code == 201, made.text
 
         refused = await client.post(
-            f"/v1/obligations/{rows[0].id}/undo", headers=auth_headers(session)
+            f"/v1/obligations/{made.json()['id']}/undo", headers=auth_headers(session)
         )
 
         assert refused.status_code == 422

@@ -755,15 +755,32 @@ class ObligationService:
         return await self.apply(obligation, "confirmed", actor="person", actor_id=user_id)
 
     async def dismiss(self, *, user_id: str, obligation_id: str) -> Obligation:
-        """Throw a suggestion away. Not a completion, and never counted as one.
+        """ "This is not a task." Not a completion, and never counted as one.
 
         Its own state rather than `cancelled`, so that "what did I finish"
         and "what did the agent get wrong" stay different questions. See
         `machine.DONE`.
+
+        It used to refuse anything that was not a suggestion, because
+        dismissing was what you did to a card before it became real. Nothing
+        is proposed any more and the card is gone — "Not a task" lives on the
+        row — so this has to work on a live task, which is now the only kind
+        there is.
+
+        Still refused once the task has ended. "The agent got this wrong" is
+        a judgement about something still standing; applied to work somebody
+        already finished or called off it would rewrite their own decision,
+        and the machine refuses the move anyway.
         """
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
-        if obligation.state != "suggested":
-            raise ValidationError("That is not a suggestion.")
+        if obligation.state in machine.TERMINAL:
+            raise ValidationError("That is already finished.")
+        if not machine.can(machine.state_of(obligation.state), "dismissed"):
+            # Reachable for `waiting_for_response`: an assignment somebody
+            # else owes is not the reader's to call a mistake. They can
+            # cancel it, which says the work stopped mattering rather than
+            # that it was never real.
+            raise ValidationError("That one cannot be marked as not a task. Cancel it instead.")
         return await self.apply(obligation, "dismissed", actor="person", actor_id=user_id)
 
     async def undo(self, *, user_id: str, obligation_id: str) -> Obligation:

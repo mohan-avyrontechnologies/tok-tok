@@ -50,6 +50,37 @@ THRESHOLDS: dict[str, float] = {
 }
 
 
+#: How plainly a sentence has to state money before a ledger row is written.
+#:
+#: This is a *recognition* bar and not a confirmation gate, and the
+#: difference is the whole reason it survived when the gate did not. Nothing
+#: is proposed any more — a debt that is heard is recorded — but the schema
+#: explicitly tells the model to score low for "anything joking,
+#: hypothetical, a price being discussed, or a number that might not be money
+#: at all", and a number that might not be money is not a commitment anybody
+#: heard.
+#:
+#: Lower than the 0.95 it replaces, which was asking a different question:
+#: that number was the bar for acting *without asking*, and there is no
+#: longer an asking to contrast it with. This one asks only whether the
+#: sentence was about money, which is the same question `passes` asks about
+#: tasks and sits in the same range.
+MONEY_HEARD = 0.70
+
+
+def heard_as_money(confidence: float) -> bool:
+    """Whether this reading is about money at all.
+
+    Unparseable is no, like everywhere else here: a model returning
+    something that is not a number is a model having a bad day, and the
+    right response is to do nothing.
+    """
+    try:
+        return float(confidence) >= MONEY_HEARD
+    except (TypeError, ValueError):
+        return False
+
+
 def passes(kind: str, confidence: float) -> bool:
     """Whether this reading is sure enough to act on.
 
