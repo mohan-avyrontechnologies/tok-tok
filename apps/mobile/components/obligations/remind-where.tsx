@@ -31,6 +31,7 @@ import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { NameThePlace } from '@/components/obligations/name-the-place';
+import { decideNamedPlace } from '@/lib/named-place-match';
 import { usePlaceConsent } from '@/components/location/place-consent';
 import type { ObligationFlow, ViewItem } from '@/lib/obligations';
 import type { PlacesFlow } from '@/lib/places';
@@ -107,7 +108,18 @@ export function RemindWhere({
    * `place_id` like any other and the ordinary picker is the right tool for
    * changing it.
    */
-  const unplacedName = item.place_id ? null : (item.place_text?.trim() ?? null);
+  const decided = decideNamedPlace(item, places.places);
+  /**
+   * The words to offer a lookup for.
+   *
+   * `askAbout` rather than "has no place yet", which is what this used to
+   * be. A task already pointed at the wrong door is exactly the row that
+   * needs the offer most, and the old rule withdrew it the moment any place
+   * was attached — so "Meet friend Rahul near Hitec City", saved as "When I
+   * am near Home" by the suggestion card, had no way back short of
+   * cancelling the task. See `decideNamedPlace`.
+   */
+  const unplacedName = decided.askAbout;
   // Nothing saved to fire at. The line is still shown — see below.
   const nowhereYet = places.places.length === 0;
 
@@ -143,8 +155,8 @@ export function RemindWhere({
      *
      * So the shortcut now requires the task to have named nowhere.
      */
-    if (unplacedName === null && places.places.length === 1) {
-      await send(option, places.places[0]!.id);
+    if (decided.obvious !== null && unplacedName === null) {
+      await send(option, decided.obvious.id);
       return;
     }
 

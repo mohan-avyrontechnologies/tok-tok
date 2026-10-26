@@ -51,6 +51,8 @@ import {
   importanceOf,
   type Importance,
 } from '@/lib/task-importance';
+import { NameThePlace } from '@/components/obligations/name-the-place';
+import { decideNamedPlace } from '@/lib/named-place-match';
 import {
   TRIGGERS,
   canOffer,
@@ -83,7 +85,13 @@ export function Suggestions({ flow }: { flow: ObligationFlow }) {
       <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>{SUGGESTED.explain}</Text>
 
       {items.map((item) => (
-        <SuggestionRow key={item.id} item={item} flow={flow} places={places.places} />
+        <SuggestionRow
+          key={item.id}
+          item={item}
+          flow={flow}
+          places={places.places}
+          refreshPlaces={places.refresh}
+        />
       ))}
     </View>
   );
@@ -93,10 +101,19 @@ function SuggestionRow({
   item,
   flow,
   places,
+  refreshPlaces,
 }: {
   item: ViewItem;
   flow: ObligationFlow;
   places: Place[];
+  /**
+   * Re-read the saved places.
+   *
+   * Called after a looked-up place is confirmed, because that place is new:
+   * without it the row would hold an id the list it renders from has never
+   * heard of, and the label beside the trigger would come back empty.
+   */
+  refreshPlaces: () => void;
 }) {
   const theme = useTheme();
   // What will be sent, starting from what the agent decided. Local to the
@@ -112,6 +129,10 @@ function SuggestionRow({
   const [trigger, setTrigger] = useState<Trigger>(() => triggerOf(item.trigger));
   const [placeId, setPlaceId] = useState<string | null>(item.place_id ?? null);
   const [choosingWhen, setChoosingWhen] = useState(false);
+  // They waved the lookup away. The saved places are offered instead —
+  // a geocoder can be confidently wrong about a local name, and a card
+  // with no way out of it is a dead end on somebody's own task.
+  const [gaveUpNaming, setGaveUpNaming] = useState(false);
   // Whether the person actually chose a trigger on this card.
   //
   // Without this, Confirm sent `trigger: 'none'` whether or not anybody had
@@ -131,8 +152,30 @@ function SuggestionRow({
   const [busy, setBusy] = useState(false);
 
   const hasDeadline = item.deadline_at !== null && item.deadline_at !== undefined;
+  /**
+   * What the place this task named means here.
+   *
+   * The whole of this card's half of the reported bug. "Meet friend Rahul
+   * near Hitec City on the way to the office" was saved as "When I am near
+   * Home": the extraction had captured "Hitec City" perfectly and this card
+   * attached Home anyway, because Home was the only saved place and one
+   * saved place was treated as no choice to make.
+   *
+   * That rule was corrected once, in `remind-where.tsx`. This card is a
+   * second copy of the same decision and did not get it — and this is the
+   * card a task from a recording is confirmed on, so it is the one that ran
+   * first and did the damage. The decision is shared now; see
+   * `named-place-match.ts`.
+   */
+  const place = decideNamedPlace(item, places);
   const offered = TRIGGERS.filter((option) =>
-    canOffer(option, { placeCount: places.length, hasDeadline }),
+    canOffer(option, {
+      placeCount: places.length,
+      hasDeadline,
+      // A task that named somewhere can be set to fire there even when
+      // nothing has been saved yet — the lookup is what supplies the place.
+      namedPlace: place.named !== null,
+    }),
   );
   const chosenPlace = places.find((place) => place.id === placeId) ?? null;
   const sendable = readyToConfirm(trigger, { placeId, hasDeadline });
@@ -174,14 +217,19 @@ function SuggestionRow({
                 onPress={() => {
                   setChose(true);
                   setTrigger(option);
-                  // One saved place is not a choice. Picking it for them is
-                  // the difference between two taps and four, and being
-                  // wrong costs one more tap rather than a wrong reminder.
-                  if (needsPlace(option) && places.length === 1) {
-                    setPlaceId(places[0]!.id);
+                  if (!needsPlace(option)) {
+                    setPlaceId(null);
+                    setChoosingWhen(false);
+                    return;
                   }
-                  if (!needsPlace(option)) setPlaceId(null);
-                  setChoosingWhen(needsPlace(option) && places.length > 1);
+                  // Only what can be known without asking: the saved place
+                  // the words point at, or the single saved place when the
+                  // task named nowhere. Never the only saved place as a
+                  // stand-in for a locality somebody actually said.
+                  if (place.obvious) setPlaceId(place.obvious.id);
+                  // Stay open whenever there is a question left — a name to
+                  // look up, or more than one saved place to choose between.
+                  setChoosingWhen(place.mustAsk || places.length > 1);
                 }}
                 accessibilityRole="radio"
                 accessibilityState={{ selected: on }}
@@ -210,8 +258,31 @@ function SuggestionRow({
             );
           })}
 
-          {/* Which place, only when there is more than one to choose from. */}
-          {needsPlace(trigger) && places.length > 1 && (
+          {/* The place the task itself named, looked up once.
+              *
+              * Offered before the saved places, because for a task that said
+              * "Hitec City" every saved place is the wrong answer and making
+              * somebody scroll past them to find that out is the long way
+              * round. Offered *alongside* them rather than instead, because
+              * the extraction can be wrong about which name is the place.
+              *
+              * Biased by where this phone is, which is how "Hitec City"
+              * comes back as the one in Hyderabad — see `searchBias`. */}
+          {needsPlace(trigger) && place.mustAsk && !gaveUpNaming && (
+            <NameThePlace
+              said={place.named!}
+              onChosen={(chosen) => {
+                setPlaceId(chosen.id);
+                setChoosingWhen(false);
+                void refreshPlaces();
+              }}
+              onGiveUp={() => setGaveUpNaming(true)}
+            />
+          )}
+
+          {/* Which place, when there is more than one — or when the task
+              named one and the person has waved the lookup away. */}
+          {needsPlace(trigger) && (places.length > 1 || (place.mustAsk && gaveUpNaming)) && (
             <View style={{ gap: theme.space[2] }}>
               <Text style={[typeScale.caption, { color: theme.color.inkMid }]}>
                 Which place
