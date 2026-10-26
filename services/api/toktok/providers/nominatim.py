@@ -41,6 +41,7 @@ import asyncio
 import httpx
 
 from toktok.config import Settings
+from toktok.core import named_places as naming
 from toktok.core.errors import ProviderError
 from toktok.core.named_places import Candidate
 from toktok.logging import get_logger
@@ -89,13 +90,26 @@ class NominatimGeocoder:
         country: str | None = "in",
         limit: int = LIMIT,
     ) -> list[Candidate]:
-        """Candidates for a name, best first.
+        """Candidates for a name: near ones first, then anywhere.
 
-        `near` biases the search without restricting it: for "Manikonda" said
-        by somebody in Hyderabad, the Hyderabad one should come first, and the
-        village four hundred kilometres away should still be offered because
-        they might mean it. A hard restriction would turn a confirmation into
-        a wrong answer with no way to correct it.
+        `near` used to be a preference passed to Nominatim as a viewbox, and
+        a preference is a thing Nominatim is free to ignore. It did. Asked
+        for "hi tech city" with Hyderabad as a preference it answered with a
+        mobile-repair shop in Pune, then a restaurant, and the actual
+        district third — and the restaurant is what got saved. Asked for
+        "aminpur" the same way, every answer was hundreds of kilometres
+        away, and one of those got saved too.
+
+        So there are two searches. One restricted to the area, whose answers
+        go first, and one unrestricted, whose answers follow — because a
+        person who means the Manikonda four hundred kilometres away can
+        still mean it, and a hard restriction would turn a confirmation into
+        a wrong answer with no way to correct it. They just no longer have
+        to scroll past it to reach the one down the road.
+
+        Two requests where there was one, three when a spelling variant is
+        tried. All of it cached afterwards, which is what keeps this inside
+        Nominatim's usage policy — see the module docstring.
 
         Returns an empty list when the geocoder has nothing, which is a real
         answer and not an error — plenty of what people say is not a place.
@@ -106,22 +120,65 @@ class NominatimGeocoder:
         if not said:
             return []
 
+        if near is None:
+            return _ordered(await self._ask(said, near=None, bounded=False, country=country))
+
+        # Near first, and *restricted* to near.
+        #
+        # The viewbox on its own is a preference that Nominatim is free to
+        # ignore, and it does: "hi tech city" with Hyderabad as a preference
+        # answered with a mobile-repair shop in Pune, a restaurant, and then
+        # the actual district. Asked the same question restricted to the
+        # area, it answers with the district.
+        #
+        # So the local answers are collected separately and put first, and
+        # the unrestricted search still runs so somewhere genuinely distant
+        # is still offered. A person who means the Manikonda four hundred
+        # kilometres away can still pick it; they just no longer have to
+        # scroll past it to reach the one down the road.
+        local = await self._ask(said, near=near, bounded=True, country=country)
+        if not local:
+            # Nothing local under that spelling. "Aminpur" finds nothing
+            # around Hyderabad because OpenStreetMap calls it "Ameenpur" —
+            # one vowel, and without this the only answers left are the
+            # exact-spelling ones in other districts.
+            for variant in naming.romanisations(said)[1:]:
+                local = await self._ask(variant, near=near, bounded=True, country=country)
+                if local:
+                    log.info("places.found_under_another_spelling", said=said, as_=variant)
+                    break
+
+        wide = await self._ask(said, near=near, bounded=False, country=country)
+        return (
+            _ordered(local)[:limit]
+            + [one for one in _ordered(wide) if not _already(one, local)][:limit]
+        )
+
+    async def _ask(
+        self,
+        said: str,
+        *,
+        near: tuple[float, float] | None,
+        bounded: bool,
+        country: str | None,
+    ) -> list[Candidate]:
+        """One search. Raises only when the service itself failed."""
         params: dict[str, str | int] = {
             "q": said,
             "format": "jsonv2",
-            "limit": limit,
+            "limit": LIMIT,
             "addressdetails": 0,
         }
         if country:
             params["countrycodes"] = country
         if near is not None:
             latitude, longitude = near
-            # A box roughly 200 km on a side, as a preference rather than a
-            # filter — `bounded=0` is the default and is what makes it a
-            # bias.
+            # A box roughly 200 km on a side.
             params["viewbox"] = (
                 f"{longitude - 1:.4f},{latitude + 1:.4f},{longitude + 1:.4f},{latitude - 1:.4f}"
             )
+            if bounded:
+                params["bounded"] = 1
 
         async with self._gate:
             await self._wait_our_turn()
@@ -159,6 +216,31 @@ class NominatimGeocoder:
         gap = now - self._last
         if self._last and gap < MIN_INTERVAL:
             await asyncio.sleep(MIN_INTERVAL - gap)
+
+
+def _ordered(candidates: list[Candidate]) -> list[Candidate]:
+    """Localities before shops, in the order the geocoder gave otherwise.
+
+    Nominatim ranks by its own relevance and has no idea that somebody
+    saying "Hitec City" means the district rather than a restaurant called
+    Hi-Tech Bawarchi — which is what it answered, and what got saved. A
+    stable sort, so within a kind the geocoder's own judgement is kept.
+    """
+    return sorted(candidates, key=naming.how_place_like)
+
+
+def _already(candidate: Candidate, seen: list[Candidate]) -> bool:
+    """Whether this is one of those, give or take a few metres.
+
+    Compared on coordinates rather than labels: the same place comes back
+    from two searches with the same point and occasionally a differently
+    truncated description. Four decimal places is about eleven metres.
+    """
+    return any(
+        round(candidate.latitude, 4) == round(one.latitude, 4)
+        and round(candidate.longitude, 4) == round(one.longitude, 4)
+        for one in seen
+    )
 
 
 def _as_candidates(found: object) -> list[Candidate]:

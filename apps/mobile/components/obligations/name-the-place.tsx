@@ -33,6 +33,23 @@ import { useNamedPlace, type Candidate } from '@/lib/named-places';
 import type { Place } from '@/lib/places';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
+/**
+ * The small print under a candidate: what it is, and how far.
+ *
+ * Rounded hard on purpose. "19 km" and "190 km" are the two answers anybody
+ * needs from this, and a tenth of a kilometre on a locality centroid is a
+ * precision the underlying point does not have.
+ */
+function describeCandidate(candidate: Candidate): string {
+  const parts: string[] = [];
+  if (candidate.kind && candidate.kind !== 'unknown') parts.push(candidate.kind);
+  const km = candidate.distance_km;
+  if (typeof km === 'number') {
+    parts.push(km < 1 ? 'here' : km < 10 ? `${km.toFixed(1)} km away` : `${Math.round(km)} km away`);
+  }
+  return parts.join(' · ');
+}
+
 export function NameThePlace({
   said,
   onChosen,
@@ -144,12 +161,18 @@ export function NameThePlace({
           }}
         >
           <Text style={[typeScale.body, { color: theme.color.ink }]}>{candidate.label}</Text>
-          {/* What kind of thing it is — a suburb, a village — which is often
-              the only thing that tells two identically named answers apart
-              once the district is the same. */}
-          {candidate.kind && candidate.kind !== 'unknown' ? (
+          {/* What kind of thing it is — a suburb, a village — and how far
+              away.
+              
+              The distance is the one that matters. A saved reminder pointed
+              at "Aminpur, Utkoor mandal, Narayanpet": a real place with a
+              real name, 137 km from the person who said it, and nothing on
+              this card said so. A district name nobody outside it
+              recognises is not enough to tell a right answer from a wrong
+              one; "137 km away" is. */}
+          {describeCandidate(candidate) ? (
             <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
-              {candidate.kind}
+              {describeCandidate(candidate)}
             </Text>
           ) : null}
         </Pressable>

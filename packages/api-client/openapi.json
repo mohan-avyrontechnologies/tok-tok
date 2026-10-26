@@ -958,6 +958,17 @@
       "CandidateOut": {
         "description": "One answer a geocoder gave, for the confirmation card.\n\n`label` is the geocoder's own description — \"Manikonda, Rangareddy,\nTelangana\" — rather than the word somebody said, because the card's whole\njob is to tell two Manikondas apart and two identical buttons would not.",
         "properties": {
+          "distance_km": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distance Km"
+          },
           "kind": {
             "default": "unknown",
             "title": "Kind",

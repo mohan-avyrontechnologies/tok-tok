@@ -43,6 +43,7 @@ phrasing every surface uses, so the promise is made in one place.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -118,14 +119,122 @@ class Candidate:
 #: A fence needs somewhere a person can be said to arrive at. "Telangana" is
 #: not that, and a 800 m circle at the centroid of a state is worse than
 #: nothing — it would never fire, and nobody would be able to see why.
-TOO_BROAD = frozenset(
-    {"country", "state", "region", "province", "county", "continent", "administrative"}
-)
+#: `county` is deliberately absent, and that cost a correct answer.
+#:
+#: OpenStreetMap encodes a Telangana *mandal* as `county`, and a mandal is
+#: how half the localities around Hyderabad are mapped — "Ameenpur mandal,
+#: Sangareddy" is the only entry for Ameenpur there is. Refusing it meant
+#: the one right answer for "Aminpur" was filtered out before anybody saw
+#: it, leaving a lake and a village 137 km away.
+#:
+#: A mandal is a sub-district, which is larger than a suburb and still
+#: somewhere a person arrives at. A state is not, and that is the line.
+TOO_BROAD = frozenset({"country", "state", "region", "province", "continent", "administrative"})
 
 
 def usable(candidate: Candidate) -> bool:
     """Whether a fence around this would mean anything."""
     return candidate.kind.strip().lower() not in TOO_BROAD
+
+
+#: How place-like a result is, best first.
+#:
+#: Nominatim ranks by its own relevance and has no idea that somebody saying
+#: "Hitec City" means the district rather than a restaurant called Hi-Tech
+#: Bawarchi — which is exactly what it answered, and what got saved. Ordering
+#: by what kind of thing a result *is* puts the locality back on top.
+#:
+#: Anything unlisted sorts after all of these, which is the right place for
+#: shops, restaurants and railway platforms: they are real answers and
+#: somebody might mean one, so they are offered rather than refused.
+LOCALITY_KINDS = (
+    "suburb",
+    "neighbourhood",
+    "quarter",
+    "village",
+    "town",
+    "city_district",
+    "district",
+    "county",
+    "municipality",
+    "city",
+    "hamlet",
+    "locality",
+)
+
+
+def km_between(one: tuple[float, float], two: tuple[float, float]) -> float:
+    """Kilometres between two points, on a sphere.
+
+    The ordinary haversine. Accurate to a fraction of a percent, which is
+    far beyond what this is for: the question it answers is "is this answer
+    down the road or in another district", and the difference between 190
+    and 191 kilometres does not change anybody's mind.
+    """
+    radius = 6371.0
+    lat1, lon1 = (math.radians(value) for value in one)
+    lat2, lon2 = (math.radians(value) for value in two)
+    dlat, dlon = lat2 - lat1, lon2 - lon1
+    inner = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 2 * radius * math.asin(min(1.0, math.sqrt(inner)))
+
+
+def how_place_like(candidate: Candidate) -> int:
+    """Lower sorts first. Localities before everything else."""
+    kind = candidate.kind.strip().lower()
+    try:
+        return LOCALITY_KINDS.index(kind)
+    except ValueError:
+        return len(LOCALITY_KINDS)
+
+
+#: Romanisations of the same Indian place name.
+#:
+#: "Aminpur" and "Ameenpur" are one place and OpenStreetMap knows only the
+#: second. A search for the first, restricted to the area the speaker is
+#: standing in, returns nothing at all — so the only answers left are the
+#: exact-spelling ones hundreds of kilometres away, which is how a reminder
+#: for a suburb of Hyderabad came to point at a village in Narayanpet.
+#:
+#: Deliberately tiny. These two vowel pairs are the common ones in Telugu and
+#: Hindi romanisation — "een"/"in", "oor"/"ur" — and each variant costs
+#: another request to a volunteer-run service. A general transliteration
+#: engine is the wrong tool: it would produce dozens of spellings, most of
+#: them nothing, and the ones that matter here are few and predictable.
+_VARIANTS = (("ee", "i"), ("oo", "u"), ("au", "ou"))
+
+#: How many spellings to try beyond the one that was said.
+#:
+#: Two, and the cap is the point. The rule below fires on any name
+#: containing an `i` or a `u`, which is most of them — "Gachibowli" yields
+#: "gacheebowlee", which is nothing. Uncapped, a name with several vowels
+#: would mean several requests to a volunteer-run service for answers that do
+#: not exist.
+#:
+#: The waste is bounded in a second way too: variants are only tried when the
+#: local search found nothing at all, which for a name that is spelled the way
+#: the map spells it never happens.
+MAX_VARIANTS = 2
+
+
+def romanisations(name: str) -> tuple[str, ...]:
+    """The name, and the few other ways it is commonly spelled.
+
+    The original always comes first and is never dropped. Duplicates are
+    removed, and the rest are capped — see `MAX_VARIANTS`.
+    """
+    said = (name or "").strip()
+    if not said:
+        return ()
+    found = [said]
+    lowered = said.casefold()
+    for long, short in _VARIANTS:
+        for before, after in ((short, long), (long, short)):
+            if before in lowered and len(found) <= MAX_VARIANTS:
+                swapped = lowered.replace(before, after)
+                if swapped not in {one.casefold() for one in found}:
+                    found.append(swapped)
+    return tuple(found)
 
 
 def said_key(text: str | None) -> str:

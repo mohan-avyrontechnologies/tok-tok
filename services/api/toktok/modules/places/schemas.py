@@ -110,6 +110,15 @@ class CandidateOut(BaseModel):
     latitude: float
     longitude: float
     kind: str = "unknown"
+    #: How far this is from where the person is, in kilometres.
+    #:
+    #: Null when they did not share a position. Shown on the card, and the
+    #: reason it exists is a saved reminder pointing at a village 137 km from
+    #: Hyderabad: the label read "Aminpur, Utkoor mandal, Narayanpet", which
+    #: names a district nobody outside it recognises, and nothing on the card
+    #: said how far away it was. "137 km away" is the one piece of
+    #: information that makes a wrong answer obviously wrong.
+    distance_km: float | None = None
 
 
 class ResolvePlaceRequest(BaseModel):
@@ -117,9 +126,17 @@ class ResolvePlaceRequest(BaseModel):
 
     #: The words as the task named them: "Manikonda", "at the clinic".
     said: Annotated[str, Field(min_length=1, max_length=120)]
-    #: Where the phone is, to bias the search. Optional and only a bias — a
-    #: hard restriction would turn a confirmation into a wrong answer with no
-    #: way to correct it.
+    #: Where the phone is, as context for the search.
+    #:
+    #: Optional, and stronger than it used to be. This was passed to the
+    #: geocoder as a preference, which is a thing the geocoder is free to
+    #: ignore and did — "hi tech city" near Hyderabad came back with a
+    #: mobile-repair shop in Pune. The search is now run twice, once
+    #: restricted to the area and once not, so local answers lead and
+    #: distant ones are still offered. See `NominatimGeocoder.geocode`.
+    #:
+    #: Never the answer. The name comes from what somebody said; this only
+    #: decides which place of that name was meant.
     latitude: float | None = None
     longitude: float | None = None
 

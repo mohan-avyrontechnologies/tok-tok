@@ -3018,6 +3018,8 @@ export interface components {
          *     job is to tell two Manikondas apart and two identical buttons would not.
          */
         CandidateOut: {
+            /** Distance Km */
+            distance_km?: number | null;
             /**
              * Kind
              * @default unknown

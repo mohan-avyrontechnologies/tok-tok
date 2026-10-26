@@ -14,6 +14,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 
 from toktok.api.deps import CurrentUserId, DbSession
+
+# Imported under its own name rather than as `naming`, which is what the
+# resolve endpoint calls its local `PlaceNaming`. The alias looked tidier and
+# meant the module was shadowed exactly where it was needed.
+from toktok.core import named_places
 from toktok.modules.places.naming import PlaceNaming
 from toktok.modules.places.schemas import (
     CandidateOut,
@@ -95,6 +100,15 @@ async def resolve_place(
                 latitude=one.latitude,
                 longitude=one.longitude,
                 kind=one.kind,
+                # How far, when they said where they are. The card shows it,
+                # and it is what makes "Aminpur, Utkoor mandal, Narayanpet"
+                # visibly the wrong Aminpur rather than merely an unfamiliar
+                # district name.
+                distance_km=(
+                    round(named_places.km_between(near, (one.latitude, one.longitude)), 1)
+                    if near is not None
+                    else None
+                ),
             )
             for one in found.candidates
         ],
