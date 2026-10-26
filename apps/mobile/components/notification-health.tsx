@@ -32,9 +32,11 @@ import { Button, Screen } from '@/components/ui';
 import { api } from '@/lib/api';
 import { CHANNELS } from '@/lib/alarms';
 import { currentGrant } from '@/lib/location/capture';
+import { syncFences } from '@/lib/location/place-fences';
 import {
   describeLastPush,
   gradeBackgroundLocation,
+  gradeWatchedPlaces,
   gradeChannel,
   gradeDoNotDisturb,
   gradePermission,
@@ -109,7 +111,18 @@ export function NotificationHealth() {
       found.push(gradeChannel(expectation, byId.get(expectation.id)));
     }
 
-    found.push(gradeBackgroundLocation(await currentGrant()));
+    const grant = await currentGrant();
+    found.push(gradeBackgroundLocation(grant));
+
+    // Re-registered as it is counted, which is the useful shape here: this
+    // screen is opened *because* a place reminder did not fire, and the
+    // commonest cause is a geofence list Android dropped on reboot. Asking
+    // the question repairs it and reports the repaired number.
+    //
+    // The grant goes in with the count because `syncFences` returns 0 both
+    // for "nothing to watch" and for "not allowed to watch", and those are
+    // not the same news.
+    found.push(gradeWatchedPlaces(await syncFences().catch(() => -1), grant));
 
     // The token, as the *server* last accepted it — not as this phone
     // remembers asking. A token the server has pruned is the failure this

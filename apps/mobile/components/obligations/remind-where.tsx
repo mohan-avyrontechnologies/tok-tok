@@ -50,9 +50,21 @@ export function RemindWhere({
   item,
   flow,
   places,
+  opened,
+  onOpenedChange,
 }: {
   item: ViewItem;
   flow: ObligationFlow;
+  /**
+   * Whether the picker is showing, when the row wants to say.
+   *
+   * Optional, and uncontrolled when left out. The row grew a "Change place"
+   * action — the correction somebody reaches for once the product places
+   * tasks by itself — and two buttons that open the same panel have to agree
+   * about whether it is open. Lifting the state is the only way they can.
+   */
+  opened?: boolean;
+  onOpenedChange?: (next: boolean) => void;
   /**
    * The saved places, fetched once by the list.
    *
@@ -69,7 +81,13 @@ export function RemindWhere({
   // time*, and until now nothing in this path asked for it. See
   // `place-consent.tsx`: the reminder was unreachable by construction.
   const consent = usePlaceConsent();
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = opened ?? ownOpen;
+  const setOpen = (next: boolean | ((shown: boolean) => boolean)) => {
+    const value = typeof next === 'function' ? next(open) : next;
+    if (onOpenedChange) onOpenedChange(value);
+    else setOwnOpen(value);
+  };
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   // A trigger chosen but not yet sent, because it needs a place and there is

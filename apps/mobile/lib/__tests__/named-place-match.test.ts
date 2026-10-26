@@ -138,23 +138,28 @@ describe('a place already attached', () => {
   });
 });
 
-describe('both pickers ask the same question', () => {
-  it('neither decides for itself', () => {
-    // The bug was two copies of one rule, fixed in one of them. Asserted at
-    // source level because the duplication is the defect: a future third
-    // caller that reasons about `places.length === 1` on its own is the
-    // same mistake again.
+describe('the picker does not decide for itself', () => {
+  it('asks the shared question', () => {
+    /**
+     * This checked two files. There is one now.
+     *
+     * The bug was two copies of one rule with the fix applied to only one of
+     * them — the suggestion card and the row picker — and the card is gone:
+     * nothing is proposed any more, so the "To confirm" section and
+     * everything on it went with it. The server picks the place when the task
+     * is created, and the row's picker is what corrects it.
+     *
+     * Still asserted at source level, because the defect was duplication: a
+     * future second caller reasoning about `places.length === 1` on its own
+     * is the same mistake again.
+     */
     const { readFileSync } = require('node:fs') as typeof import('node:fs');
     const { join } = require('node:path') as typeof import('node:path');
     const root = join(__dirname, '..', '..');
 
-    for (const file of [
-      join(root, 'components', 'obligations', 'suggestions.tsx'),
-      join(root, 'components', 'obligations', 'remind-where.tsx'),
-    ]) {
-      const source = readFileSync(file, 'utf-8');
-      expect(source).toContain('decideNamedPlace');
-      expect(source).not.toMatch(/places\.length === 1\s*\)\s*\{\s*setPlaceId/);
-    }
+    const source = readFileSync(join(root, 'components', 'obligations', 'remind-where.tsx'), 'utf-8');
+
+    expect(source).toContain('decideNamedPlace');
+    expect(source).not.toMatch(/places\.length === 1\s*\)\s*\{\s*setPlaceId/);
   });
 });

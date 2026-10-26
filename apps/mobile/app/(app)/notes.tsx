@@ -35,7 +35,6 @@ import { bottomInset, useKeyboardHeight } from '@/lib/keyboard';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
 import { ObligationList } from '@/components/obligations/obligation-list';
-import { Suggestions } from '@/components/obligations/suggestions';
 import { Button } from '@/components/ui';
 import { CATEGORIES, select, type Category } from '@/lib/note-categories';
 import { useObligations, useObligationsUi } from '@/lib/obligations';
@@ -202,14 +201,13 @@ export default function RemindersScreen() {
           <Text style={[typeScale.label, { color: theme.color.danger }]}>{flow.error}</Text>
         )}
 
-        {/* Above the views, and only when there is something to decide.
-            Gated on the same flag as the list below it: the two are one
-            screen, and a suggestions section floating over the old
-            seven-category list would be the new feature half-landed. */}
-        {flow.stage !== 'confirming' && flow.stage !== 'choosing' && fourViews === true && (
-          <Suggestions flow={obligations} />
-        )}
+        {/* The "To confirm" section stood here.
 
+            Nothing is proposed any more — every commitment heard becomes a
+            task the moment it is heard — so there is nothing left for it to
+            hold. What it used to provide travelled onto the rows: the
+            "Added: …" line, Undo, Change place and "Not a task", all on the
+            task itself rather than on a card that appears once and is gone. */}
         {flow.stage !== 'confirming' &&
           flow.stage !== 'choosing' &&
           fourViews === true && <ObligationList flow={obligations} />}

@@ -132,6 +132,20 @@ export function ObligationList({ flow }: { flow: ObligationFlow }) {
   );
 }
 
+/**
+ * What this task is tied to, in words a person recognises.
+ *
+ * The saved place's label when there is one, and the words the task named
+ * when the product has not matched them to anywhere — which is what the
+ * "Added:" line needs: naming the guess is what makes it checkable.
+ */
+function placeOf(item: ViewItem, places: PlacesFlow): string | null {
+  if (item.place_label) return item.place_label;
+  const saved = places.places.find((place) => place.id === item.place_id);
+  if (saved) return saved.label;
+  return item.place_text?.trim() || null;
+}
+
 function ObligationRow({
   item,
   flow,
@@ -147,6 +161,12 @@ function ObligationRow({
 }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
+  // Opened by the row's "Change place" action as well as from inside the
+  // picker, so both reach the same panel.
+  const [placeOpen, setPlaceOpen] = useState(false);
+  // What the "Added:" line names: the place when the product picked one, and
+  // the words the task said when it has not.
+  const named = placeOf(item, places);
 
   // Terminal rows are history. Offering "Done" on something already done is
   // a button that cannot do anything, and Done is the view most of these
@@ -156,13 +176,6 @@ function ObligationRow({
     item.state_label,
     deadlineLabel(item.deadline_at),
     partyLabel(item),
-    // Where it came from, when nobody made it.
-    //
-    // A task somebody does not remember creating is the thing that makes an
-    // assistant feel out of control, and the answer is not a better model —
-    // it is the row saying so. Last in the line because the task and its
-    // deadline are what somebody is reading for.
-    item.auto ? 'Added automatically' : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -198,6 +211,24 @@ function ObligationRow({
         </View>
       )}
 
+      {/* What the product did, and the way out of it.
+       *
+       * Nothing is confirmed any more — every commitment heard becomes a task
+       * the moment it is heard — so this line is what the confirmation card
+       * used to be. A task somebody does not remember creating is the thing
+       * that makes an assistant feel out of control, and the answer is not a
+       * better model: it is the row saying so, and saying what to tap.
+       *
+       * It names the place, because that is the part the product guessed at.
+       * "Added: near Hitec City" is checkable at a glance in a way "Added
+       * automatically" is not. */}
+      {item.auto && !finished && (
+        <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+          {named ? `Added: ${named}` : 'Added'}
+          {item.undoable ? ' · tap to change / undo' : ' · tap to change'}
+        </Text>
+      )}
+
       {open && <History id={item.id} load={loadDetail} />}
 
       {/* Above the actions, and only for a live obligation. A reminder
@@ -208,7 +239,13 @@ function ObligationRow({
           place had been saved yet — so the feature was invisible to exactly
           the people who had not used it. */}
       {!finished && item.source === 'obligation' && (
-        <RemindWhere item={item} flow={flow} places={places} />
+        <RemindWhere
+          item={item}
+          flow={flow}
+          places={places}
+          opened={placeOpen}
+          onOpenedChange={setPlaceOpen}
+        />
       )}
 
       {/* Delete is on every row, finished or not, and is the only action a
@@ -233,6 +270,23 @@ function ObligationRow({
             that, and it refuses the call too, so a client one version behind
             cannot undo something from last week. */}
         {item.undoable && <RowAction label="Undo" onPress={() => void onAct('undo')} />}
+        {/* Beside Undo, because they are the two answers to one event. Undo
+            says "that was not a task"; this says "it is a task, you put it in
+            the wrong place" — the more common correction once the product
+            places tasks by itself. */}
+        {!finished && item.source === 'obligation' && (
+          <RowAction label="Change place" onPress={() => setPlaceOpen((shown) => !shown)} />
+        )}
+        {/* The old card's Dismiss, moved onto the row.
+
+            It had to move: the card appeared once and was gone, and telling
+            the product it was wrong is a thing somebody realises later.
+            Distinct from Cancel, which is work called off — this one says it
+            was never work, and keeps "what did the assistant get wrong"
+            countable. */}
+        {!finished && item.source === 'obligation' && (
+          <RowAction label="Not a task" onPress={() => void onAct('dismiss')} />
+        )}
         {!finished && <RowAction label="Done" onPress={() => void onAct('complete')} />}
         {!finished && item.source === 'obligation' && (
           <RowAction label="Snooze" onPress={() => void onAct('snooze')} />

@@ -233,6 +233,63 @@ export function gradeBackgroundLocation(grant: LocationGrant): Check {
   };
 }
 
+/**
+ * How many places Android is currently watching for this phone.
+ *
+ * A number, and that is the point: "Background location: allowed" says the
+ * app *could* watch places and says nothing about whether it is. The two come
+ * apart in exactly the situation place reminders fail in — a reboot or a
+ * force-stop drops Android's geofence list, and the permission check stays
+ * green throughout.
+ *
+ * `watching` is what `syncFences` returned: a count, or -1 for "could not
+ * find out" — offline, or the platform refused the registration. Zero is two
+ * different answers and the grant tells them apart: nothing to watch, or
+ * nothing watched because it is not allowed to. Graded here rather than left
+ * to the reader, because "Watching 0 places" beside a green permission row
+ * reads as working.
+ */
+export function gradeWatchedPlaces(watching: number, grant: LocationGrant): Check {
+  const label = 'Watching places';
+  if (watching < 0) {
+    return {
+      key: 'watched-places',
+      label,
+      verdict: 'bad',
+      detail: 'Could not find out — the list of places did not load.',
+      fix: 'Check the connection and open this screen again.',
+    };
+  }
+  if (grant !== 'always') {
+    // The permission row above says this too. Said again here because the
+    // consequence is the part people do not join up: the reminder will not
+    // arrive, and no other row on this screen says so in those words.
+    return {
+      key: 'watched-places',
+      label,
+      verdict: 'bad',
+      detail: 'Watching nowhere, because background location is not allowed.',
+      fix: 'Set location to “Allow all the time” for Tok-Tok.',
+    };
+  }
+  if (watching === 0) {
+    // Not a fault. Most people have no place-triggered task, and a warning
+    // about a feature nobody is using teaches people to ignore this screen.
+    return {
+      key: 'watched-places',
+      label,
+      verdict: 'ok',
+      detail: 'Watching 0 places — no task is waiting at one.',
+    };
+  }
+  return {
+    key: 'watched-places',
+    label,
+    verdict: 'ok',
+    detail: `Watching ${watching} ${watching === 1 ? 'place' : 'places'}.`,
+  };
+}
+
 /** How old a push token may be before it is worth re-registering. */
 export const TOKEN_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 

@@ -196,3 +196,94 @@ describe('translating what the platform reports', () => {
     expect(fences.crossingFor(99 as never)).toBeNull();
   });
 });
+
+describe('how many places are being watched', () => {
+  /**
+   * Asked for because "Background location: allowed" is not the same claim as
+   * "places are being watched", and the two come apart in exactly the
+   * situation place reminders fail in: a reboot or a force-stop drops
+   * Android's geofence list and the permission check stays green throughout.
+   */
+  const { gradeWatchedPlaces } =
+    require('../notification-health') as typeof import('../notification-health');
+
+  it('says the number when there are some', () => {
+    expect(gradeWatchedPlaces(3, 'always').detail).toContain('3 places');
+    expect(gradeWatchedPlaces(3, 'always').verdict).toBe('ok');
+  });
+
+  it('counts one place in the singular', () => {
+    expect(gradeWatchedPlaces(1, 'always').detail).toContain('1 place.');
+  });
+
+  it('calls zero fine rather than broken', () => {
+    // Most people have no place-triggered task. A warning about a feature
+    // nobody is using teaches people to ignore this screen.
+    expect(gradeWatchedPlaces(0, 'always').verdict).toBe('ok');
+    expect(gradeWatchedPlaces(0, 'always').detail).toContain('0 places');
+  });
+
+  it('calls zero a fault when it is zero for want of permission', () => {
+    /**
+     * `syncFences` returns 0 both for "nothing to watch" and for "not allowed
+     * to watch", and reporting the second as a cheerful zero is how this
+     * screen would come to say everything was fine about the commonest reason
+     * a place reminder never arrives.
+     */
+    const check = gradeWatchedPlaces(0, 'whenInUse');
+
+    expect(check.verdict).toBe('bad');
+    expect(check.fix).toContain('Allow all the time');
+  });
+
+  it('does not claim a count it could not get', () => {
+    // -1 is "could not find out" — offline, or the platform refused the
+    // registration. A different answer from watching nothing, and not the
+    // same fix.
+    const check = gradeWatchedPlaces(-1, 'always');
+
+    expect(check.verdict).toBe('bad');
+    expect(check.detail).toContain('Could not find out');
+  });
+});
+
+describe('when the watched list is rebuilt', () => {
+  /**
+   * Android drops geofences on reboot and on force-stop — which is what
+   * taking an over-the-air update looks like — and there is no event for
+   * either. Re-registering is the only repair available, and tying it to one
+   * screen means the repair happens only if somebody visits that screen.
+   *
+   * Source-level, because what is being asserted is *where* the call sits.
+   */
+  const { readFileSync } = require('node:fs') as typeof import('node:fs');
+  const { join } = require('node:path') as typeof import('node:path');
+  const root = join(__dirname, '..', '..');
+
+  function source(...parts: string[]): string {
+    return readFileSync(join(root, ...parts), 'utf-8');
+  }
+
+  it('happens on launch and on every foreground, from the app root', () => {
+    const watcher = source('components', 'fence-watcher.tsx');
+
+    expect(watcher).toContain('useEffect');
+    expect(watcher).toContain('useAppForeground');
+    expect(watcher.match(/syncFences\(\)/g)?.length).toBeGreaterThanOrEqual(2);
+    // Mounted for the whole signed-in session rather than by a tab.
+    expect(source('app', '(app)', '_layout.tsx')).toContain('FenceWatcher');
+  });
+
+  it('happens again when the permission changes', () => {
+    // Granting background location later has to register immediately — the
+    // foreground path covers a trip to Settings, and this covers the in-app
+    // grant.
+    expect(source('components', 'location', 'place-consent.tsx')).toContain('void syncFences()');
+  });
+
+  it('happens when the health screen is opened', () => {
+    // That screen is opened *because* something did not fire, so asking the
+    // question is also the repair.
+    expect(source('components', 'notification-health.tsx')).toContain('syncFences()');
+  });
+});
