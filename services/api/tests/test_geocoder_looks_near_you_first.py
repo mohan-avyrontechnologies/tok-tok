@@ -313,3 +313,44 @@ class TestWhichQuestionsAreAsked:
 
         assert fake.asked == [("manikonda", False)]
         assert len(found) == 1
+
+
+class TestTheCacheRetiresOldAnswers:
+    """Changing how the search works has to change what people get.
+
+    A geocode is kept for thirty days. Without this, the two-pass search
+    would have shipped and changed nothing for any name already looked up —
+    "aminpur" near Hyderabad was cached by the single-pass version that
+    answered with a village 137 km away, and that entry would have been
+    served until late November.
+
+    Found by checking the cache rows after the fix, not by a test failing.
+    """
+
+    def test_a_cached_answer_records_the_method_as_well_as_the_provider(self) -> None:
+        from toktok.config import Settings
+        from toktok.modules.places.naming import PlaceNaming
+
+        geocoder = NominatimGeocoder(Settings())
+        made_by = PlaceNaming(None, geocoder)._made_by  # type: ignore[arg-type]
+
+        assert made_by.startswith("nominatim/")
+        assert geocoder.strategy in made_by
+
+    def test_the_two_pass_search_is_not_the_one_pass_search(self) -> None:
+        # The token has to differ from whatever the old entries carry, which
+        # was the bare provider name.
+        from toktok.config import Settings
+        from toktok.modules.places.naming import PlaceNaming
+
+        made_by = PlaceNaming(None, NominatimGeocoder(Settings()))._made_by  # type: ignore[arg-type]
+
+        assert made_by != "nominatim"
+
+    def test_every_geocoder_says_how_it_searches(self) -> None:
+        # The protocol requires it, so a third provider cannot quietly share
+        # another's cached answers.
+        from toktok.providers.stubs import StubGeocoder
+
+        assert StubGeocoder.strategy
+        assert NominatimGeocoder.strategy

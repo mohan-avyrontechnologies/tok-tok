@@ -273,6 +273,10 @@ class StubGeocoder:
     """
 
     name = "stub"
+    #: Fixed. The stub's answers are a table in this file, so they change
+    #: when the file changes and a version would be one more thing to
+    #: remember. See `GeocodingProvider.strategy` for what this is for.
+    strategy = "1"
 
     #: Keyed on the case-folded name, which is how a caller has it after
     #: `named_places.said_key`.

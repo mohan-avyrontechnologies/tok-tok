@@ -74,6 +74,17 @@ class NominatimGeocoder:
 
     name = "nominatim"
 
+    #: Bumped when the questions asked of Nominatim change.
+    #:
+    #: `near-first` is the two-pass search: once restricted to the area the
+    #: person is in, then once unrestricted. `1` was the single pass that
+    #: handed the viewbox over as a preference and had it ignored.
+    #:
+    #: Cached answers carry this, so changing it retires every entry made by
+    #: the old method rather than serving them for the rest of their thirty
+    #: days. See `GeocodingProvider.strategy`.
+    strategy = "near-first"
+
     def __init__(self, settings: Settings) -> None:
         self._agent = settings.geocoding_agent
         # One lock per instance, and the provider is memoised by the registry,

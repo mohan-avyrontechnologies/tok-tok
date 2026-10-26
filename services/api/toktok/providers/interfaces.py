@@ -353,6 +353,22 @@ class GeocodingProvider(Protocol):
 
     name: str
 
+    #: How this provider searches, as a short token.
+    #:
+    #: Part of the cache key alongside `name`, and that is the whole reason
+    #: it exists. A geocode is cached for thirty days, so *changing how the
+    #: search works does not change any answer anybody already has* — the
+    #: fix ships and every name looked up before it keeps returning the old
+    #: result until the entry ages out.
+    #:
+    #: Found the hard way: "aminpur" near Hyderabad had been cached by the
+    #: single-pass search that answered with a village 137 km away, and the
+    #: two-pass replacement would not have been consulted for a month.
+    #:
+    #: Bump it whenever the questions asked of the service change. The name
+    #: alone is the provider's identity; this is its method.
+    strategy: str
+
     async def geocode(
         self,
         query: str,

@@ -182,12 +182,29 @@ class PlaceNaming:
 
     # -- the cache ---------------------------------------------------------
 
+    @property
+    def _made_by(self) -> str:
+        """Who produced a cached answer, and by what method.
+
+        The provider alone is not enough. A geocode is kept for thirty days,
+        so changing *how* the search works would otherwise change nothing
+        anybody already has: the fix ships and every name looked up before it
+        keeps returning the old result for a month.
+
+        That is not hypothetical. "aminpur" near Hyderabad was cached by the
+        single-pass search that answered with a village 137 km away, and the
+        two-pass replacement would not have been consulted until late
+        November. Bumping the strategy retires those entries the moment the
+        new code runs.
+        """
+        return f"{self.geocoder.name}/{self.geocoder.strategy}"
+
     async def _candidates(
         self, *, said: str, near: tuple[float, float] | None
     ) -> list[naming.Candidate]:
         key = _cache_key(said=said, near=near)
         cached = await self.db.scalar(select(GeocodeResult).where(GeocodeResult.query_key == key))
-        if cached is not None and cached.driver == self.geocoder.name and not _stale(cached):
+        if cached is not None and cached.driver == self._made_by and not _stale(cached):
             return [
                 naming.Candidate(
                     label=str(row.get("label") or ""),
@@ -215,12 +232,12 @@ class PlaceNaming:
                     id=new_id(),
                     query_key=key,
                     candidates=payload,
-                    driver=self.geocoder.name,
+                    driver=self._made_by,
                 )
             )
         else:
             cached.candidates = payload
-            cached.driver = self.geocoder.name
+            cached.driver = self._made_by
             cached.created_at = dt.datetime.now(dt.UTC)
         await self.db.flush()
         return found
