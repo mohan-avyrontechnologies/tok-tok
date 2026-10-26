@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from toktok.core import places_said
+
 # What the speaker wants done. "create" is the common case; the rest operate on
 # reminders that already exist, and all of them hand a query to the service
 # rather than deciding for themselves which row was meant.
@@ -255,6 +257,24 @@ class ReminderRequest:
     match_query: str = ""
     # For "snooze ... for 30 minutes".
     snooze_minutes: int | None = None
+    # Where to be reminded, in the words that were said: "Aminpur".
+    #
+    # A place is an answer to "when" and not a decoration on one. "Remind me
+    # to meet Rahul near Aminpur" names no time and is not incomplete — it
+    # says to be reminded there — so a request carrying this does not come
+    # back needing clarification about a clock. That was the bug: the only
+    # question the parse could think to ask was what time to use.
+    place_text: str = ""
+    # The destination of a journey the speaker mentioned: "home".
+    #
+    # Context, never the trigger, except when it is the only place named.
+    # "When I'm going back home, remind me near Aminpur" fires at Aminpur;
+    # home says *when* that is expected to happen, and a fence there would go
+    # off in the kitchen. No trigger in this product can express "while
+    # heading somewhere" — Android's geofencing has no notion of a route — so
+    # this is carried as words and shown rather than acted on. See
+    # `core/places_said.py`.
+    heading_to: str = ""
     # True when the request cannot be acted on safely as it stands.
     needs_clarification: bool = False
     # What to put in front of the user when it cannot. A question, not an error.
@@ -1161,7 +1181,40 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
         title_source = _without(said_first, subject_span, subject_extra)
     else:
         title_source = _without(remainder, span, extra_span)
-    title = clean_title(title_source)
+
+    # Places are read from the whole sentence, not from the title source.
+    #
+    # "When I'm going back home, remind me to meet Rahul near Aminpur" puts
+    # the journey clause *before* the instruction, and `remainder` begins
+    # after "remind me" — so a reader of the remainder alone sees Aminpur and
+    # never sees home. The spans are then taken from the title source
+    # separately, because they are offsets into that string and the phrases
+    # have to come out of the title: a card reading "meet my friend Rahul
+    # near Aminpur when I'm going back home" is the sentence, not a title.
+    places = places_said.read_places(raw)
+    in_title = places_said.read_places(title_source)
+    title = clean_title(_without(title_source, in_title.meeting_span, in_title.journey_span))
+
+    if due_at is None and places.names_somewhere and title:
+        # A place instead of a time, which is a complete request.
+        #
+        # This is the reported bug. Without this branch the sentence fell
+        # through to "When should I remind you about …?" — asking for a clock
+        # about a reminder whose whole point was a doorway, with the place it
+        # named thrown away on the way past.
+        return ReminderRequest(
+            action="create",
+            title=title,
+            recurrence=recurrence,
+            place_text=places.fires_at,
+            heading_to=places.heading_to,
+            reason="a place was named rather than a time",
+            signals={
+                "fires_at": places.fires_at,
+                "heading_to": places.heading_to,
+                "title_source": title_source.strip()[:120],
+            },
+        )
 
     if due_at is None:
         if title:
@@ -1210,6 +1263,11 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
         title=title,
         due_at=due_at,
         recurrence=recurrence,
+        # Carried even when a time was given. "Remind me at six near Aminpur"
+        # states both, and dropping the place because a clock was also
+        # present would lose half the request.
+        place_text=places.fires_at,
+        heading_to=places.heading_to,
         reason=f"matched {label}",
         signals={"matched": label, "title_source": title_source.strip()[:120]},
     )
@@ -1278,9 +1336,39 @@ REMINDER_SCHEMA: dict[str, object] = {
             ),
         },
         "snooze_minutes": {"type": ["integer", "null"], "minimum": 1},
+        "place_text": {
+            "type": ["string", "null"],
+            "description": (
+                "WHERE to remind them, in the words they used — the place "
+                "they will be when they want the reminder. 'near Aminpur' "
+                "gives 'Aminpur'. Null when no place was named. Never the "
+                "city or area the speaker is currently in: that is context "
+                "for looking the name up, not the answer. Never a "
+                "destination they said they were travelling to — that goes "
+                "in heading_to."
+            ),
+        },
+        "heading_to": {
+            "type": ["string", "null"],
+            "description": (
+                "A destination the speaker said they would be travelling to, "
+                "in their words: 'home', 'the office'. For 'when I'm going "
+                "back home, remind me to meet Rahul near Aminpur' this is "
+                "'home' and place_text is 'Aminpur' — the reminder belongs "
+                "at Aminpur, and home only says when that is expected. Null "
+                "when no journey was mentioned. When a journey is the ONLY "
+                "place in the sentence ('remind me when I get home to take "
+                "the tablets'), put the destination in place_text as well: "
+                "arriving there is the moment."
+            ),
+        },
         "needs_clarification": {
             "type": "boolean",
-            "description": "True when the request cannot be acted on without asking.",
+            "description": (
+                "True when the request cannot be acted on without asking. A "
+                "place is an answer to 'when' — a request naming a place and "
+                "no time is complete, not incomplete."
+            ),
         },
         "question": {"type": "string", "description": "What to ask, when it cannot."},
     },

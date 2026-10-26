@@ -53,6 +53,21 @@ export type ReminderStage =
 /** Android records AAC in an MPEG-4 container; the API allows this type. */
 const RECORDING_MIME = 'audio/mp4';
 
+/**
+ * What `due_at` says for a reminder that fires at a place.
+ *
+ * Far enough ahead that no list, bucket or sort treats it as imminent, and
+ * nothing fires on it: a place reminder is fired by Android's geofencing from
+ * the fence list, and the time sweep looks at a different column. The same
+ * placeholder the server uses — see `NO_DEADLINE` in
+ * `modules/reminders/as_obligations.py` — and the same one the reminders
+ * table used for its own place reminders before they moved.
+ *
+ * It exists because `due_at` is not optional on the wire and cannot become
+ * optional without breaking every build that has been sending it.
+ */
+const NO_DEADLINE = '2099-12-31T00:00:00Z';
+
 /** The phone's own zone. The server must not guess this. */
 function deviceZone(): string {
   try {
@@ -91,7 +106,13 @@ export interface ReminderFlow {
   cancelRecording: () => void;
   finishRecording: () => Promise<void>;
   understand: (phrase?: string) => Promise<void>;
-  confirm: () => Promise<void>;
+  /**
+   * Save the previewed reminder.
+   *
+   * `placeId` for one that fires at a place, once the person has chosen
+   * which place the words meant. Absent for a timed one.
+   */
+  confirm: (placeId?: string) => Promise<void>;
   dismissPreview: () => void;
   pick: (reminderId: string) => Promise<void>;
   act: (
@@ -439,8 +460,20 @@ export function useReminders(): ReminderFlow {
   }, [recorder, stopTicker, understand]);
 
   // --- saving --------------------------------------------------------------
-  const confirm = useCallback(async () => {
-    if (!preview?.due_at) return;
+  /**
+   * Save it, optionally at a place the person has just chosen.
+   *
+   * `placeId` arrives from `NameThePlace` once they have said which Aminpur
+   * they meant. Until item 3 of this round a reminder could only have a
+   * time, and the first line of this function said so — `!preview?.due_at`
+   * returned, so a sentence that named a doorway instead of a clock could
+   * not be saved at all even once the place had been resolved.
+   */
+  const confirm = useCallback(async (placeId?: string) => {
+    if (!preview) return;
+    // One of the two, and a place counts. A reminder with neither has
+    // nothing to fire on, and that is what `needs_clarification` is for.
+    if (!preview.due_at && !placeId) return;
     const cleaned = title.trim();
     if (!cleaned) return;
 
@@ -455,7 +488,13 @@ export function useReminders(): ReminderFlow {
     // common now that the API no longer sleeps — a warm request answers in
     // about 100ms — but a phone on a train still loses requests, and the
     // ordering costs nothing when nothing goes wrong.
-    const localAlarm = await alarms.scheduleLocally(cleaned, preview.due_at);
+    // Only for a reminder with a time. A place reminder is fired by
+    // Android's geofencing, which this phone registers from the fence list —
+    // there is no instant to ring at, and scheduling one for the far-future
+    // placeholder would be an alarm set for the year 2099.
+    const localAlarm = preview.due_at
+      ? await alarms.scheduleLocally(cleaned, preview.due_at)
+      : null;
 
     // Bounded, where nothing in this app was before. Ninety seconds was
     // chosen against a 72-second cold start that no longer happens; it
@@ -468,7 +507,19 @@ export function useReminders(): ReminderFlow {
         signal: deadline.signal,
         body: {
           title: cleaned,
-          due_at: preview.due_at,
+          // The placeholder is what this surface has always used for a
+          // reminder with no clock: `due_at` is not optional on the wire and
+          // cannot become optional without breaking every client that has
+          // been sending it since the first build.
+          due_at: preview.due_at ?? NO_DEADLINE,
+          place_id: placeId ?? null,
+          // Arriving, not leaving. "Near Aminpur" is somewhere to be when
+          // reminded; "when I leave" is a different sentence and is not one
+          // the parser reads yet.
+          trigger: placeId ? ('arrive' as const) : null,
+          // What was said about a journey, kept so the task still shows what
+          // was asked for. No trigger can express it — see the preview.
+          heading_to: preview.heading_to || null,
           timezone: preview.timezone,
           // Everything this screen creates is somebody reminding themselves
           // of something. The other seven types are set by the engine that

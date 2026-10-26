@@ -223,8 +223,10 @@ export interface MessageUpdatedPayload {
  * database row moved correctly, the response never came back, and the phone
  * showed nothing at all because the two call sites also ignored the error.
  *
- * So: a new `machine.Event` needs a line here. There is a test that fails if
- * one is missing.
+ * So: a new `machine.Event` needs a line here. There is a test that fails
+ * if one is missing — and until item 7 it only spot-checked six of them,
+ * which is why `occurrence_completed` was added to the machine and not to
+ * this list. It now compares the whole set.
  */
 export interface ObligationChangedPayload {
   change:
@@ -237,6 +239,10 @@ export interface ObligationChangedPayload {
     | 'cancelled'
     | 'reassigned'
     | 'snoozed'
+    | 'occurrence_completed'
+    | 'paused'
+    | 'resumed'
+    | 'revived'
     | 'due_soon'
     | 'overdue'
     | 'abandoned'

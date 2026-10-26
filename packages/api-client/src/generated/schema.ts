@@ -1636,6 +1636,11 @@ export interface paths {
         /**
          * It is done
          * @description Either party may say so, and the log records which one did.
+         *
+         *     For a repeat this ticks off one occurrence and the task stays live, so
+         *     the broadcast has to say which of the two happened. A client told
+         *     "completed" moves the row to Done, and a ticked-off repeat did not go
+         *     there — it is due again next week.
          */
         post: operations["complete_obligation_v1_obligations__obligation_id__complete_post"];
         delete?: never;
@@ -1758,6 +1763,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hold a repeat
+         * @description Stops a repeating task speaking, without losing it.
+         *
+         *     Distinct from snooze, which is "not now" and expires by itself. This is
+         *     "not until I say". The state is untouched — something promised comes
+         *     back promised — so there is something to resume to.
+         */
+        post: operations["pause_obligation_v1_obligations__obligation_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/{obligation_id}/reassign": {
         parameters: {
             query?: never;
@@ -1776,6 +1805,29 @@ export interface paths {
          *     quietly erased the fact that the first person was asked, and nudged.
          */
         post: operations["reassign_obligation_v1_obligations__obligation_id__reassign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/obligations/{obligation_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start it again
+         * @description Picks up at the next real occurrence, not at every missed one.
+         *
+         *     Somebody who held a daily task for three weeks does not want twenty-one
+         *     notifications for agreeing to start it again.
+         */
+        post: operations["resume_obligation_v1_obligations__obligation_id__resume_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3191,8 +3243,12 @@ export interface components {
              * Format: date-time
              */
             due_at: string;
+            /** Heading To */
+            heading_to?: string | null;
             /** Language */
             language?: string | null;
+            /** Place Id */
+            place_id?: string | null;
             recurrence?: components["schemas"]["RecurrenceIn"] | null;
             /**
              * Source
@@ -3206,6 +3262,8 @@ export interface components {
             timezone?: string | null;
             /** Title */
             title: string;
+            /** Trigger */
+            trigger?: ("arrive" | "leave") | null;
             /**
              * Type
              * @default personal
@@ -3849,6 +3907,8 @@ export interface components {
             owner_id: string;
             /** Owner Name */
             owner_name?: string | null;
+            /** Paused At */
+            paused_at?: string | null;
             /** Place Id */
             place_id?: string | null;
             /** Place Text */
@@ -4511,10 +4571,20 @@ export interface components {
              * @default false
              */
             ambiguous: boolean;
+            /**
+             * Destination Known
+             * @default true
+             */
+            destination_known: boolean;
             /** Due At */
             due_at: string | null;
             /** Due Label */
             due_label: string;
+            /**
+             * Heading To
+             * @default
+             */
+            heading_to: string;
             /**
              * Matches
              * @default []
@@ -4522,6 +4592,11 @@ export interface components {
             matches: components["schemas"]["ReminderOut"][];
             /** Needs Clarification */
             needs_clarification: boolean;
+            /**
+             * Place Text
+             * @default
+             */
+            place_text: string;
             /** Question */
             question: string;
             /**
@@ -5253,7 +5328,9 @@ export interface components {
          *     get two clients that merge them differently.
          *
          *     `source` survives for the things that genuinely differ: only an
-         *     obligation has an event log, and only a reminder can be paused.
+         *     obligation has an event log. Pausing used to be on that list and is not
+         *     any more — item 7, stage 3 — which is one fewer reason for the two
+         *     halves to exist.
          */
         ViewItem: {
             /** Asked By Text */
@@ -5280,6 +5357,11 @@ export interface components {
             other_party_id?: string | null;
             /** Other Party Name */
             other_party_name?: string | null;
+            /**
+             * Paused
+             * @default false
+             */
+            paused: boolean;
             /** Place Id */
             place_id?: string | null;
             /** Place Label */
@@ -8213,6 +8295,37 @@ export interface operations {
             };
         };
     };
+    pause_obligation_v1_obligations__obligation_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     reassign_obligation_v1_obligations__obligation_id__reassign_post: {
         parameters: {
             query?: never;
@@ -8227,6 +8340,37 @@ export interface operations {
                 "application/json": components["schemas"]["ReassignRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_obligation_v1_obligations__obligation_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

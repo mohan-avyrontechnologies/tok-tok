@@ -40,6 +40,7 @@ import { Button } from '@/components/ui';
 import { CATEGORIES, select, type Category } from '@/lib/note-categories';
 import { useObligations, useObligationsUi } from '@/lib/obligations';
 import { useSocketEvent } from '@/lib/socket';
+import { NameThePlace } from '@/components/obligations/name-the-place';
 import { useTheme, type as typeScale } from '@/lib/theme';
 import { useReminders, type Reminder, type ReminderPreview } from '@/lib/reminders';
 import { useAppForeground } from '@/lib/foreground';
@@ -165,7 +166,7 @@ export default function RemindersScreen() {
             title={flow.title}
             onTitle={flow.setTitle}
             onCancel={flow.dismissPreview}
-            onConfirm={() => void flow.confirm()}
+            onConfirm={(placeId) => void flow.confirm(placeId)}
           />
         ) : flow.stage === 'choosing' && flow.preview ? (
           <ChooseOne
@@ -372,7 +373,7 @@ function ConfirmCard({
   title: string;
   onTitle: (value: string) => void;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (placeId?: string) => void;
 }) {
   const theme = useTheme();
   return (
@@ -403,12 +404,48 @@ function ConfirmCard({
         style={[typeScale.heading, { color: theme.color.ink, padding: 0 }]}
       />
 
-      <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{preview.due_label}</Text>
+      {preview.due_label ? (
+        <Text style={[typeScale.body, { color: theme.color.inkMid }]}>{preview.due_label}</Text>
+      ) : null}
       {preview.recurrence && (
         <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>
           Repeats · {preview.recurrence.label}
         </Text>
       )}
+
+      {/* A reminder that named a place rather than a time.
+          
+          The place has to be resolved before this can be saved: the words
+          are not a coordinate and a fence needs one. `NameThePlace` asks
+          once — biased by where this phone is, which is how "Aminpur" comes
+          back as the Aminpur near Hyderabad — and remembers the answer for
+          ever, so the next task naming it never asks again. */}
+      {preview.place_text ? (
+        <View style={{ gap: theme.space[2] }}>
+          <NameThePlace
+            said={preview.place_text}
+            onChosen={(place) => onConfirm(place.id)}
+            onGiveUp={onCancel}
+          />
+          {/* What was understood about the journey, and what will actually
+              happen about it — which is nothing, because no trigger can
+              express "while heading somewhere". Said rather than quietly
+              dropped: narrowing somebody's request is their business to
+              know about. */}
+          {preview.heading_to ? (
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+              You said on the way to {preview.heading_to}. Tok-Tok will remind you near{' '}
+              {preview.place_text} whenever you are there — it cannot tell which way you are
+              heading.
+            </Text>
+          ) : null}
+          {preview.heading_to && !preview.destination_known ? (
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+              Save {preview.heading_to} in Places and Tok-Tok can use it next time.
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
 
       <View style={{ flexDirection: 'row', gap: theme.space[3], marginTop: theme.space[2] }}>
         <Pressable
@@ -425,7 +462,12 @@ function ConfirmCard({
         >
           <Text style={[typeScale.label, { color: theme.color.inkMid }]}>Cancel</Text>
         </Pressable>
-        <Button label="Set Reminder" onPress={onConfirm} disabled={!title.trim()} />
+        {/* Hidden for a place reminder: choosing the place *is* the
+            confirmation there, and a button beside it would offer to save a
+            reminder with nowhere to fire. */}
+        {preview.place_text ? null : (
+          <Button label="Set Reminder" onPress={() => onConfirm()} disabled={!title.trim()} />
+        )}
       </View>
     </Animated.View>
   );

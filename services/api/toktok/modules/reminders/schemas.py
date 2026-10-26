@@ -168,6 +168,32 @@ class ReminderPreview(BaseModel):
     # True when `matches` holds more than one and we refused to act.
     ambiguous: bool = False
 
+    #: Where to be reminded, in the words that were said: "Aminpur".
+    #:
+    #: Empty when no place was named. A place is an answer to "when", so a
+    #: preview carrying one is not `needs_clarification` for want of a time.
+    #: The client resolves it — one question, answered once, remembered — and
+    #: sends back a `place_id`. Until that happens nothing is stored: the
+    #: words are not a coordinate and a fence needs one.
+    place_text: str = ""
+    #: A destination the speaker mentioned travelling to: "home".
+    #:
+    #: Context, and deliberately not a trigger. No trigger in this product
+    #: can express "while heading somewhere" — a geofence answers "are they
+    #: near this circle" and has no notion of a route — so this is shown
+    #: beside the task and not acted on. Carried rather than dropped because
+    #: silently narrowing "near Aminpur on the way home" to "near Aminpur,
+    #: ever" is a change to what somebody asked for that they cannot see.
+    heading_to: str = ""
+    #: Whether this person has somewhere saved for `heading_to`.
+    #:
+    #: False when they named home or the office and have not saved one. The
+    #: words are all the server has, and "home" is not a geocoding question —
+    #: sent to a geocoder it comes back with a town in Michigan. So the
+    #: client asks rather than guessing, which is the rule for every
+    #: ambiguous place here.
+    destination_known: bool = True
+
     # For snooze.
     snooze_minutes: int | None = None
     # Why the parse landed here, for the audit record and for debugging a
@@ -186,7 +212,30 @@ class CreateReminderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: Title
+    #: When it fires. Required even for a place reminder, and the reason is
+    #: the old table's NOT NULL: a client that has been sending this since
+    #: the first build keeps working. A place reminder is given a far-future
+    #: instant it will never reach, which is what the reminders table did for
+    #: its own place reminders before item 6 — see `NO_DEADLINE`.
     due_at: dt.datetime
+    #: Which saved place this fires at, when it fires at a place.
+    #:
+    #: An id and never a name. The words somebody said are not a coordinate,
+    #: and turning them into one is a question with more than one answer —
+    #: asked once by the client through `/v1/places/resolve`, answered by the
+    #: person, remembered for ever. Accepting a name here would be this
+    #: surface guessing, which is the whole failure being fixed.
+    place_id: Annotated[str, Field(max_length=32)] | None = None
+    #: `arrive` or `leave` for a place reminder; absent for a timed one.
+    #:
+    #: Both halves are required together. A trigger with no place can never
+    #: fire and a place with no trigger is never watched, and either alone is
+    #: a reminder somebody was told was set.
+    trigger: Literal["arrive", "leave"] | None = None
+    #: What was said about a journey: "home". Shown, never acted on — no
+    #: trigger here can express "while heading somewhere". Stored so the task
+    #: still says what was asked for.
+    heading_to: Annotated[str, Field(max_length=120)] | None = None
     timezone: Annotated[str, Field(max_length=64)] | None = None
     # Defaulted rather than required: everything creating reminders today is
     # a person asking to be reminded of something, and making every caller

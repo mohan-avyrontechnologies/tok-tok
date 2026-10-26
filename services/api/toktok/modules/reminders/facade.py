@@ -91,6 +91,9 @@ async def create(
     source: str,
     source_transcript: str | None,
     language: str | None,
+    place_id: str | None = None,
+    trigger: str | None = None,
+    heading_to: str | None = None,
     now: dt.datetime,
 ) -> Obligation:
     """A reminder, as a time-triggered promise to oneself.
@@ -116,7 +119,19 @@ async def create(
         timezone=timezone,
         evidence=source_transcript,
         confidence=1.0,
-        trigger="time",
+        # A place reminder is watched by a fence and a timed one by the
+        # clock. `time` means "speak at the deadline", which is what a
+        # reminder with a time is; `arrive` and `leave` mean the doorway, and
+        # for those the deadline is the far-future instant this surface has
+        # always used for a place reminder and is never reached.
+        trigger=trigger or "time",
+        place_id=place_id,
+        # The journey, as words. There is no trigger for it — a geofence
+        # answers "are they near this circle" and knows nothing about routes
+        # — so it is kept where the reason for a task is kept, and shown.
+        # Dropping it would narrow "near Aminpur on the way home" to "near
+        # Aminpur, ever" without the person being able to see that happen.
+        place_text=heading_to or None,
         recurrence=recurrence,
         reminder_type=reminder_type,
         source=source,
@@ -362,9 +377,7 @@ async def snooze(
     # Out of the chase and back to agreed, which is what stops the cadence
     # without pretending the thing is finished. The trigger can fire again.
     if machine.can(machine.state_of(obligation.state), "snoozed"):
-        return await service.apply(
-            obligation, "snoozed", actor="person", actor_id=user_id, now=now
-        )
+        return await service.apply(obligation, "snoozed", actor="person", actor_id=user_id, now=now)
     await service.db.flush()
     await service.log_event(
         obligation,
@@ -390,9 +403,7 @@ async def complete(
     return await service.complete(user_id=user_id, obligation_id=obligation.id)
 
 
-async def cancel(
-    service: ObligationService, obligation: Obligation, *, user_id: str
-) -> Obligation:
+async def cancel(service: ObligationService, obligation: Obligation, *, user_id: str) -> Obligation:
     """Called off, and still visible under Done.
 
     Idempotent in the way the reminders table is: cancelling something

@@ -28,6 +28,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
+import { searchBias } from '@/lib/location/bias';
 import { useNamedPlace, type Candidate } from '@/lib/named-places';
 import type { Place } from '@/lib/places';
 import { useTheme, type as typeScale } from '@/lib/theme';
@@ -55,11 +56,27 @@ export function NameThePlace({
   useEffect(() => {
     if (started) return;
     setStarted(true);
-    void naming.ask(said).then((answer) => {
-      // Already answered, so there is nothing to ask. The card reports the
-      // place straight up to its parent and never renders a choice.
-      if (answer?.place) onChosen(answer.place);
-    });
+    // The current position, as the *bias* for the search.
+    //
+    // This is the fix for the reported bug, and it was a missing argument.
+    // Everything behind it was already built — the endpoint takes a
+    // coordinate, the service passes it on, the geocoder turns it into a
+    // viewbox that prefers nearby answers without excluding distant ones,
+    // and the cache keys on it — and this one call site passed nothing. So
+    // "Aminpur", said in Hyderabad, was looked up with nothing but a country
+    // code, and Nominatim answered with whichever Aminpur its global ranking
+    // liked best.
+    //
+    // It is context and never the answer. The name came from the sentence;
+    // this only decides which place of that name was meant. `searchBias`
+    // never prompts and never blocks for long — see its own note.
+    void searchBias()
+      .then((near) => naming.ask(said, near))
+      .then((answer) => {
+        // Already answered, so there is nothing to ask. The card reports the
+        // place straight up to its parent and never renders a choice.
+        if (answer?.place) onChosen(answer.place);
+      });
   }, [naming, onChosen, said, started]);
 
   async function pick(candidate: Candidate) {

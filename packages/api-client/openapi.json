@@ -1606,6 +1606,18 @@
             "title": "Due At",
             "type": "string"
           },
+          "heading_to": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading To"
+          },
           "language": {
             "anyOf": [
               {
@@ -1617,6 +1629,18 @@
               }
             ],
             "title": "Language"
+          },
+          "place_id": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place Id"
           },
           "recurrence": {
             "anyOf": [
@@ -1666,6 +1690,21 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "enum": [
+                  "arrive",
+                  "leave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
           },
           "type": {
             "default": "personal",
@@ -3339,6 +3378,18 @@
             ],
             "title": "Owner Name"
           },
+          "paused_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused At"
+          },
           "place_id": {
             "anyOf": [
               {
@@ -4826,6 +4877,11 @@
             "title": "Ambiguous",
             "type": "boolean"
           },
+          "destination_known": {
+            "default": true,
+            "title": "Destination Known",
+            "type": "boolean"
+          },
           "due_at": {
             "anyOf": [
               {
@@ -4842,6 +4898,11 @@
             "title": "Due Label",
             "type": "string"
           },
+          "heading_to": {
+            "default": "",
+            "title": "Heading To",
+            "type": "string"
+          },
           "matches": {
             "default": [],
             "items": {
@@ -4853,6 +4914,11 @@
           "needs_clarification": {
             "title": "Needs Clarification",
             "type": "boolean"
+          },
+          "place_text": {
+            "default": "",
+            "title": "Place Text",
+            "type": "string"
           },
           "question": {
             "title": "Question",
@@ -6839,7 +6905,7 @@
         "type": "object"
       },
       "ViewItem": {
-        "description": "One row in one of the five views.\n\nObligations and self-set reminders both become this. A person does not\ncare which table a thing came from — \"call the bank at 4\" and \"B owes me\nthe deck\" belong in the same list, sorted by when they matter — and\nmaking the clients merge two differently-shaped collections is how you\nget two clients that merge them differently.\n\n`source` survives for the things that genuinely differ: only an\nobligation has an event log, and only a reminder can be paused.",
+        "description": "One row in one of the five views.\n\nObligations and self-set reminders both become this. A person does not\ncare which table a thing came from — \"call the bank at 4\" and \"B owes me\nthe deck\" belong in the same list, sorted by when they matter — and\nmaking the clients merge two differently-shaped collections is how you\nget two clients that merge them differently.\n\n`source` survives for the things that genuinely differ: only an\nobligation has an event log. Pausing used to be on that list and is not\nany more — item 7, stage 3 — which is one fewer reason for the two\nhalves to exist.",
         "properties": {
           "asked_by_text": {
             "anyOf": [
@@ -6921,6 +6987,11 @@
               }
             ],
             "title": "Other Party Name"
+          },
+          "paused": {
+            "default": false,
+            "title": "Paused",
+            "type": "boolean"
           },
           "place_id": {
             "anyOf": [
@@ -11582,7 +11653,7 @@
     },
     "/v1/obligations/{obligation_id}/complete": {
       "post": {
-        "description": "Either party may say so, and the log records which one did.",
+        "description": "Either party may say so, and the log records which one did.\n\nFor a repeat this ticks off one occurrence and the task stays live, so\nthe broadcast has to say which of the two happened. A client told\n\"completed\" moves the row to Done, and a ticked-off repeat did not go\nthere — it is due again next week.",
         "operationId": "complete_obligation_v1_obligations__obligation_id__complete_post",
         "parameters": [
           {
@@ -11837,6 +11908,54 @@
         ]
       }
     },
+    "/v1/obligations/{obligation_id}/pause": {
+      "post": {
+        "description": "Stops a repeating task speaking, without losing it.\n\nDistinct from snooze, which is \"not now\" and expires by itself. This is\n\"not until I say\". The state is untouched — something promised comes\nback promised — so there is something to resume to.",
+        "operationId": "pause_obligation_v1_obligations__obligation_id__pause_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Hold a repeat",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
     "/v1/obligations/{obligation_id}/reassign": {
       "post": {
         "description": "Closes this one and opens a fresh obligation for the new owner.\n\nReturns the new one, since that is what the caller now cares about.\nRewriting `owner_id` in place would have been less code and would have\nquietly erased the fact that the first person was asked, and nudged.",
@@ -11890,6 +12009,54 @@
           }
         ],
         "summary": "Somebody else is doing it",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/resume": {
+      "post": {
+        "description": "Picks up at the next real occurrence, not at every missed one.\n\nSomebody who held a daily task for three weeks does not want twenty-one\nnotifications for agreeing to start it again.",
+        "operationId": "resume_obligation_v1_obligations__obligation_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start it again",
         "tags": [
           "obligations"
         ]

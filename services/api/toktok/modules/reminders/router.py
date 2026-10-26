@@ -125,6 +125,9 @@ async def create_reminder(
         source=body.source,
         source_transcript=body.source_transcript,
         language=body.language,
+        place_id=body.place_id,
+        trigger=body.trigger,
+        heading_to=body.heading_to,
     )
     await service.record(reminder=reminder, action="created", source=body.source)
     out = service.to_out(reminder)

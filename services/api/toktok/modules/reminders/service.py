@@ -22,10 +22,11 @@ from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.config import Settings
+from toktok.core import places_said
 from toktok.core import reminders as rules
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import AuditLog, Obligation, Reminder, User
+from toktok.db.models import AuditLog, Obligation, Place, Reminder, User
 from toktok.logging import get_logger
 from toktok.modules.obligations.service import ObligationService
 from toktok.modules.reminders import as_obligations, facade
@@ -127,10 +128,21 @@ class ReminderService:
         result = await self.llm.extract(
             system=(
                 "You turn a spoken or typed sentence into a reminder. Work out "
-                "what the person wants to be reminded about and exactly when. "
+                "what the person wants to be reminded about, and when or where. "
                 "Never invent a time that was not stated — if there is no time, "
-                "set due_at to null and needs_clarification to true. The title "
-                "must be English and must not contain the time expression. "
+                "set due_at to null. A sentence that names a PLACE instead of a "
+                "time is complete, not incomplete: fill place_text and leave "
+                "needs_clarification false. Only set it true when the sentence "
+                "gives neither a time nor a place. The title must be English and "
+                "must not contain the time expression or the place. "
+                # The distinction the whole feature turns on, stated here as
+                # well as in the field descriptions, because this is the
+                # sentence the model reads first.
+                "Keep three kinds of place apart. Where to remind them goes in "
+                "place_text. A destination they are travelling to goes in "
+                "heading_to. The city or area they are currently in is context "
+                "for looking a name up and is never either of those — do not "
+                "put it in any field. "
                 f"The speaker's timezone is {zone}; the current time is "
                 f"{moment.isoformat()}."
             ),
@@ -199,7 +211,28 @@ class ReminderService:
                     recurrence, after=moment, zone=rules.resolve_zone(zone)
                 )
 
-        needs = bool(data.get("needs_clarification")) or (action == "create" and due_at is None)
+        # A place the model read, in the words that were said.
+        #
+        # Validated to a string here rather than trusted, like everything
+        # else out of the model, and capped at the column's width.
+        raw_place = data.get("place_text")
+        place_text = str(raw_place).strip()[: rules.MAX_TITLE_LENGTH] if raw_place else ""
+        raw_heading = data.get("heading_to")
+        heading_to = str(raw_heading).strip()[: rules.MAX_TITLE_LENGTH] if raw_heading else ""
+        # A journey that is the only place named fires at its destination —
+        # "remind me when I get home" means arriving home. The schema asks
+        # the model to do this itself; applied here too, because a prompt is
+        # a request and this is the one case where getting it wrong produces
+        # a reminder with nowhere to fire.
+        if not place_text and heading_to:
+            place_text = heading_to
+
+        # A place is an answer to "when". Without this clause a request that
+        # named a doorway and no clock came back asking for a time, which is
+        # the reported bug on the model path rather than the rule path.
+        needs = bool(data.get("needs_clarification")) or (
+            action == "create" and due_at is None and not place_text
+        )
         snooze_raw = data.get("snooze_minutes")
 
         return rules.ReminderRequest(
@@ -208,6 +241,8 @@ class ReminderService:
             due_at=due_at,
             recurrence=recurrence,
             match_query=str(data.get("match_query") or "").strip(),
+            place_text=place_text,
+            heading_to=heading_to,
             snooze_minutes=int(snooze_raw) if isinstance(snooze_raw, int) else None,
             needs_clarification=needs,
             question=str(data.get("question") or "") or "When should I remind you?",
@@ -232,6 +267,24 @@ class ReminderService:
             matches = await self.find_matching(user_id=user_id, query=request.match_query)
             ambiguous = len(matches) > 1
 
+        # Whether a named destination is somewhere this person has saved.
+        #
+        # Only asked about the words that mean a saved place — "home", "the
+        # office". A locality name is a geocoding question and is answered by
+        # the client's one-time confirmation; "home" is not, and a geocoder
+        # asked for it returns a town in Michigan. So when somebody says
+        # "when I'm going back home" and has never saved a home, the honest
+        # answer is to say so and let them be asked.
+        destination_known = True
+        wanted = places_said.points_at_a_saved_place(request.heading_to)
+        if wanted is not None:
+            destination_known = (
+                await self.db.scalar(
+                    select(Place.id).where(Place.user_id == user_id, Place.kind == wanted).limit(1)
+                )
+                is not None
+            )
+
         return ReminderPreview(
             action=request.action,
             title=request.title,
@@ -243,6 +296,9 @@ class ReminderService:
             question=request.question,
             matches=[self.to_out(r) for r in matches[:MAX_MATCHES_SHOWN]],
             ambiguous=ambiguous,
+            place_text=request.place_text,
+            heading_to=request.heading_to,
+            destination_known=destination_known,
             snooze_minutes=request.snooze_minutes,
             reason=request.reason,
         )
@@ -462,6 +518,12 @@ class ReminderService:
         source: str = "text",
         source_transcript: str | None = None,
         language: str | None = None,
+        # A place reminder, once the person has said which place they meant.
+        # Both or neither: see `CreateReminderRequest`.
+        place_id: str | None = None,
+        trigger: str | None = None,
+        # What was said about a journey, kept as words beside the task.
+        heading_to: str | None = None,
     ) -> Row:
         """A new reminder, stored as an obligation.
 
@@ -488,12 +550,35 @@ class ReminderService:
         moment = dt.datetime.now(dt.UTC)
         when = due_at.astimezone(dt.UTC)
 
-        if recurrence is None and when <= moment:
+        # A place reminder needs both halves, and a place this person owns.
+        #
+        # Refused rather than coerced, which is the rule this product follows
+        # for every trigger: a trigger with no place can never fire, and
+        # answering "saved" to something that will never happen is the one
+        # failure mode a reminder cannot have. `trigger_from_client` makes
+        # the same argument at the obligation router.
+        if (place_id is None) != (trigger is None):
+            raise ValidationError("A place reminder needs both a place and a trigger.")
+        if place_id is not None:
+            owns = await self.db.scalar(
+                select(Place.id).where(Place.id == place_id, Place.user_id == user_id)
+            )
+            if owns is None:
+                # The same answer as for a place that never existed. Saying
+                # "not yours" would confirm that a place with this id exists.
+                raise NotFoundError("That place no longer exists.")
+
+        # The horizon and the past-time refusal are about a clock, and a
+        # place reminder has none: it carries a far-future instant it will
+        # never reach, exactly as the reminders table did for its own place
+        # reminders. Checking it against "already passed" would refuse the
+        # reminder, and against the horizon would refuse it too.
+        if place_id is None and recurrence is None and when <= moment:
             # A one-off in the past would be swept up and fired the instant it
             # is written, which reads as a bug however it got there.
             raise ValidationError("That time has already passed. Pick a time in the future.")
 
-        if when > moment + dt.timedelta(days=rules.MAX_HORIZON_DAYS):
+        if place_id is None and when > moment + dt.timedelta(days=rules.MAX_HORIZON_DAYS):
             raise ValidationError("That is too far ahead to set a reminder for.")
 
         if recurrence is not None:
@@ -572,6 +657,9 @@ class ReminderService:
                 source=source,
                 source_transcript=source_transcript,
                 language=language,
+                place_id=place_id,
+                trigger=trigger,
+                heading_to=heading_to,
                 now=moment,
             )
 

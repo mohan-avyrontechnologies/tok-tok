@@ -472,7 +472,7 @@
       },
       "ObligationChangedPayload": {
         "additionalProperties": false,
-        "description": "An obligation moved, here or on another device or by the sweep.\n\n`change` is the state machine's own vocabulary rather than a second set of\nwords — `core.obligations.Event` plus the two the engine reports for rows\nappearing and being corrected. A client that wants to know what happened\nreads the event; one that only wants to refetch ignores it.\n\n## This list is load-bearing, and it has already bitten once\n\nA closed `Literal` means a value missing from it is a *validation error*,\nraised inside the broadcast that every mutating endpoint calls on its way\nout. So adding an event to the machine and forgetting this list does not\nproduce a wrong label on a socket event — it produces a 500 from the\nendpoint that did the work, after the work has been committed.\n\nThat is what happened to `confirmed`, `dismissed` and `triggered`: the\ndatabase row moved correctly, the response never came back, and the phone\nshowed nothing at all because the two call sites also ignored the error.\n\nSo: a new `machine.Event` needs a line here. There is a test that fails if\none is missing.",
+        "description": "An obligation moved, here or on another device or by the sweep.\n\n`change` is the state machine's own vocabulary rather than a second set of\nwords — `core.obligations.Event` plus the two the engine reports for rows\nappearing and being corrected. A client that wants to know what happened\nreads the event; one that only wants to refetch ignores it.\n\n## This list is load-bearing, and it has already bitten once\n\nA closed `Literal` means a value missing from it is a *validation error*,\nraised inside the broadcast that every mutating endpoint calls on its way\nout. So adding an event to the machine and forgetting this list does not\nproduce a wrong label on a socket event — it produces a 500 from the\nendpoint that did the work, after the work has been committed.\n\nThat is what happened to `confirmed`, `dismissed` and `triggered`: the\ndatabase row moved correctly, the response never came back, and the phone\nshowed nothing at all because the two call sites also ignored the error.\n\nSo: a new `machine.Event` needs a line here. There is a test that fails\nif one is missing — and until item 7 it only spot-checked six of them,\nwhich is why `occurrence_completed` was added to the machine and not to\nthis list. It now compares the whole set.",
         "properties": {
           "change": {
             "enum": [
@@ -485,6 +485,10 @@
               "cancelled",
               "reassigned",
               "snoozed",
+              "occurrence_completed",
+              "paused",
+              "resumed",
+              "revived",
               "due_soon",
               "overdue",
               "abandoned",
