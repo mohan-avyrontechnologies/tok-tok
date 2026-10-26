@@ -717,9 +717,7 @@ class TestTheTranscriptFollowsTheChip:
         "spoken_language": "te-IN",
     }
 
-    async def test_the_spoken_language_is_recorded_separately(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_the_spoken_language_is_recorded_separately(self, client: AsyncClient) -> None:
         session = await register(client, email="chip@example.com", display_name="Chip")
         recording = await a_recording(client, session)
 
@@ -900,15 +898,11 @@ class TestEverythingWrittenFollowsTheChip:
     SPOKEN_TELUGU: ClassVar[dict[str, Any]] = {
         "summary": "Somebody was asked to bring a Thums Up.",
         "key_points": ["A Thums Up is wanted"],
-        "action_items": [
-            {"what": "ఒక థమ్స్ అప్ తీసుకోరావాలి", "who": "Sharath", "due": None}
-        ],
+        "action_items": [{"what": "ఒక థమ్స్ అప్ తీసుకోరావాలి", "who": "Sharath", "due": None}],
         "spoken_language": "te-IN",
     }
 
-    async def test_the_action_items_are_translated_into_the_chip(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_the_action_items_are_translated_into_the_chip(self, client: AsyncClient) -> None:
         session = await register(client, email="chip5@example.com", display_name="Chip")
         recording = await a_recording(client, session)
         await transcribe(recording["id"], FakeLlm(summary=self.SPOKEN_TELUGU))
@@ -917,9 +911,7 @@ class TestEverythingWrittenFollowsTheChip:
             service = RecordingService(
                 db,
                 get_storage_provider(),
-                FakeLlm(
-                    summary={"action_items": [{"what": "Bring a Thums Up", "who": "Sharath"}]}
-                ),
+                FakeLlm(summary={"action_items": [{"what": "Bring a Thums Up", "who": "Sharath"}]}),
             )
             await service.translate(
                 owner_id=session["user"]["id"], recording_id=recording["id"], language="en-IN"
@@ -933,9 +925,7 @@ class TestEverythingWrittenFollowsTheChip:
         # The summary is copied, not re-judged: it was already English.
         assert english["summary"] == self.SPOKEN_TELUGU["summary"]
 
-    async def test_the_decisions_on_an_item_are_not_re_judged(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_the_decisions_on_an_item_are_not_re_judged(self, client: AsyncClient) -> None:
         """Only the prose is translated.
 
         `importance` decides whether a reminder may override somebody's quiet

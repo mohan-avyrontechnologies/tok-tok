@@ -162,8 +162,7 @@ def main() -> int:
     OUT.write_bytes(audio)
     duration = (len(audio) - 44) / (RATE * WIDTH * CHANNELS)
     print(  # noqa: T201
-        f"{OUT.relative_to(ROOT)}  ({len(audio):,} bytes, {duration:.2f}s, "
-        f"{RATE} Hz mono)"
+        f"{OUT.relative_to(ROOT)}  ({len(audio):,} bytes, {duration:.2f}s, {RATE} Hz mono)"
     )
     return 0
 

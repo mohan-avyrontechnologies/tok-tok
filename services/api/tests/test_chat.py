@@ -430,12 +430,7 @@ class TestNeitherClientMergesTwoConversations:
         / "[id].tsx"
     )
     WEB = (
-        Path(__file__).resolve().parents[3]
-        / "apps"
-        / "web"
-        / "components"
-        / "chat"
-        / "thread.tsx"
+        Path(__file__).resolve().parents[3] / "apps" / "web" / "components" / "chat" / "thread.tsx"
     )
 
     def test_both_render_from_the_tagged_view(self) -> None:

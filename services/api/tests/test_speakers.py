@@ -39,9 +39,7 @@ class TestWhatCountsAsALabel:
             ("Speaker 02", "Speaker 2"),
         ],
     )
-    def test_the_spellings_a_model_produces_all_land_on_one(
-        self, said: str, expected: str
-    ) -> None:
+    def test_the_spellings_a_model_produces_all_land_on_one(self, said: str, expected: str) -> None:
         assert canonical_label(said) == expected
 
     @pytest.mark.parametrize("said", ["Hari", "", None, "the team", "Speaker", "Speaker one"])

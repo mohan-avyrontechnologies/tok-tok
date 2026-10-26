@@ -95,9 +95,7 @@ class TestTheWholeChain:
         """
         me = await person(client)
         place_id = await a_saved_place(client, me)
-        task_id = await a_suggestion(
-            me=me, task="Bring a Thums Up", source_id="01RECTHUMSUP"
-        )
+        task_id = await a_suggestion(me=me, task="Bring a Thums Up", source_id="01RECTHUMSUP")
 
         # 1. Confirming, with the trigger in the same request. "Yes, and
         #    remind me when I leave home" is one decision.
@@ -162,9 +160,7 @@ class TestTheWholeChain:
         assert after.nag_count == 1
         assert after.next_reminder_at is not None
 
-    async def test_doing_it_stops_the_chase_and_the_watching(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_doing_it_stops_the_chase_and_the_watching(self, client: AsyncClient) -> None:
         """Done is the way out, and it also takes the fence down.
 
         A completed task at a place somebody passes every day would otherwise
@@ -336,9 +332,7 @@ class TestChangingYourMindFromTheRow:
         me = await person(client)
         place_id = await a_saved_place(client, me)
         task_id = await a_suggestion(me=me, task="Bring a Thums Up", source_id="01RECTU2")
-        await client.post(
-            f"/v1/obligations/{task_id}/confirm", headers=auth_headers(me), json={}
-        )
+        await client.post(f"/v1/obligations/{task_id}/confirm", headers=auth_headers(me), json={})
 
         # Confirmed with nothing attached: live, and watching nothing.
         assert (await state_of(task_id)).trigger == "none"
@@ -441,9 +435,7 @@ class TestATriggerThatCouldNeverFireIsRefused:
         assert response.status_code == 422, response.text
         assert (await state_of(task_id)).state == "suggested"
 
-    async def test_a_time_trigger_with_a_deadline_is_fine(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_time_trigger_with_a_deadline_is_fine(self, client: AsyncClient) -> None:
         """And the legal pair in one request still works."""
         me = await person(client)
         task_id = await a_suggestion(me=me, task="File the return", source_id="01RECFILE")

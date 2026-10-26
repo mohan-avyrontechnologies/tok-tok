@@ -176,9 +176,7 @@ class TestSharingLive:
         )
 
         assert published.status_code == 200, published.text
-        track = await client.get(
-            f"/v1/location/shares/{share_id}", headers=auth_headers(abhilash)
-        )
+        track = await client.get(f"/v1/location/shares/{share_id}", headers=auth_headers(abhilash))
         assert len(track.json()["points"]) == 2
 
     async def test_stopping_is_idempotent(

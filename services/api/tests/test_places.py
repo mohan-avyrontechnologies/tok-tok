@@ -39,7 +39,7 @@ class TestSaving:
         assert [p["label"] for p in listed.json()["places"]] == ["Home"]
 
     async def test_a_second_home_replaces_the_first(self, client: AsyncClient) -> None:
-        """"Home" means one place.
+        """ "Home" means one place.
 
         Two would make every reminder tied to it ambiguous, and the
         ambiguity would only show up as a reminder firing at the wrong one.
@@ -65,16 +65,12 @@ class TestSaving:
         """Somebody with four chemists needs four."""
         me = await person(client)
         for label in ("Chemist", "Other chemist", "Tiffin centre"):
-            await client.post(
-                "/v1/places", headers=auth_headers(me), json={"label": label, **HOME}
-            )
+            await client.post("/v1/places", headers=auth_headers(me), json={"label": label, **HOME})
 
         listed = await client.get("/v1/places", headers=auth_headers(me))
         assert len(listed.json()["places"]) == 3
 
-    async def test_a_radius_too_tight_to_be_useful_is_refused(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_radius_too_tight_to_be_useful_is_refused(self, client: AsyncClient) -> None:
         """Below about fifty metres a fence fires on GPS noise.
 
         The bound is in three places — here, the table, and `geofence.ts` —
@@ -89,9 +85,7 @@ class TestSaving:
         )
         assert response.status_code == 422
 
-    async def test_a_radius_too_wide_to_mean_anything_is_refused(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_radius_too_wide_to_mean_anything_is_refused(self, client: AsyncClient) -> None:
         me = await person(client)
         response = await client.post(
             "/v1/places",
@@ -168,9 +162,7 @@ class TestForgetting:
         still = await client.get("/v1/places", headers=auth_headers(me))
         assert len(still.json()["places"]) == 1
 
-    async def test_a_fresh_place_has_no_tasks_waiting_at_it(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_fresh_place_has_no_tasks_waiting_at_it(self, client: AsyncClient) -> None:
         """The count the delete confirmation reads.
 
         Removing a place three reminders depend on should say so first, and

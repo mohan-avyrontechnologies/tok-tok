@@ -53,9 +53,7 @@ class TestDoubleSubmit:
         titles = [r["title"] for r in listed.json()["reminders"]]
         assert titles.count("I have a call with Manoj") == 1
 
-    async def test_a_different_due_time_does_not_defeat_it(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_different_due_time_does_not_defeat_it(self, client: AsyncClient) -> None:
         """The duplicates in production had *different* due times.
 
         Each computed "in twelve minutes" from its own arrival, so they were
@@ -78,9 +76,7 @@ class TestDoubleSubmit:
 
         assert second.json()["id"] == first.json()["id"]
 
-    async def test_a_different_title_is_a_different_reminder(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_different_title_is_a_different_reminder(self, client: AsyncClient) -> None:
         me = await person(client)
 
         first = await client.post(
@@ -105,15 +101,11 @@ class TestDoubleSubmit:
         body = {"title": "Standup", "due_at": in_minutes(30)}
 
         mine = await client.post("/v1/reminders", headers=auth_headers(me), json=body)
-        theirs = await second_device.post(
-            "/v1/reminders", headers=auth_headers(other), json=body
-        )
+        theirs = await second_device.post("/v1/reminders", headers=auth_headers(other), json=body)
 
         assert theirs.json()["id"] != mine.json()["id"]
 
-    async def test_a_cancelled_reminder_does_not_block_a_new_one(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_cancelled_reminder_does_not_block_a_new_one(self, client: AsyncClient) -> None:
         """Setting it again right after cancelling it is a decision.
 
         The guard looks only at `pending` rows, so cancelling and re-setting
@@ -124,9 +116,7 @@ class TestDoubleSubmit:
         body = {"title": "Take the tablet", "due_at": in_minutes(20)}
 
         first = await client.post("/v1/reminders", headers=auth_headers(me), json=body)
-        await client.delete(
-            f"/v1/reminders/{first.json()['id']}", headers=auth_headers(me)
-        )
+        await client.delete(f"/v1/reminders/{first.json()['id']}", headers=auth_headers(me))
         again = await client.post("/v1/reminders", headers=auth_headers(me), json=body)
 
         assert again.status_code in (200, 201), again.text

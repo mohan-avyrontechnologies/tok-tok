@@ -369,9 +369,7 @@ class TestTheDataOnlyEnvelope:
         fcm = patched(FakeFcm())
         provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
 
-        await provider.send(
-            tokens=["a"], title="", body="", data={"speak": "1"}, data_only=True
-        )
+        await provider.send(tokens=["a"], title="", body="", data={"speak": "1"}, data_only=True)
 
         assert "notification" not in fcm.sends[0]["message"]
         assert "notification" not in fcm.sends[0]["message"]["android"]
@@ -383,9 +381,7 @@ class TestTheDataOnlyEnvelope:
         fcm = patched(FakeFcm())
         provider = FirebasePushProvider(settings_with(json.dumps(service_account)))
 
-        await provider.send(
-            tokens=["a"], title="", body="", data_only=True, ttl_seconds=60
-        )
+        await provider.send(tokens=["a"], title="", body="", data_only=True, ttl_seconds=60)
 
         assert fcm.sends[0]["message"]["android"]["ttl"] == "60s"
 

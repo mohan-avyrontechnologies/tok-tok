@@ -115,7 +115,7 @@ class TestOneQueryAnswersIt:
     async def test_a_refusal_keeps_the_provider_s_own_answer(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
-        """"0 of 1" and "0 of 1, 1 token rejected" are different problems.
+        """ "0 of 1" and "0 of 1, 1 token rejected" are different problems.
 
         A rejected token is a reinstall or a sign-out and the fix is for the
         phone to register again. A failed call with nothing rejected is the
@@ -237,9 +237,7 @@ class TestWhatThePhoneReports:
 
         async with session_scope() as db:
             row = await db.scalar(
-                select(NotificationDelivery).where(
-                    NotificationDelivery.message_id == message_id
-                )
+                select(NotificationDelivery).where(NotificationDelivery.message_id == message_id)
             )
             assert row is not None
             # The message is dated now; pretend the phone got it much later.
@@ -313,9 +311,7 @@ class TestWhatThePhoneReports:
 
         async with session_scope() as db:
             row = await db.scalar(
-                select(NotificationDelivery).where(
-                    NotificationDelivery.message_id == message_id
-                )
+                select(NotificationDelivery).where(NotificationDelivery.message_id == message_id)
             )
             assert row is not None
             assert row.received_at is None
@@ -352,9 +348,7 @@ class TestRetention:
 
         async with session_scope() as db:
             row = await db.scalar(
-                select(NotificationDelivery).where(
-                    NotificationDelivery.message_id == message_id
-                )
+                select(NotificationDelivery).where(NotificationDelivery.message_id == message_id)
             )
             assert row is not None
             aged = row.id

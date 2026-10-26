@@ -104,9 +104,7 @@ class TestWhichChannelCarriesTheSound:
     def test_a_phone_that_cannot_speak_keeps_an_audible_channel(self) -> None:
         # And never a silent one. "An announcement is silent by default" is
         # the invariant three separate bugs broke, each invisibly.
-        assert channel_for(speaks=False, audible_channel=OBLIGATION_CHANNEL) == (
-            OBLIGATION_CHANNEL
-        )
+        assert channel_for(speaks=False, audible_channel=OBLIGATION_CHANNEL) == (OBLIGATION_CHANNEL)
 
     def test_the_chime_is_not_the_silent_channel(self) -> None:
         assert CHIME_CHANNEL != "announce-silent-v1"

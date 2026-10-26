@@ -57,9 +57,7 @@ async def set_the_moment_to(reminder_id: str, moment: dt.datetime) -> None:
             if obligation.next_reminder_at is not None:
                 obligation.next_reminder_at = moment
             return
-        await db.execute(
-            update(Reminder).where(Reminder.id == reminder_id).values(due_at=moment)
-        )
+        await db.execute(update(Reminder).where(Reminder.id == reminder_id).values(due_at=moment))
 
 
 async def minutes_ago(reminder_id: str, minutes: int = 1) -> None:

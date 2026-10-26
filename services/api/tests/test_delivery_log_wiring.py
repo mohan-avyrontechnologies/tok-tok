@@ -53,9 +53,7 @@ async def rows_for(message_id: str) -> list[NotificationDelivery]:
     async with session_scope() as db:
         return list(
             await db.scalars(
-                select(NotificationDelivery).where(
-                    NotificationDelivery.message_id == message_id
-                )
+                select(NotificationDelivery).where(NotificationDelivery.message_id == message_id)
             )
         )
 
@@ -133,7 +131,7 @@ class TestTheJobWritesTheLog:
     async def test_a_system_message_is_not_logged(
         self, client: AsyncClient, second_device: AsyncClient, worker_ctx: dict[str, object]
     ) -> None:
-        """"Uday joined the group" is bookkeeping.
+        """ "Uday joined the group" is bookkeeping.
 
         It never reaches a lock screen, so a row saying it was considered
         would be noise in the one table whose value is that everything in it

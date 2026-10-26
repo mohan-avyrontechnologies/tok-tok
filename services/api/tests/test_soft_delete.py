@@ -87,9 +87,7 @@ class TestDeletingAReminder:
         reminder_id = created.json()["id"]
         assert "Collect the parcel" in every_title(await views(client, me))
 
-        deleted = await client.post(
-            f"/v1/reminders/{reminder_id}/delete", headers=auth_headers(me)
-        )
+        deleted = await client.post(f"/v1/reminders/{reminder_id}/delete", headers=auth_headers(me))
 
         assert deleted.status_code == 200, deleted.text
         assert "Collect the parcel" not in every_title(await views(client, me))
@@ -102,9 +100,7 @@ class TestDeletingAReminder:
             headers=auth_headers(me),
             json={"title": "Water the plants", "due_at": in_minutes(30)},
         )
-        await client.post(
-            f"/v1/reminders/{created.json()['id']}/delete", headers=auth_headers(me)
-        )
+        await client.post(f"/v1/reminders/{created.json()['id']}/delete", headers=auth_headers(me))
 
         listed = await client.get("/v1/reminders", headers=auth_headers(me))
         assert [r["title"] for r in listed.json()["reminders"]] == []
@@ -125,9 +121,7 @@ class TestDeletingAReminder:
         assert first.status_code == 200
         assert second.status_code == 200
 
-    async def test_a_deleted_reminder_does_not_block_a_new_one(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_a_deleted_reminder_does_not_block_a_new_one(self, client: AsyncClient) -> None:
         """The double-submit guard looks only at live rows.
 
         Deleting something and immediately setting it again is a decision, and
@@ -136,9 +130,7 @@ class TestDeletingAReminder:
         me = await person(client)
         body = {"title": "Ring the clinic", "due_at": in_minutes(30)}
         created = await client.post("/v1/reminders", headers=auth_headers(me), json=body)
-        await client.post(
-            f"/v1/reminders/{created.json()['id']}/delete", headers=auth_headers(me)
-        )
+        await client.post(f"/v1/reminders/{created.json()['id']}/delete", headers=auth_headers(me))
 
         again = await client.post("/v1/reminders", headers=auth_headers(me), json=body)
 
@@ -180,9 +172,7 @@ class TestDeletingATask:
         me = await person(client)
         task_id = await a_task_of_mine(me=me, source_id="01MSGSOFTDELETE")
 
-        deleted = await client.post(
-            f"/v1/obligations/{task_id}/delete", headers=auth_headers(me)
-        )
+        deleted = await client.post(f"/v1/obligations/{task_id}/delete", headers=auth_headers(me))
 
         assert deleted.status_code == 200, deleted.text
         assert task_id not in [
@@ -240,9 +230,7 @@ class TestCancelledIsNotOutstanding:
 
 
 class TestClearingDone:
-    async def test_it_clears_finished_rows_and_says_how_many(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_it_clears_finished_rows_and_says_how_many(self, client: AsyncClient) -> None:
         me = await person(client)
         for title in ("One", "Two", "Three"):
             created = await client.post(
@@ -268,9 +256,7 @@ class TestClearingDone:
             headers=auth_headers(me),
             json={"title": "Finished", "due_at": in_minutes(30)},
         )
-        await client.post(
-            f"/v1/reminders/{done.json()['id']}/complete", headers=auth_headers(me)
-        )
+        await client.post(f"/v1/reminders/{done.json()['id']}/complete", headers=auth_headers(me))
         await client.post(
             "/v1/reminders",
             headers=auth_headers(me),

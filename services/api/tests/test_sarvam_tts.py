@@ -240,10 +240,32 @@ class TestTheVoice:
         from toktok.config import get_settings
 
         accepted = {
-            "aditya", "ritu", "ashutosh", "priya", "neha", "rahul", "pooja",
-            "rohan", "simran", "kavya", "amit", "dev", "ishita", "shreya",
-            "ratan", "varun", "manan", "sumit", "roopa", "kabir", "aayan",
-            "shubh", "advait", "anand", "tanya", "tarun",
+            "aditya",
+            "ritu",
+            "ashutosh",
+            "priya",
+            "neha",
+            "rahul",
+            "pooja",
+            "rohan",
+            "simran",
+            "kavya",
+            "amit",
+            "dev",
+            "ishita",
+            "shreya",
+            "ratan",
+            "varun",
+            "manan",
+            "sumit",
+            "roopa",
+            "kabir",
+            "aayan",
+            "shubh",
+            "advait",
+            "anand",
+            "tanya",
+            "tarun",
         }
         assert get_settings().sarvam_tts_speaker in accepted
 
