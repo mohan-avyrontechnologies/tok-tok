@@ -20,6 +20,8 @@
 import { Platform } from 'react-native';
 import { requestNotificationPermissionsAsync, setAudioModeAsync } from 'expo-audio';
 
+import { aroundSystemUi } from './system-ui';
+
 /**
  * Put the session into recording mode.
  *
@@ -100,7 +102,26 @@ export async function releaseMicrophone(): Promise<void> {
 export async function canRecordWhileHidden(): Promise<boolean> {
   if (Platform.OS !== 'android') return true;
   try {
-    const { granted } = await requestNotificationPermissionsAsync();
+    // Wrapped, because this puts Android's notification-permission dialog in
+    // front of the person and that takes the app out of `active`.
+    //
+    // This is the bug that made "Record a meeting" ask for the phone's
+    // unlock. The app lock engages on returning from a departure it does not
+    // recognise as its own, and every launch Tok-Tok makes for itself is
+    // supposed to be marked — but this one never was. So the sequence was:
+    // tap Record, Android asks about notifications, the app leaves `active`,
+    // the dialog is answered, the app comes back, the lock sees a departure
+    // it cannot account for and challenges. Every time, before the recording
+    // had begun.
+    //
+    // It was also the quietest possible instance of it: the other paths all
+    // ask through `askForMicrophone`, which has been wrapped since
+    // `system-ui.ts` was written, and this one is a notification question
+    // wearing a microphone costume.
+    const { granted } = await aroundSystemUi(
+      () => requestNotificationPermissionsAsync(),
+      'background-recording-notification',
+    );
     return granted;
   } catch {
     return false;

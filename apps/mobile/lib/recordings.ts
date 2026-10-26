@@ -48,6 +48,8 @@ export { canonicalLabel, speakerName, speakersIn } from './speakers';
 export type { MovedTask, Speaker } from './speakers';
 import * as callCapture from 'call-capture';
 import { canRecordWhileHidden, holdMicrophone, releaseMicrophone } from './audio';
+import { microphoneMessage } from './microphone';
+import { askForMicrophone } from './microphone-prompt';
 import {
   elapsedMs as elapsedFrom,
   LOST_MICROPHONE,
@@ -484,6 +486,28 @@ export function useRecordings() {
     setError(null);
     setNotice(null);
     silence.current = NO_SILENCE;
+
+    // The microphone, asked for explicitly and first.
+    //
+    // Every other path that records — a voice message, a voice note, "say it
+    // instead" on a reminder — asks through `askForMicrophone`, and this one
+    // did not. It went straight to `prepareToRecordAsync` and let whatever
+    // happened happen: on a phone that had never granted the microphone that
+    // means expo-audio raising its own prompt outside `aroundSystemUi` (so
+    // the app lock challenges on the way back) or throwing, which arrived
+    // here as "Could not start recording. Check the microphone permission." —
+    // a message naming a permission nobody had been asked for.
+    //
+    // Three outcomes and not two, which is why this uses the shared helper:
+    // "not now", "never again" and "this build cannot ask" are
+    // indistinguishable from the response alone, and only one of them has
+    // anything in Settings to change. See `microphone.ts`.
+    const mic = await askForMicrophone();
+    if (!mic.ok) {
+      setError(microphoneMessage(mic.reason, 'record a meeting'));
+      return;
+    }
+
     // Asked before the recorder is touched. `prepareToRecordAsync` throws
     // outright when background recording is requested without notification
     // permission, and a meeting that does not record at all is a far worse
