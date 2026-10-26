@@ -90,23 +90,6 @@ class AssistService:
         self.llm = llm
         self.reminders = reminders
 
-    @property
-    def schedules_its_own_reminders(self) -> bool:
-        """Whether this path still *delivers*, or only records.
-
-        Keyed on `obligations_notify` rather than on a switch of its own, and
-        that is the point: one setting, two paths, and no arrangement in which
-        both are nudging or neither is. Two systems confidently reminding the
-        same person about the same promise is worse than either alone; nobody
-        being reminded at all is worse than both.
-
-        When the obligation engine is delivering, this path keeps reading
-        messages and keeps writing `message_intents` — that is the audit trail
-        and the mark the thread shows beside a message — and stops creating
-        reply watches and reminders. The reading was never the duplicated part.
-        """
-        return not self.reminders.settings.obligations_notify
-
     # -- closing what a reply settles -------------------------------------
     async def close_watches(self, *, conversation_id: str, sender_id: str) -> int:
         """Anything this person owed in this conversation is now answered.
@@ -216,11 +199,20 @@ class AssistService:
                 model=result.model,
             )
 
+        # Read and recorded, and nothing scheduled.
+        #
+        # This used to branch here into `_watch_for_reply` and
+        # `_track_promise`, which created reply watches and up to three
+        # reminders per message. Both were retired behind
+        # `obligations_notify` when the obligation engine took over the
+        # chasing, and that setting has been on in production since — so for
+        # the whole life of this branch it has returned immediately.
+        #
+        # Item 7, stage 7. The reading was never the duplicated part: this
+        # path still writes `message_intents`, which is the audit trail and
+        # the mark the thread shows beside a message, and the obligation
+        # engine does the rest with a state machine this never had.
         summary = str(data.get("summary") or "").strip()
-        if kind == "reply_required":
-            await self._watch_for_reply(message, conversation, summary)
-        else:
-            await self._track_promise(message, conversation, summary, data.get("due_at"), zone)
 
         return await self._record(
             message,
@@ -228,110 +220,6 @@ class AssistService:
             confidence=confidence,
             payload={"summary": summary, "due_at": data.get("due_at")},
             model=result.model,
-        )
-
-    # -- what each kind does ----------------------------------------------
-    async def _watch_for_reply(
-        self, message: Message, conversation: Conversation, summary: str
-    ) -> None:
-        """Note that somebody is waiting, and nudge if they stay waiting."""
-        if not self.schedules_its_own_reminders:
-            # Retired. The obligation engine has read the same message and is
-            # tracking the same question, with a state this path never had.
-            return
-        awaited_id = await self._other_member(conversation, message.sender_id)
-        if awaited_id is None:
-            # A group: the question was asked of the room, and guessing who
-            # owes the answer would nudge the wrong person. Skipped rather
-            # than approximated.
-            return
-
-        asker_name = await self._name_of(message.sender_id)
-
-        reminder = await self.reminders.create(
-            user_id=awaited_id,
-            title=f"{asker_name} is waiting for your reply about {summary}",
-            due_at=dt.datetime.now(dt.UTC) + REPLY_NUDGE,
-            timezone=None,
-            recurrence=None,
-            reminder_type="reply_required",
-            source_message_id=message.id,
-            source="text",
-        )
-        self.db.add(
-            ReplyWatch(
-                id=new_id(),
-                conversation_id=conversation.id,
-                message_id=message.id,
-                asker_id=message.sender_id or "",
-                awaited_id=awaited_id,
-                status="open",
-                reminder_id=reminder.id,
-            )
-        )
-
-    async def _track_promise(
-        self,
-        message: Message,
-        conversation: Conversation,
-        summary: str,
-        raw_due: object,
-        timezone: str,
-    ) -> None:
-        """Nudge whoever promised, then whoever is waiting.
-
-        In that order, and that is the whole idea: the first reminder is a
-        chance to keep the promise, and only the second is a reason to chase
-        it. Reminding the person waiting first would make an assistant that
-        is better at complaining than at helping.
-        """
-        if not self.schedules_its_own_reminders:
-            # Retired, as above. The obligation engine's `promised` state and
-            # its lead-time schedule replace the two reminders this created.
-            return
-
-        due_at = _as_instant(raw_due, timezone=timezone)
-        if due_at is None:
-            return
-
-        now = dt.datetime.now(dt.UTC)
-        if due_at <= now:
-            # The model read a time that has already passed. Nothing useful
-            # can be scheduled and the reading is still recorded by caller.
-            log.info("assist.promise_in_the_past", message_id=message.id)
-            return
-
-        promiser_name = await self._name_of(message.sender_id)
-        local = _spoken_time(due_at, timezone)
-
-        # Far enough out to be worth a heads-up before the deadline.
-        if due_at - now > MIN_SPLIT:
-            await self.reminders.create(
-                user_id=message.sender_id or "",
-                title=f"You said you would finish {summary} by {local}",
-                due_at=max(due_at - PROMISE_LEAD, now + dt.timedelta(minutes=1)),
-                timezone=None,
-                recurrence=None,
-                reminder_type="promise",
-                source_message_id=message.id,
-                source="text",
-            )
-
-        waiting_id = await self._other_member(conversation, message.sender_id)
-        if waiting_id is None:
-            # A group. The promise is still tracked for whoever made it;
-            # there is no single person to hand the follow-up to.
-            return
-
-        await self.reminders.create(
-            user_id=waiting_id,
-            title=f"{promiser_name} said {summary} would be done by {local}. Worth following up.",
-            due_at=due_at + FOLLOW_UP_DELAY,
-            timezone=None,
-            recurrence=None,
-            reminder_type="follow_up",
-            source_message_id=message.id,
-            source="text",
         )
 
     # -- helpers ----------------------------------------------------------

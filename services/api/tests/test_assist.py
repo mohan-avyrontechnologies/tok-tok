@@ -26,6 +26,7 @@ from sqlalchemy import select
 
 from tests.conftest import auth_headers, open_direct, register
 from toktok.config import get_settings
+from toktok.core.ids import new_id
 from toktok.db.models import (
     Conversation,
     Message,
@@ -117,6 +118,28 @@ async def run_engine(
         return await service.read_message(message_id)
 
 
+async def a_watch_left_open(
+    conversation_id: str, message_id: str, asker: dict, awaited: dict
+) -> None:
+    """One open reply watch, as an older build would have written it.
+
+    Seeded rather than produced, because nothing produces one any more. The
+    code that closes them still runs and production still holds one open, so
+    this is what gives it something to close.
+    """
+    async with session_scope() as db:
+        db.add(
+            ReplyWatch(
+                id=new_id(),
+                conversation_id=conversation_id,
+                message_id=message_id,
+                asker_id=asker["user"]["id"],
+                awaited_id=awaited["user"]["id"],
+                status="open",
+            )
+        )
+
+
 async def reminders_for(user_id: str) -> list[Reminder]:
     async with session_scope() as db:
         return list(
@@ -126,57 +149,28 @@ async def reminders_for(user_id: str) -> list[Reminder]:
         )
 
 
-class TestQuestionsCreateAWatch:
-    async def test_the_person_asked_is_the_person_nudged(
+class TestAReplyClosesAWatchLeftBehind:
+    """`close_watches` still runs, and still has one row it could close.
+
+    Nothing creates a reply watch any more — item 7, stage 7 deleted the
+    path that did — but production holds one that is still open, from 27
+    September, and a reply from that person should still settle it. So the
+    watch is seeded here rather than created through the engine, which is
+    the honest shape of the test now: this is code that exists to finish
+    what an older version started.
+
+    It goes when `reply_watches` does.
+    """
+
+    async def test_answering_closes_it(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
         conversation = await open_direct(client, mohan, abhi["user"]["id"])
+        asked = await say(client, mohan, conversation["id"], "did you finish the login logic?")
+        await a_watch_left_open(conversation["id"], asked, mohan, abhi)
 
-        message_id = await say(
-            client, mohan, conversation["id"], "Abhi, have you completed the login logic?"
-        )
-        await run_engine(message_id, FakeLlm(A_QUESTION))
-
-        # Abhi owes the answer, so Abhi is reminded — not Mohan, who asked.
-        for_abhi = await reminders_for(abhi["user"]["id"])
-        for_mohan = await reminders_for(mohan["user"]["id"])
-
-        assert len(for_abhi) == 1
-        assert for_abhi[0].type == "reply_required"
-        assert "Mohan is waiting" in for_abhi[0].title
-        assert "login logic" in for_abhi[0].title
-        assert for_mohan == []
-
-    async def test_the_reminder_points_back_at_the_message(
-        self, client: AsyncClient, second_device: AsyncClient
-    ) -> None:
-        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
-        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
-        conversation = await open_direct(client, mohan, abhi["user"]["id"])
-
-        message_id = await say(client, mohan, conversation["id"], "did you finish the login logic")
-        await run_engine(message_id, FakeLlm(A_QUESTION))
-
-        for_abhi = await reminders_for(abhi["user"]["id"])
-        assert for_abhi[0].source_message_id == message_id
-
-
-class TestAReplyClosesTheWatch:
-    async def test_answering_cancels_the_nudge(
-        self, client: AsyncClient, second_device: AsyncClient
-    ) -> None:
-        """The property the whole design turns on. A person chased about a
-        thing they already answered turns the feature off."""
-        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
-        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
-        conversation = await open_direct(client, mohan, abhi["user"]["id"])
-
-        asked = await say(client, mohan, conversation["id"], "have you completed the login logic?")
-        await run_engine(asked, FakeLlm(A_QUESTION))
-
-        # Abhi says something. Anything.
         replied = await say(second_device, abhi, conversation["id"], "yes, pushed it this morning")
         await run_engine(
             replied, FakeLlm({"kind": "none", "confidence": 0.9, "summary": "", "due_at": None})
@@ -184,13 +178,8 @@ class TestAReplyClosesTheWatch:
 
         async with session_scope() as db:
             watch = (await db.scalars(select(ReplyWatch))).one()
-            assert watch.status == "answered"
-            assert watch.answered_at is not None
-
-        nudge = (await reminders_for(abhi["user"]["id"]))[0]
-        # Cancelled, not completed: nobody did the thing it described, the
-        # reason for it stopped existing.
-        assert nudge.status == "cancelled"
+        assert watch.status == "answered"
+        assert watch.answered_at is not None
 
     async def test_the_asker_talking_again_does_not_close_it(
         self, client: AsyncClient, second_device: AsyncClient
@@ -200,9 +189,8 @@ class TestAReplyClosesTheWatch:
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
         conversation = await open_direct(client, mohan, abhi["user"]["id"])
-
-        asked = await say(client, mohan, conversation["id"], "have you completed the login logic?")
-        await run_engine(asked, FakeLlm(A_QUESTION))
+        asked = await say(client, mohan, conversation["id"], "did you finish the login logic?")
+        await a_watch_left_open(conversation["id"], asked, mohan, abhi)
 
         again = await say(client, mohan, conversation["id"], "just checking in on this")
         await run_engine(
@@ -211,71 +199,7 @@ class TestAReplyClosesTheWatch:
 
         async with session_scope() as db:
             watch = (await db.scalars(select(ReplyWatch))).one()
-            assert watch.status == "open"
-
-
-class TestPromisesRemindBothInOrder:
-    async def test_the_promiser_is_nudged_before_and_the_waiter_after(
-        self, client: AsyncClient, second_device: AsyncClient
-    ) -> None:
-        """The sequencing is the product idea: a chance to keep the promise
-        first, a reason to chase it only after."""
-        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
-        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
-        conversation = await open_direct(client, mohan, abhi["user"]["id"])
-
-        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
-        message_id = await say(
-            client, mohan, conversation["id"], "I'll complete the application by tomorrow 11 AM"
-        )
-        await run_engine(message_id, FakeLlm(a_promise(due)))
-
-        mine = await reminders_for(mohan["user"]["id"])
-        theirs = await reminders_for(abhi["user"]["id"])
-
-        assert len(mine) == 1
-        assert mine[0].type == "promise"
-        assert "You said you would" in mine[0].title
-        assert mine[0].due_at < due
-
-        assert len(theirs) == 1
-        assert theirs[0].type == "follow_up"
-        assert "Mohan said" in theirs[0].title
-        assert "Worth following up" in theirs[0].title
-        assert theirs[0].due_at > due
-
-    async def test_both_halves_name_the_same_message(
-        self, client: AsyncClient, second_device: AsyncClient
-    ) -> None:
-        """What makes them one commitment rather than two loose rows."""
-        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
-        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
-        conversation = await open_direct(client, mohan, abhi["user"]["id"])
-
-        due = dt.datetime.now(dt.UTC) + dt.timedelta(hours=6)
-        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
-        await run_engine(message_id, FakeLlm(a_promise(due)))
-
-        both = (await reminders_for(mohan["user"]["id"])) + (
-            await reminders_for(abhi["user"]["id"])
-        )
-        assert {r.source_message_id for r in both} == {message_id}
-
-    async def test_a_deadline_already_past_creates_nothing(
-        self, client: AsyncClient, second_device: AsyncClient
-    ) -> None:
-        mohan = await register(client, email="mohan@example.com", display_name="Mohan")
-        abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
-        conversation = await open_direct(client, mohan, abhi["user"]["id"])
-
-        past = dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)
-        message_id = await say(client, mohan, conversation["id"], "I'll send the report by 5pm")
-        intent = await run_engine(message_id, FakeLlm(a_promise(past)))
-
-        # Still recorded — the reading happened — but nothing scheduled.
-        assert intent is not None
-        assert await reminders_for(mohan["user"]["id"]) == []
-        assert await reminders_for(abhi["user"]["id"]) == []
+        assert watch.status == "open"
 
 
 class TestTheCheapRefusals:
@@ -297,7 +221,12 @@ class TestTheCheapRefusals:
         await run_engine(message_id, llm)
 
         assert llm.calls == 1
-        assert len(await reminders_for(abhi["user"]["id"])) == 1
+        # Counted in readings rather than reminders. This path stopped
+        # creating reminders at stage 7; what must not happen twice is the
+        # *reading*, which is the expensive half and the one with a record.
+        async with session_scope() as db:
+            readings = list(await db.scalars(select(MessageIntent)))
+        assert len(readings) == 1
 
     async def test_ordinary_chat_never_reaches_the_model(
         self, client: AsyncClient, second_device: AsyncClient
@@ -444,8 +373,15 @@ class TestTheModelIsToldWhatNowIs:
             ),
         )
 
-        # Scheduled rather than dropped, which is what used to happen.
-        assert len(await reminders_for(abhi["user"]["id"])) == 1
+        # Read and recorded rather than dropped, which is what used to
+        # happen. Asserted on the intent now: this path no longer schedules,
+        # and what the zone handling protects is the *deadline that gets
+        # recorded* — the obligation engine reads the same message and acts
+        # on it.
+        async with session_scope() as db:
+            reading = (await db.scalars(select(MessageIntent))).one()
+        assert reading.kind == "promise"
+        assert reading.payload.get("due_at")
 
     async def test_a_deadline_the_model_invented_in_the_past_is_refused(
         self, client: AsyncClient, second_device: AsyncClient
@@ -713,24 +649,26 @@ class TestTheOldPathIsRetired:
     async def test_a_reply_still_closes_what_the_old_path_left_open(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
-        """The in-flight case, and the reason retirement is a guard rather than
-        a deletion.
+        """The in-flight case, and the reason the closing half survived.
 
-        A watch opened while the switch was off has to keep being closeable
-        after it is turned on, or somebody is nudged for ever about a question
-        they answered during the changeover.
+        Retirement was a guard, and the guard has now been deleted — nothing
+        opens a watch any more. What is left is the other half: production
+        holds one watch still open, from 27 September, and a reply from that
+        person has to settle it. So the watch is seeded here rather than
+        produced, which is the honest shape of the test now.
+
+        The reminder it pointed at is gone with the path that made it, so
+        only the watch is asserted. Both go when `reply_watches` does.
         """
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         abhi = await register(second_device, email="abhi@example.com", display_name="Abhi")
         conversation = await open_direct(client, mohan, abhi["user"]["id"])
 
-        # Asked under the old arrangement.
+        # Left open by a build that still created them.
         asked = await say(client, mohan, conversation["id"], "have you completed the login logic?")
-        await run_engine(asked, FakeLlm(A_QUESTION), obligations_notify=False)
-        async with session_scope() as db:
-            assert (await db.scalars(select(ReplyWatch))).one().status == "open"
+        await a_watch_left_open(conversation["id"], asked, mohan, abhi)
 
-        # Answered after the switchover.
+        # Answered now.
         replied = await say(second_device, abhi, conversation["id"], "yes, pushed it this morning")
         await run_engine(
             replied,
@@ -741,7 +679,6 @@ class TestTheOldPathIsRetired:
         async with session_scope() as db:
             watch = (await db.scalars(select(ReplyWatch))).one()
             assert watch.status == "answered"
-        assert (await reminders_for(abhi["user"]["id"]))[0].status == "cancelled"
 
     async def test_a_reminder_somebody_set_themselves_is_nobody_elses_business(
         self, client: AsyncClient, second_device: AsyncClient
@@ -780,15 +717,21 @@ class TestTheOldPathIsRetired:
             assert row.conversation_id is None
 
     @pytest.mark.parametrize("notify", [True, False])
-    async def test_exactly_one_path_schedules(
+    async def test_chat_never_schedules_through_this_path(
         self, client: AsyncClient, second_device: AsyncClient, notify: bool
     ) -> None:
-        """The whole claim, in one assertion, both ways round.
+        """Under either setting, which is the change.
 
-        A dated promise under each setting: the old path schedules when it is
-        the one delivering and does not when it is not. There is no setting
-        under which both do, and none under which neither does — the
-        obligation engine's half of that is asserted in
+        This asserted the opposite half too — that the old path *did*
+        schedule when the obligation engine was not delivering — and that
+        was the guard keeping exactly one of the two systems nudging.
+        `obligations_notify` has been on in production since the engine took
+        over, so the other branch had not run for weeks, and item 7 stage 7
+        deleted it. The setting no longer decides anything here.
+
+        Still parametrised, because "no longer decides anything" is the
+        claim: a reading under either value schedules nothing from chat. The
+        obligation engine's half is asserted in
         `test_obligation_delivery.py`, which can count what it sends.
         """
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
@@ -806,6 +749,6 @@ class TestTheOldPathIsRetired:
         await run_engine(message_id, FakeLlm(a_promise(due)), obligations_notify=notify)
 
         scheduled = [r for r in await reminders_for(mohan["user"]["id"]) if r.source_message_id]
-        assert bool(scheduled) is (not notify), (
-            f"obligations_notify={notify} left {len(scheduled)} old-path reminders"
-        )
+        assert scheduled == [], f"obligations_notify={notify} left {len(scheduled)} reminders"
+        async with session_scope() as db:
+            assert (await db.scalars(select(ReplyWatch))).all() == []
