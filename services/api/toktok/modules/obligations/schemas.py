@@ -254,9 +254,16 @@ class ObligationEventOut(BaseModel):
 #: support conversation about whether "Unacknowledged" and "No answer" are the
 #: same thing. English by decision 7.
 STATE_LABELS: dict[str, str] = {
-    # Not "Suggested". The word has to say what is being asked of the person
-    # looking at it, and what is being asked is a decision.
-    "suggested": "Needs confirming",
+    # Not "Suggested", and no longer "Needs confirming" either. The word has
+    # to say what is being asked of the person looking at it, and the state
+    # now means one thing: a task heard about them in somebody else's
+    # recording, which they have not agreed to.
+    #
+    # "Needs confirming" reads as paperwork on a task that is already yours.
+    # This reads as the truth from either side of the row — the person it
+    # landed on has not accepted it, and the person whose words created it is
+    # waiting to find out whether they will.
+    "suggested": "Not accepted yet",
     "waiting_for_response": "Waiting for reply",
     "accepted": "Accepted",
     "promised": "Promised",
@@ -433,14 +440,19 @@ class ObligationViewsResponse(BaseModel):
     which day an 11:30 PM deadline belongs to. The reminders API already
     splits its buckets here for exactly that reason.
 
-    `suggested` is kept apart from `mine` on purpose. Mine is what somebody is
-    on the hook for; a suggestion is something a model proposed and nobody has
-    agreed to. Folding them together would make the one list a person uses to
-    know their own commitments include a model's guesses.
+    `suggested` is always empty now and is kept for the shape. Nothing is
+    proposed any more: a task about you is created live, and a task about
+    somebody else is created on their list in `suggested` *state* — which
+    reaches them in `mine`, as a row reading "From Sharath's recording: …"
+    with Accept and "Not mine" on it, and reaches the person whose recording
+    it was in `theirs`. Filing those in a side list is what the old bucket
+    did, and it is how a question that needs an answer goes a week without
+    one.
     """
 
-    #: Waiting for somebody to confirm or dismiss. Empty for everybody who
-    #: has never made a recording, which is most people most of the time.
+    #: Always empty. Kept so a client one version behind still parses this
+    #: response; the rows it used to carry are in `mine` and `theirs` now,
+    #: still in `suggested` state, and still chasing nobody.
     suggested: list[ViewItem] = []
     today: list[ViewItem]
     mine: list[ViewItem]

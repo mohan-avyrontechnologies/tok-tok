@@ -67,22 +67,59 @@ class TestWhatTheWorkerTellsWhom:
         assert "to_announce" in announce
         assert "if not announceable:" in announce
 
-    def test_a_suggestion_is_still_never_pushed(self) -> None:
-        """The half that was right, kept right.
+    def test_only_what_nobody_was_asked_about_is_pushed(self) -> None:
+        """The half that was right, kept right — on the other axis.
 
-        A notification about a suggestion is a notification asking somebody
-        to come and fill in a form. The screen knowing about it is free; the
-        phone buzzing about it is not.
+        The filter is `auto_created_at`, not the state. Telling somebody
+        about a task they typed themselves is noise; telling them about one
+        the product created is the trade that makes creating it acceptable.
+
+        This used to read as "a suggestion is never pushed", which was right
+        when a suggestion meant a model's guess about your own task. It now
+        means a task somebody else's recording put on your list, and that is
+        the one row most needing a notification — it is the only one that
+        asks you a question, and it is the only notification it will ever
+        produce.
         """
         assert "auto_at is not None" in WORKER
 
+    def test_the_notification_asks_rather_than_informs_when_it_is_waiting(self) -> None:
+        """ "Added to your tasks" is a claim of ownership.
+
+        For a row waiting on somebody's Accept it is not true yet, and the
+        difference matters more than wording: this is the *only* notification
+        such a row ever sends. Nothing nudges it and nothing escalates it, so
+        if this one does not read as a question, the question is never asked.
+        """
+        push = WORKER[WORKER.index("async def _push_added") :]
+
+        assert "machine.PROPOSED" in push
+        assert "Needs your answer" in push
+
+    def test_it_opens_a_view_the_row_is_actually_in(self) -> None:
+        """The dead end this had, and it defeated the whole notification.
+
+        Every announcement deep-linked to Today. An unanswered row is
+        deliberately absent from Today — it is not live, and Today is what
+        needs you now — so tapping the one notification whose purpose was to
+        get an answer opened a list with no question in it.
+        """
+        push = WORKER[WORKER.index("async def _push_added") :]
+
+        assert '"view": "mine" if asking else "today"' in push
+
 
 class TestBothTabsSeeTheSameRows:
-    async def test_a_suggested_task_is_in_the_views_immediately(self, client: AsyncClient) -> None:
+    async def test_a_new_task_is_in_the_views_immediately(self, client: AsyncClient) -> None:
         """What the screen would have shown had it been told.
 
         The row was always there — this is the gap the missing event left: a
         correct list, one refresh behind.
+
+        It used to read the `suggested` bucket, which is empty for everybody
+        now: a task about the person who recorded it is created live and
+        lands in Mine. The bucket it was asserting on is kept only so an
+        older client still parses the response.
         """
         session = await register(client, email="live1@example.com")
         async with session_scope() as db:
@@ -94,10 +131,11 @@ class TestBothTabsSeeTheSameRows:
                 source_kind="recording",
                 source_id=new_id(),
                 place_text="Manikonda",
-                suggested=True,
+                auto=True,
             )
             assert created is not None
 
         views = await client.get("/v1/obligations/views", headers=auth_headers(session))
 
-        assert [item["title"] for item in views.json()["suggested"]] == ["meet the colleague"]
+        assert [item["title"] for item in views.json()["mine"]] == ["meet the colleague"]
+        assert views.json()["suggested"] == []

@@ -144,9 +144,10 @@ class ObligationService:
         language: str | None = None,
         # Whether this arrives as a suggestion awaiting a person's decision.
         #
-        # True for anything a model found, which is everything that calls this
-        # from `engine`. False is for a task somebody typed themselves, where
-        # asking them to confirm what they just wrote would be absurd.
+        # Rarely passed now: the one case that needs it is derived below from
+        # whether the task is about somebody else, and deriving it is the
+        # point — see `on_somebody_else`. Left in the signature for a caller
+        # that wants to propose something regardless of who it is about.
         suggested: bool = False,
         # Whether nobody was asked about this.
         #
@@ -155,10 +156,12 @@ class ObligationService:
         # A task somebody typed is also not `suggested`, and offering to
         # "undo" their own typing would be wrong about whose action it was.
         #
-        # Ignored when `suggested` is true: a suggestion has not been created
-        # automatically, it has been *proposed*, and nothing has happened
-        # that could be undone. Enforced below so the contradiction cannot
-        # be stored.
+        # The two can now both be true, which they could not before. A task
+        # heard about a colleague was *created automatically* — nobody was
+        # asked, and the person whose recording it was can undo it — and it
+        # is *also* waiting on the colleague's answer before it chases them.
+        # Treating `suggested` as proof that nothing automatic had happened
+        # would leave the only person able to unsay it without a button.
         auto: bool = False,
         now: dt.datetime | None = None,
     ) -> Obligation | None:
@@ -168,9 +171,14 @@ class ObligationService:
         because a retried worker job is an ordinary event and not an exception
         — and because the existing row is what the caller wants back anyway.
 
-        An assignment starts at `waiting_for_response` even though nobody has
-        agreed yet. That is the decision that makes "B has not answered"
+        An assignment made deliberately — one person handing another a task
+        through the API — starts at `waiting_for_response` even though nobody
+        has agreed yet. That is the decision that makes "B has not answered"
         visible to A, which is the whole middle of the flow.
+
+        An assignment nobody made deliberately starts at `suggested`, and
+        that is the consent rule of the whole feature. See `on_somebody_else`
+        below and the top of `core/autonomy.py`.
         """
         now = now or dt.datetime.now(dt.UTC)
 
@@ -186,16 +194,31 @@ class ObligationService:
         if existing is not None:
             return None
 
+        # Heard about somebody else, and nobody chose to put it on their
+        # list. This is the one thing in the product that still waits.
+        #
+        # Derived here rather than asked of the caller, because it is a
+        # consent rule and a consent rule enforced by remembering to pass an
+        # argument is a consent rule that will be missed. Both engine paths —
+        # recordings and chat — set `assigner_id` to whoever was speaking and
+        # `owner_id` to whoever the task is about, so the question "is this
+        # about somebody other than the person it came from" is already
+        # answered by the row.
+        #
+        # `auto` is part of it: a person who deliberately assigns somebody a
+        # task through the API has made a decision, and turning that into a
+        # proposal would be refusing to do what they asked.
+        on_somebody_else = auto and assigner_id is not None and assigner_id != owner_id
+
         # The gate comes first and overrides everything below it.
         #
-        # A suggestion has no schedule, no nudges and no waiting assigner,
-        # whatever its kind would otherwise imply — the point is that nothing
-        # happens until a person decides. `schedule_for` is still called
-        # below, and returns nothing for this state, which is checked by a
-        # test rather than assumed here.
+        # A suggestion has no schedule and no nudges, whatever its kind would
+        # otherwise imply — the point is that nothing happens until a person
+        # decides. `schedule_for` is still called below, and returns nothing
+        # for this state, which is checked by a test rather than assumed here.
         state: machine.State = (
             "suggested"
-            if suggested
+            if (suggested or on_somebody_else)
             else "waiting_for_response"
             if kind in ("assignment", "question")
             else "promised"
@@ -233,8 +256,12 @@ class ObligationService:
             by_monthday=recurrence.by_monthday if recurrence else None,
             at_hour=recurrence.hour if recurrence else 9,
             at_minute=recurrence.minute if recurrence else 0,
-            # See the parameter: a suggestion is proposed, not performed.
-            auto_created_at=now if (auto and not suggested) else None,
+            # See the parameter. This used to be gated on `not suggested`,
+            # on the reasoning that a proposal is not something that happened.
+            # For a task about somebody else that is wrong twice over: it did
+            # happen — a row now sits on their list — and the person it
+            # happened to is not the person who caused it.
+            auto_created_at=now if auto else None,
         )
         plan = machine.schedule_for(
             state=state,
@@ -251,12 +278,17 @@ class ObligationService:
 
         await self.log_event(
             obligation,
-            # A suggestion was not assigned to anybody and nobody promised
-            # anything: the model proposed it. The event has to say which,
-            # because the audit log is what answers "why am I being nagged
-            # about this" and "a model suggested it" is a different answer
-            # from "you agreed to it".
-            event="assigned" if assigner_id and not suggested else "self_promised",
+            # Which of the three this was. The audit log is what answers
+            # "why is this on my list", and the three answers are different
+            # enough to matter: somebody assigned it to you, you said it
+            # yourself, or a model proposed it out of nowhere.
+            #
+            # Read off `assigner_id` rather than off `suggested`, which it
+            # used to be. A task heard about a colleague is now *both* — an
+            # assignment, and waiting on their answer — and the old condition
+            # logged it as `self_promised`, which is the one description that
+            # is false: they did not promise it, they have not seen it.
+            event="assigned" if assigner_id else "self_promised",
             from_state=None,
             to_state=state,
             actor="model",
@@ -691,6 +723,16 @@ class ObligationService:
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
         if obligation.state in machine.TERMINAL:
             raise ValidationError("That is already finished.")
+        if obligation.state in machine.PROPOSED:
+            # Refused, and this one is a safety check rather than a tidiness
+            # one. A task waiting on somebody's Accept has no schedule at
+            # all, and snoozing it would *write* one — `next_reminder_at` set
+            # to an hour from now, which is all the sweep looks at. One tap
+            # on the wrong button and a task nobody agreed to starts chasing
+            # the person it was never agreed by.
+            #
+            # Nothing is being quieted here either way: the row is silent.
+            raise ValidationError("Nothing is reminding you about this yet. Accept it first.")
         now = dt.datetime.now(dt.UTC)
         was = obligation.state
         obligation.next_reminder_at = now + dt.timedelta(minutes=minutes)
@@ -804,12 +846,21 @@ class ObligationService:
         saying no, because a person tapping a button that was on screen a
         moment ago deserves to know which of the two happened.
 
-        Only the owner. An automatic task appears on one person's list, and
-        it is theirs to keep or throw away.
+        Only the person whose words caused it, which is not always the owner.
+
+        This was owner-only, and for a task heard about somebody else that is
+        precisely the wrong person: the colleague it landed on has Accept and
+        "Not mine", and the one with something to take back is whoever made
+        the recording. Owner-only refused them and offered the button to the
+        person who had nothing to undo.
+
+        Still exactly one person, which is the part that matters. An undo is
+        a claim that the sentence was misread, and only the person who said
+        it can make that claim.
         """
         obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
-        if obligation.owner_id != user_id:
-            raise PermissionDeniedError("Only the person this was added for can undo it.")
+        if (obligation.assigner_id or obligation.owner_id) != user_id:
+            raise PermissionDeniedError("Only the person this came from can undo it.")
         if not autonomy.can_undo(
             auto_created=obligation.auto_created_at is not None,
             state=obligation.state,
@@ -1077,9 +1128,11 @@ class ObligationService:
                 place_id=obligation.place_id,
                 deadline_at=obligation.deadline_at,
                 snoozed_until=obligation.snoozed_until,
-                # Anything in a live state has been through the gate: the only
-                # way out of `suggested` is somebody confirming it, and
-                # `suggested` is not in `LIVE`.
+                # Anything in a live state has been agreed to by the person
+                # who owes it. Every way out of `suggested` goes through a
+                # person — confirm, accept, decline — and `suggested` is not
+                # in `LIVE`, so a fence cannot fire for a task a colleague has
+                # not answered yet.
                 confirmed=True,
             )
             if not triggers.fires_on_crossing(task, crossing=edge, place_id=place_id, now=now):
@@ -1228,13 +1281,24 @@ class ObligationService:
     async def open_for(
         self, *, user_id: str, conversation_id: str | None = None
     ) -> list[Obligation]:
-        """The live obligations a person is party to.
+        """The obligations a person is party to and has not finished with.
 
         This is what gets handed to the model as context, and it is the
         structural reason acceptance can be linked to an assignment at all.
+
+        `PROPOSED` as well as `LIVE`, and that is the whole of how somebody
+        accepts in a chat. A task heard about them is born `suggested` and
+        chases nobody; replying "ok" is the obvious way to agree to it, and
+        it is only readable as agreement if the model is told the row exists.
+        Left out, the reply is read as a new commitment or as nothing, and
+        the task sits unanswered next to the word that answered it.
+
+        Deliberately not every state. `TERMINAL` rows are done being argued
+        about, and handing twenty of them to a model is twenty more chances
+        for it to reopen one.
         """
         query = select(Obligation).where(
-            Obligation.state.in_(sorted(machine.LIVE)),
+            Obligation.state.in_(sorted(machine.LIVE | machine.PROPOSED)),
             or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id),
         )
         if conversation_id:
@@ -1325,11 +1389,19 @@ class ObligationService:
         reader both owns and assigned — a promise to yourself, which the
         engine does create — has no other party, and `role` is `mine`
         because that is what a self-promise is.
+
+        The same row is a different thing to each of the two people reading
+        it, which is why `undoable` is computed per reader rather than stored.
         """
         mine = obligation.owner_id == user_id
         other = obligation.assigner_id if mine else obligation.owner_id
         if other == user_id:
             other = None
+        # Whose recording or message put this row here. The assigner when
+        # there is one — both engine paths set it to whoever was speaking —
+        # and otherwise the owner, which is the ordinary case of somebody's
+        # own words about themselves.
+        caused_by = obligation.assigner_id or obligation.owner_id
         return ViewItem(
             id=obligation.id,
             source="obligation",
@@ -1360,7 +1432,15 @@ class ObligationService:
             # out "is undo still the word" from three fields is two chances
             # to answer it differently, and the one that gets it wrong shows
             # a button that 422s.
-            undoable=mine
+            #
+            # Offered to whoever *caused* it, which is not always the owner.
+            # This read `mine and …`, and for a task heard about somebody
+            # else that is exactly inverted: the colleague it landed on gets
+            # Accept and "Not mine", and the person whose recording put it
+            # there is the one with something to take back. Reading it off
+            # the owner gave the undo to the one person whose action there was
+            # nothing to undo of.
+            undoable=caused_by == user_id
             and autonomy.can_undo(
                 auto_created=obligation.auto_created_at is not None,
                 state=obligation.state,
@@ -1408,6 +1488,8 @@ class ObligationService:
         )
         places = await self.place_labels({o.place_id or "" for o in obligations})
 
+        # Never appended to any more. Kept so the response keeps its shape
+        # for a client one version behind — see `ObligationViewsResponse`.
         suggested: list[ViewItem] = []
         today: list[ViewItem] = []
         mine: list[ViewItem] = []
@@ -1419,21 +1501,25 @@ class ObligationService:
             state = obligation.state
             deadline = obligation.deadline_at
 
-            # Suggestions go in their own list and nowhere else.
+            # A suggestion is now an ordinary row in both people's lists, and
+            # the `suggested` bucket below is empty for everybody.
             #
-            # Deliberately not in Mine: Mine is what somebody is on the hook
-            # for, and the whole point of the gate is that nobody is on the
-            # hook for a suggestion yet. Mixing them would make the one list
-            # a person uses to know their commitments include things a model
-            # guessed at.
-            if state == "suggested":
-                # And only to the person who would owe it. A suggestion
-                # raised from somebody else's recording is theirs to decide
-                # about; it must not appear in the other party's list as
-                # though they had something to do.
-                if item.role == "mine":
-                    suggested.append(item)
-                continue
+            # It used to be a list of its own, shown only to the owner, and
+            # both halves of that were right for what it then held: a model's
+            # guess about your own tasks, which does not belong in the list
+            # you read to know your commitments.
+            #
+            # It holds one thing now — a task heard about somebody else,
+            # waiting on their answer — and for that, both halves are wrong.
+            # The person it landed on needs it in Mine, because "Sharath says
+            # you are sending the deck" is a question that needs them and
+            # filing it in a side list is how it goes unanswered for a week.
+            # And the person whose recording created it needs it in Theirs,
+            # because they are the only one who can take it back, and a row
+            # nobody can see is a row nobody can undo.
+            #
+            # It stays out of Today: `suggested` is not in `machine.LIVE`, so
+            # the branch at the bottom skips it. Unanswered is not urgent.
 
             # A thing the person said was never a task appears nowhere.
             #
@@ -1463,6 +1549,23 @@ class ObligationService:
                 closed = obligation.closed_at or obligation.completed_at or obligation.created_at
                 if closed >= done_since:
                     done.append(item)
+                continue
+
+            # "Not mine", from the person who said it.
+            #
+            # They answered, and the answer was no. Leaving it in their own
+            # Mine would be a list of outstanding work containing the one
+            # thing they have just said is not their work — and it is about
+            # to become the common case, because declining used to need a
+            # deliberate API call and is now a button on every unanswered
+            # row. The row vanishing from their list *is* the feedback that
+            # the tap registered, which is how "Not a task" already behaves.
+            #
+            # It stays in the other person's Theirs, below, which is the half
+            # that matters: they asked, somebody said no, and that is the one
+            # fact they need. Not filed as Done either — see the next
+            # comment.
+            if state == "declined" and item.role == "mine":
                 continue
 
             # Everything still open, plus the endings that stay *visible* —

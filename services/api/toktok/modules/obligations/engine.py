@@ -93,6 +93,18 @@ _AS_EVENT: dict[str, machine.Event] = {
 #: Kinds that start something new rather than move something existing.
 _OPENS = ("assignment", "question", "promise")
 
+#: Events only the person who owes the task may cause by speaking.
+#:
+#: Agreeing to do something is not a fact a third party can report. The
+#: endpoints already enforce this — `accept` and `decline` go through
+#: `_owned_by` — and chat has to enforce it too, because an extraction reads
+#: whoever happens to be typing.
+#:
+#: `completed` and `cancelled` are deliberately absent. The person waiting can
+#: observe that something was delivered, and either party can say the reason
+#: for it went away; neither is a claim about somebody else's agreement.
+_ONLY_THE_OWNER: frozenset[machine.Event] = frozenset({"accepted", "promised"})
+
 #: Which state changes are worth telling the owner about, and what to call the
 #: reason. The two moments somebody actually needs: it is nearly due, and it is
 #: late. A nudge cap reached is not in here — that is an escalation, which
@@ -474,7 +486,25 @@ class ObligationEngine:
         if target is None:
             log.info("obligation.unknown_relation", relates_to=relates_to)
             return None
-        if _AS_EVENT.get(kind) is None:
+        event = _AS_EVENT.get(kind)
+        if event is None:
+            return None
+        if event in _ONLY_THE_OWNER and target.owner_id != message.sender_id:
+            # The consent rule, held on the path that could quietly route
+            # around it.
+            #
+            # `open_for` hands the model every unfinished row either party is
+            # on, which is what lets B's "ok" accept the task A gave them. It
+            # also means A's own "ok, thanks" is read against the same row —
+            # and accepting it would be A agreeing on B's behalf, through a
+            # sentence A typed, with no endpoint involved. `/accept` refuses
+            # that; without this, chat did not.
+            log.info(
+                "obligation.not_theirs_to_answer",
+                obligation_id=target.id,
+                kind=kind,
+                said_by=message.sender_id,
+            )
             return None
         return await self.service.apply_extraction(
             target,
@@ -543,6 +573,11 @@ class ObligationEngine:
             # what gives them an undo and a line saying where they came from.
             # That was the actual complaint: not that the product acted, but
             # that it acted silently.
+            #
+            # A promise the sender made about themselves goes live. An
+            # assignment or a question aimed at somebody else waits for that
+            # person's Accept, which `create` decides from `assigner_id` —
+            # set, three lines up, to the sender for exactly those two kinds.
             auto=True,
             now=now,
         )
@@ -801,10 +836,15 @@ class ObligationEngine:
                 confidence=_confidence_of(item),
                 importance=importance,
                 place_text=_text_or_none(item.get("where")),
-                # Live, and marked as nobody having been asked — which is
-                # what earns it the "Added: …" line, the undo and the
-                # "Not a task" action on the row.
-                suggested=False,
+                # Nobody was asked, which is what earns the row its
+                # "Added: …" line, its undo and its "Not a task" action.
+                #
+                # Whether it is *live* is not decided here. `create` reads it
+                # off the attribution: a task about the person who made the
+                # recording goes live immediately, and one about anybody else
+                # waits for their Accept. The rule lives there so that both
+                # this path and the chat path get it without having to
+                # remember — see `ObligationService.create`.
                 auto=True,
             )
             if obligation is not None:
@@ -935,7 +975,8 @@ class ObligationEngine:
                     timezone=zone,
                     evidence=entry.evidence,
                     confidence=confidence,
-                    suggested=False,
+                    # The recorder's own chase about their own money, so
+                    # there is no assigner and nothing to wait for.
                     auto=True,
                 )
 
@@ -1053,6 +1094,29 @@ class ObligationEngine:
             row.assigner_id = assigner_id
             row.kind = "assignment" if assigner_id else "promise"
             row.waiting_ids = [assigner_id] if assigner_id and assigner_id != owner_id else []
+            # The state follows the attribution, because consent does.
+            #
+            # Naming the speakers can move a task either way across the one
+            # line the product still draws. A task that was mine and turns
+            # out to be Rahul's must stop being live — it is on his list now
+            # and he has not seen it. One that was attributed to Rahul and
+            # turns out to be mine has nothing left to wait for.
+            #
+            # Safe because of the `can_undo` guard above: this is only
+            # reached for a row nobody has engaged with and nothing has
+            # reminded anybody about, so there is no decision being rewritten
+            # and no schedule to tear down.
+            #
+            # The three outcomes are the same three `create` chooses from, and
+            # for the same reasons — including keeping `promised` for a task
+            # with a deadline, which is what distinguishes work that is due
+            # from work that is merely agreed to.
+            if assigner_id:
+                row.state = "suggested"
+            elif row.deadline_at is not None:
+                row.state = "promised"
+            else:
+                row.state = "accepted"
             await self.db.flush()
             # Logged as a transition from the state to itself, which is
             # the truth: the state did not change, the attribution did. The

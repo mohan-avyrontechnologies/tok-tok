@@ -43,6 +43,28 @@ export type ObligationAction =
    */
   | 'undo'
   /**
+   * Yes, this is mine.
+   *
+   * The answer to a task heard about you in somebody else's recording. Those
+   * arrive in `suggested` state and chase nobody until this is tapped — see
+   * `core/autonomy.py` on the server for why that one case still asks.
+   *
+   * Its own action rather than `confirm`, because the server checks
+   * different things: `confirm` admits either party, `accept` admits only
+   * the person who owes the task. An assignment agreed to by the person who
+   * created it is a record of consent that never happened.
+   */
+  | 'accept'
+  /**
+   * "Not mine."
+   *
+   * Distinct from `dismiss` — which says the agent misheard — because the
+   * person waiting needs to be able to tell "that was never said" from "I
+   * heard it and I am not doing it". Terminal, and visible to them as
+   * Declined.
+   */
+  | 'decline'
+  /**
    * Off the list for good.
    *
    * Distinct from `cancel`, which is a state and stays visible under Done.
@@ -90,21 +112,14 @@ export interface ObligationFlow {
   refresh: () => Promise<void>;
   act: (item: ViewItem, action: ObligationAction) => Promise<void>;
   /**
-   * Confirm a suggestion, with the corrections in the same request.
+   * How insistent a task is, changed on the row.
    *
-   * Separate from `act` because it carries a body, and because the one
-   * correction the card offers — the importance — is the one a person has to
-   * be able to fix *before* agreeing. A wrong `medical` caught here costs a
-   * tap; caught at three in the morning it costs the feature.
+   * The picker used to live on the suggestion card and nowhere else, so
+   * deleting the card took the only way to set this with it — the model's
+   * reading became final. Returns the reason it failed, or null, like
+   * `retrigger`: a list has one error slot and many rows.
    */
-  /**
-   * Confirm a suggestion, with the corrections in the same request.
-   *
-   * Returns the reason it failed, or null. Returned *as well as* being set on
-   * the flow, because a list of four suggestions has one error slot and four
-   * cards: the screen-level message cannot say which card it is about, and
-   * the card that was tapped is the only place the message belongs.
-   */
+  setImportance: (item: ViewItem, importance: string) => Promise<string | null>;
   /** Clear the Done view. Returns how many went, or null on failure. */
   clearDone: () => Promise<number | null>;
   /** Change when a confirmed task reminds you. See the implementation. */
@@ -161,7 +176,15 @@ export function useObligations(): ObligationFlow {
           // these two cannot reach the branch below. Refused rather than
           // mapped onto something: silently completing a reminder because a
           // confirm button was wired to the wrong row would be worse.
-          if (action === 'confirm' || action === 'dismiss' || action === 'undo') return;
+          if (
+            action === 'confirm' ||
+            action === 'dismiss' ||
+            action === 'undo' ||
+            action === 'accept' ||
+            action === 'decline'
+          ) {
+            return;
+          }
 
           // Still the reminders API: this row came from that table and the
           // old path still owns it. Snooze is not offered on these rows, so
@@ -182,29 +205,34 @@ export function useObligations(): ObligationFlow {
           }
         } else {
           const target = { params: { path: { obligation_id: item.id } } };
-          const { error } =
-            action === 'confirm'
-              ? // No body on this path. Confirming *with* corrections is
-                // `confirmTask`, which the suggestion card uses; this is the
-                // bare confirmation the list offers.
-                await api.POST('/v1/obligations/{obligation_id}/confirm', {
-                  ...target,
-                  body: {},
-                })
-              : action === 'delete'
-                ? await api.POST('/v1/obligations/{obligation_id}/delete', target)
-                : action === 'dismiss'
-                  ? await api.POST('/v1/obligations/{obligation_id}/dismiss', target)
-                  : action === 'undo'
-                    ? await api.POST('/v1/obligations/{obligation_id}/undo', target)
-                  : action === 'complete'
-                    ? await api.POST('/v1/obligations/{obligation_id}/complete', target)
-                    : action === 'cancel'
-                      ? await api.POST('/v1/obligations/{obligation_id}/cancel', target)
-                      : await api.POST('/v1/obligations/{obligation_id}/snooze', {
-                          ...target,
-                          body: { minutes: 10 },
-                        });
+          // One entry per action, rather than the nine-deep ternary this
+          // replaces.
+          //
+          // Typed as a `Record` over the action union on purpose: adding an
+          // action without wiring it is now a type error rather than a
+          // silent fall-through to the last branch, which was `snooze`. The
+          // stakes went up when Accept and "Not mine" arrived — those two
+          // are a consent decision, and a branch that landed on its
+          // neighbour would record the opposite of what somebody tapped.
+          const calls: Record<ObligationAction, () => Promise<{ error?: unknown }>> = {
+            // No body on this path. Confirming *with* corrections is
+            // `confirmTask`; this is the bare confirmation.
+            confirm: () =>
+              api.POST('/v1/obligations/{obligation_id}/confirm', { ...target, body: {} }),
+            delete: () => api.POST('/v1/obligations/{obligation_id}/delete', target),
+            dismiss: () => api.POST('/v1/obligations/{obligation_id}/dismiss', target),
+            undo: () => api.POST('/v1/obligations/{obligation_id}/undo', target),
+            accept: () => api.POST('/v1/obligations/{obligation_id}/accept', target),
+            decline: () => api.POST('/v1/obligations/{obligation_id}/decline', target),
+            complete: () => api.POST('/v1/obligations/{obligation_id}/complete', target),
+            cancel: () => api.POST('/v1/obligations/{obligation_id}/cancel', target),
+            snooze: () =>
+              api.POST('/v1/obligations/{obligation_id}/snooze', {
+                ...target,
+                body: { minutes: 10 },
+              }),
+          };
+          const { error } = await calls[action]();
           if (error) {
             // eslint-disable-next-line no-console
             console.warn(`[tasks] ${action} refused: ${JSON.stringify(error)}`);
@@ -270,6 +298,49 @@ export function useObligations(): ObligationFlow {
    * Returns the reason it failed, or null, like `confirmTask` — and for the
    * same reason: a list has one error slot and many rows.
    */
+  /**
+   * How insistent a task is, changed from its row.
+   *
+   * The picker lived on the suggestion card and nowhere else, so deleting
+   * the card left the model's reading of "important" or "medical" final —
+   * and that is the one reading somebody most needs to be able to correct.
+   * Medical is why: it is the importance that chases hardest, and the
+   * sentence that produces it is often a sentence about somebody else's
+   * tablets.
+   *
+   * The same `PATCH` as `retrigger`. The server coerces an unknown word to
+   * `normal` rather than refusing it, so a client one version ahead cannot
+   * 422 somebody's task — see `UpdateObligationRequest.importance`.
+   */
+  const setImportance = useCallback(
+    async (item: ViewItem, importance: string): Promise<string | null> => {
+      if (item.source === 'reminder') {
+        return 'A reminder you set yourself does not have an importance yet.';
+      }
+      setError(null);
+      try {
+        const { error } = await api.PATCH('/v1/obligations/{obligation_id}', {
+          params: { path: { obligation_id: item.id } },
+          body: { importance },
+        });
+        if (error) {
+          // eslint-disable-next-line no-console
+          console.warn(`[tasks] importance refused: ${JSON.stringify(error)}`);
+          const why = serverSaid(error, 'That could not be changed.');
+          setError(why);
+          return why;
+        }
+      } catch {
+        const why = 'Could not reach Tok-Tok. Check your connection.';
+        setError(why);
+        return why;
+      }
+      await refresh();
+      return null;
+    },
+    [refresh],
+  );
+
   const retrigger = useCallback(
     async (
       item: ViewItem,
@@ -360,6 +431,7 @@ export function useObligations(): ObligationFlow {
     act,
     confirmTask,
     retrigger,
+    setImportance,
     clearDone,
     detail,
   };

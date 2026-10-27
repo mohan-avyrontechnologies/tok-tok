@@ -194,15 +194,27 @@ class TestItNeverAsks:
         assert rows[0].state == "accepted"
         assert rows[0].place_text == "home"
 
-    async def test_somebody_elses_task_is_added_to_their_list(self, client: AsyncClient) -> None:
-        """The refusal with a cost this cannot soften.
 
-        A recording is not the other person's agreement — they were not
-        asked and they did not press record — and their task used to wait as
-        a suggestion on the recorder's screen. It goes straight to their
-        list now and chases them. Undoable by the recorder, dismissable by
-        them, and still a thing they did not agree to.
-        """
+class TestSomebodyElsesList:
+    """The one refusal that is kept, and the only thing the product asks.
+
+    A recording is not the other person's agreement. They were not asked, they
+    did not press record, and a model heard their name — so a task about them
+    is created on their list in `suggested` state, reaches them as "From
+    Dinesh's recording: …" with Accept and "Not mine", and chases nobody until
+    they answer.
+
+    This refusal was briefly gone. For one deploy a task read out of your
+    recording went live on a colleague's list and started nagging them, which
+    is the one failure in this product that costs somebody who never chose to
+    use it. The asymmetry is the whole design: your own words about yourself
+    are acted on immediately, and nothing is ever asked of you.
+    """
+
+    async def somebody_elses(
+        self, client: AsyncClient
+    ) -> tuple[dict[str, Any], dict[str, Any], Obligation]:
+        """Dinesh records a meeting in which Hari gets a task."""
         owner = await register(client, email="owner2@example.com", display_name="Dinesh")
         other = await register(client, email="hari2@example.com", display_name="Hari")
         await open_direct(client, owner, other["user"]["id"])
@@ -210,8 +222,168 @@ class TestItNeverAsks:
         rows = await read(client, owner, a_summary(who="Hari", for_me=False, confidence=0.99))
 
         assert rows[0].owner_id == other["user"]["id"]
-        assert rows[0].state == "waiting_for_response"
-        assert rows[0].auto_created_at is not None
+        return owner, other, rows[0]
+
+    async def test_it_waits_for_them(self, client: AsyncClient) -> None:
+        _owner, other, row = await self.somebody_elses(client)
+
+        assert row.owner_id == other["user"]["id"]
+        assert row.state == "suggested"
+        # Automatic *and* waiting, which could not both be true before. The
+        # first is what gives the recorder an undo; the second is what stops
+        # it chasing Hari. See `ObligationService.create`.
+        assert row.auto_created_at is not None
+
+    async def test_nothing_is_scheduled_until_they_answer(self, client: AsyncClient) -> None:
+        """The whole of "only chase after they accept", in one column.
+
+        A reminder cannot arrive for a row with no next reminder on it, so
+        this is the assertion that cannot be satisfied by accident. The state
+        being outside `machine.LIVE` is what produces it — `schedule_for`
+        returns nothing — but the column is the thing that would wake Hari up.
+        """
+        _owner, _other, row = await self.somebody_elses(client)
+
+        assert row.next_reminder_at is None
+        assert row.reminder_count == 0
+
+    async def test_it_is_on_their_list_and_not_filed_away(self, client: AsyncClient) -> None:
+        """In Mine, which is the fix for where it used to go.
+
+        A suggestion used to sit in a list of its own that only the owner
+        could see. "Dinesh says you are sending the deck" is a question that
+        needs an answer, and a side list is how a question goes a week
+        without one. Not in Today, though: unanswered is not urgent.
+        """
+        _owner, other, _row = await self.somebody_elses(client)
+
+        theirs = await views(client, other)
+
+        assert [item["title"] for item in theirs["mine"]] == ["Send the deck"]
+        assert theirs["today"] == []
+        # Empty for everybody now, and kept only so an older client parses
+        # this response. See `ObligationViewsResponse`.
+        assert theirs["suggested"] == []
+        mine = theirs["mine"][0]
+        assert mine["state"] == "suggested"
+        # What the row needs in order to say "From Dinesh's recording".
+        assert mine["other_party_name"] == "Dinesh"
+        assert mine["source_kind"] == "recording"
+
+    async def test_the_person_who_recorded_it_can_see_it_waiting(self, client: AsyncClient) -> None:
+        """Otherwise the undo is a button nobody can reach.
+
+        The suggestion was invisible to the other party, which was right
+        while it was a model's guess about their own task and wrong now: the
+        recorder is the only person who can take this back, and a row they
+        cannot see is a row they cannot undo.
+        """
+        owner, _other, _row = await self.somebody_elses(client)
+
+        ours = await views(client, owner)
+
+        assert [item["title"] for item in ours["theirs"]] == ["Send the deck"]
+        assert ours["theirs"][0]["state"] == "suggested"
+
+    async def test_undo_belongs_to_whoever_caused_it(self, client: AsyncClient) -> None:
+        """Not to the owner, which is what it used to mean.
+
+        Offered and enforced on the same rule. Hari gets Accept and "Not
+        mine"; Dinesh gets the undo, because he is the one with something to
+        take back. Read off the owner, this was exactly inverted — the undo
+        went to the one person whose action there was nothing to undo of, and
+        the person who caused it was refused.
+        """
+        owner, other, row = await self.somebody_elses(client)
+
+        ours = await views(client, owner)
+        theirs = await views(client, other)
+
+        assert ours["theirs"][0]["undoable"] is True
+        assert theirs["mine"][0]["undoable"] is False
+
+        refused = await client.post(f"/v1/obligations/{row.id}/undo", headers=auth_headers(other))
+        assert refused.status_code == 403, refused.text
+
+        undone = await client.post(f"/v1/obligations/{row.id}/undo", headers=auth_headers(owner))
+        assert undone.status_code == 200, undone.text
+        assert undone.json()["state"] == "dismissed"
+
+    async def test_accept_is_what_starts_the_chasing(self, client: AsyncClient) -> None:
+        _owner, other, row = await self.somebody_elses(client)
+
+        accepted = await client.post(
+            f"/v1/obligations/{row.id}/accept", headers=auth_headers(other)
+        )
+
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["state"] == "accepted"
+        async with session_scope() as db:
+            after = await db.get(Obligation, row.id)
+            assert after is not None
+            # Live now. This is the line the feature exists to hold: nothing
+            # before the tap, the ordinary machinery after it.
+            assert after.state == "accepted"
+
+    async def test_only_the_person_asked_may_accept(self, client: AsyncClient) -> None:
+        """The reason this is `accept` and not `confirm`.
+
+        An obligation agreed to by the person who created it is a record of
+        consent that never happened, and it would be the easiest thing in the
+        world to build by accident: the recorder can already see the row.
+        """
+        owner, _other, row = await self.somebody_elses(client)
+
+        refused = await client.post(f"/v1/obligations/{row.id}/accept", headers=auth_headers(owner))
+
+        assert refused.status_code == 403, refused.text
+
+    async def test_not_mine_is_declined_and_not_dismissed(self, client: AsyncClient) -> None:
+        """Two endings that must not be collapsed.
+
+        Dismissed says the agent misheard; declined says a person heard it
+        and is not doing it. Dinesh needs to be able to tell those apart —
+        one means say it again, the other means do it himself — and
+        `declined` stays visible in Theirs rather than being filed as Done,
+        because nobody doing the work did not happen.
+        """
+        owner, other, row = await self.somebody_elses(client)
+
+        declined = await client.post(
+            f"/v1/obligations/{row.id}/decline", headers=auth_headers(other)
+        )
+
+        assert declined.status_code == 200, declined.text
+        assert declined.json()["state"] == "declined"
+        ours = await views(client, owner)
+        assert [item["state"] for item in ours["theirs"]] == ["declined"]
+        assert ours["done"] == []
+
+        # And it leaves the list of the person who said no. Keeping it there
+        # would be a list of outstanding work containing the one thing they
+        # have just said is not their work — and the row disappearing is how
+        # they know the tap registered.
+        theirs = await views(client, other)
+        assert theirs["mine"] == []
+        assert theirs["done"] == []
+
+    async def test_my_own_task_from_the_same_recording_is_untouched(
+        self, client: AsyncClient
+    ) -> None:
+        """The asymmetry, asserted rather than assumed.
+
+        Everything above is about somebody else. This is the other half of
+        the rule, and the half that must not regress: a task about the person
+        who recorded it is live the moment it is heard, with nothing to
+        accept and nobody to wait for.
+        """
+        session = await register(client, email="mine-too@example.com", display_name="Dinesh")
+
+        rows = await read(client, session, a_summary(for_me=True, confidence=0.99))
+
+        assert rows[0].owner_id == session["user"]["id"]
+        assert rows[0].state == "accepted"
+        assert rows[0].assigner_id is None
 
 
 class TestUndoing:

@@ -1,10 +1,28 @@
-"""What happens after the product acts, now that it always acts.
+"""What happens after the product acts, and the one case where it asks.
 
-This module used to hold the line between acting and asking. There is no
-longer a line: every commitment heard in a recording or a chat becomes a task
+This module used to hold a confidence gate between acting and asking. The
+gate is gone: every commitment heard in a recording or a chat becomes a task
 immediately, including the ones that name a place and the ones about money.
-What is left here is the other half of that bargain, which is now carrying
-all of the weight.
+What is left here is the other half of that bargain — and one line that was
+drawn again afterwards, deliberately, in a different place.
+
+## The line that came back: somebody else's list
+
+Nothing is created live for another person. A task heard about *you* is
+yours the moment it is heard; a task heard about somebody else is born in
+`suggested`, which schedules nothing, and reaches them as
+
+    From Sharath's recording: send the deck   [Accept] [Not mine]
+
+and chases nobody until they accept it. See `ObligationService.create`, where
+the rule is one line — a row has an assigner or it does not.
+
+This is not the old gate reappearing. The old gate asked *you* about *your
+own* tasks on the strength of a confidence score, and the thing wrong with it
+was that it asked constantly about work you had already said out loud. This
+asks one person one question that only they can answer, and never asks you
+anything. The asymmetry is the design: a recording is evidence of what you
+said, and it is not evidence of anybody else's agreement.
 
 ## Why the gate went
 
@@ -44,21 +62,26 @@ auto-creating it survivable.
 
 *Nothing was created live for another person*, because an obligation that
 nags somebody is a claim they agreed to something and a recording is not
-their agreement. That refusal is gone too, and it is the one with a cost this
-module cannot soften: a task read out of your recording now appears on a
-colleague's list and chases them. It is undoable by you and dismissable by
-them, and it is still a thing they did not agree to.
+their agreement. That refusal went with the gate and was put back on its own
+— see the section at the top. It is the one refusal worth keeping, because it
+is the only one where being wrong costs somebody other than the person who
+chose to use this.
 """
 
 from __future__ import annotations
 
 #: States an auto-created task can be in at birth.
 #:
-#: `waiting_for_response` is now among them. It was deliberately absent while
-#: nothing was created live for somebody else; now that assignments are
-#: created like everything else, the state an assignment is born in has to
-#: count as a birth state or its owner could never undo it.
-BORN_LIVE = frozenset({"accepted", "promised", "waiting_for_response"})
+#: `suggested` is among them, which is why this is not named for being live:
+#: a task heard about somebody else is born there, and the person whose
+#: recording created it has to be able to undo that. Take it out and the only
+#: way to unsay "Rahul will send the deck" is to ask Rahul to decline it.
+#:
+#: `waiting_for_response` is not among them. Nothing auto-created is born
+#: there any more — an assignment nobody has agreed to is `suggested`, and
+#: `waiting_for_response` is left to mean what it says: a person deliberately
+#: assigned this, and the answer is outstanding.
+BORN_IN = frozenset({"accepted", "promised", "suggested"})
 
 
 def can_undo(*, auto_created: bool, state: str, reminder_count: int) -> bool:
@@ -85,7 +108,7 @@ def can_undo(*, auto_created: bool, state: str, reminder_count: int) -> bool:
     second ago" is a worse experience than a button that stays until the task
     actually does something.
     """
-    return auto_created and state in BORN_LIVE and reminder_count <= 0
+    return auto_created and state in BORN_IN and reminder_count <= 0
 
 
 def can_undo_money(*, auto_created: bool, state: str, payments: int) -> bool:

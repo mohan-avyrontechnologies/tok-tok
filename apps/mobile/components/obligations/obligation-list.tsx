@@ -28,6 +28,13 @@ import {
   type ViewItem,
 } from '@/lib/obligations';
 import { VIEWS, type ViewKey } from '@/lib/obligation-views';
+import {
+  IMPORTANCES,
+  IMPORTANCE_EFFECTS,
+  IMPORTANCE_LABELS,
+  importanceOf,
+} from '@/lib/task-importance';
+import { cameFrom, waitingOn } from '@/lib/task-provenance';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
 export function ObligationList({ flow }: { flow: ObligationFlow }) {
@@ -167,6 +174,19 @@ function ObligationRow({
   // What the "Added:" line names: the place when the product picked one, and
   // the words the task said when it has not.
   const named = placeOf(item, places);
+  const [importanceOpen, setImportanceOpen] = useState(false);
+
+  // A task heard about somebody in a recording or a message they did not
+  // make. Born waiting, chasing nobody, until the person it is about answers
+  // — see `core/autonomy.py` on the server for why this one case asks.
+  //
+  // The same row is two different things depending on who is reading it, and
+  // conflating them is how the undo ended up on the wrong person: the one it
+  // landed on has an answer to give, and the one whose words caused it has
+  // something to take back.
+  const unanswered = item.state === 'suggested';
+  const mineToAnswer = unanswered && item.role === 'mine';
+  const waitingOnThem = unanswered && item.role !== 'mine';
 
   // Terminal rows are history. Offering "Done" on something already done is
   // a button that cannot do anything, and Done is the view most of these
@@ -191,6 +211,20 @@ function ObligationRow({
         padding: theme.space[4],
       }}
     >
+      {/* Above the task, because it is what the task has to be read in the
+          light of. "Send the deck" on its own reads as something you agreed
+          to; "From Sharath's recording / Send the deck" reads as a question,
+          which is what it is. */}
+      {mineToAnswer && (
+        <Text style={[typeScale.label, { color: theme.color.accent }]}>{cameFrom(item)}</Text>
+      )}
+      {/* The same row from the other side. Sharath needs to know it has not
+          been answered, because he is the only one who can take it back and
+          because "I told Rahul" and "Rahul agreed" are different facts. */}
+      {waitingOnThem && (
+        <Text style={[typeScale.label, { color: theme.color.inkSoft }]}>{waitingOn(item)}</Text>
+      )}
+
       {item.source === 'obligation' ? (
         // Only an obligation has anything to open: a reminder has no
         // assigner, no evidence and no event log, so making one tappable
@@ -222,7 +256,7 @@ function ObligationRow({
        * It names the place, because that is the part the product guessed at.
        * "Added: near Hitec City" is checkable at a glance in a way "Added
        * automatically" is not. */}
-      {item.auto && !finished && (
+      {item.auto && !finished && !unanswered && (
         <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
           {named ? `Added: ${named}` : 'Added'}
           {item.undoable ? ' · tap to change / undo' : ' · tap to change'}
@@ -238,7 +272,11 @@ function ObligationRow({
           to set or correct a place reminder, and it was hidden whenever no
           place had been saved yet — so the feature was invisible to exactly
           the people who had not used it. */}
-      {!finished && item.source === 'obligation' && (
+      {/* Not while it is unanswered. A place reminder on a task nobody has
+          accepted could not fire — `suggested` is outside the live states a
+          fence is allowed to trigger — so offering to set one would be
+          offering a reminder that never arrives. */}
+      {!finished && !unanswered && item.source === 'obligation' && (
         <RemindWhere
           item={item}
           flow={flow}
@@ -246,6 +284,10 @@ function ObligationRow({
           opened={placeOpen}
           onOpenedChange={setPlaceOpen}
         />
+      )}
+
+      {importanceOpen && !finished && item.source === 'obligation' && (
+        <HowInsistent item={item} flow={flow} />
       )}
 
       {/* Delete is on every row, finished or not, and is the only action a
@@ -269,30 +311,64 @@ function ObligationRow({
             have seen it, and Cancel is the honest word. The server decides
             that, and it refuses the call too, so a client one version behind
             cannot undo something from last week. */}
-        {item.undoable && <RowAction label="Undo" onPress={() => void onAct('undo')} />}
-        {/* Beside Undo, because they are the two answers to one event. Undo
-            says "that was not a task"; this says "it is a task, you put it in
-            the wrong place" — the more common correction once the product
-            places tasks by itself. */}
-        {!finished && item.source === 'obligation' && (
-          <RowAction label="Change place" onPress={() => setPlaceOpen((shown) => !shown)} />
-        )}
-        {/* The old card's Dismiss, moved onto the row.
+        {/* Two answers and nothing else, while it is waiting on this person.
 
-            It had to move: the card appeared once and was gone, and telling
-            the product it was wrong is a thing somebody realises later.
-            Distinct from Cancel, which is work called off — this one says it
-            was never work, and keeps "what did the assistant get wrong"
-            countable. */}
-        {!finished && item.source === 'obligation' && (
-          <RowAction label="Not a task" onPress={() => void onAct('dismiss')} />
+            Everything further down assumes a task somebody is on the hook
+            for: Done, Snooze and "Not a task" are all answers to a different
+            question, and the server refuses most of them in this state
+            anyway. Offering nine buttons where the honest number is two is
+            how a question stops looking like a question. */}
+        {mineToAnswer ? (
+          <>
+            <RowAction label="Accept" onPress={() => void onAct('accept')} />
+            {/* "Not mine" and not "Not a task": this one says a person read
+                it and is not doing it, which is the fact Sharath needs.
+                Dismissed would tell him the agent misheard. */}
+            <RowAction label="Not mine" onPress={() => void onAct('decline')} />
+            <RowAction label="Delete" onPress={() => void onAct('delete')} />
+          </>
+        ) : (
+          <>
+            {item.undoable && <RowAction label="Undo" onPress={() => void onAct('undo')} />}
+            {/* Beside Undo, because they are the two answers to one event.
+                Undo says "that was not a task"; this says "it is a task, you
+                put it in the wrong place" — the more common correction once
+                the product places tasks by itself. */}
+            {!finished && !unanswered && item.source === 'obligation' && (
+              <RowAction label="Change place" onPress={() => setPlaceOpen((shown) => !shown)} />
+            )}
+            {/* The picker that used to live on the confirmation card and
+                nowhere else. Deleting the card left the model's reading of
+                "medical" final, which is the one reading somebody most needs
+                to be able to correct. */}
+            {!finished && !unanswered && item.source === 'obligation' && (
+              <RowAction
+                label={`Importance: ${IMPORTANCE_LABELS[importanceOf(item.importance)]}`}
+                onPress={() => setImportanceOpen((shown) => !shown)}
+              />
+            )}
+            {/* The old card's Dismiss, moved onto the row.
+
+                It had to move: the card appeared once and was gone, and
+                telling the product it was wrong is a thing somebody realises
+                later. Distinct from Cancel, which is work called off — this
+                one says it was never work, and keeps "what did the assistant
+                get wrong" countable. */}
+            {!finished && !unanswered && item.source === 'obligation' && (
+              <RowAction label="Not a task" onPress={() => void onAct('dismiss')} />
+            )}
+            {!finished && !unanswered && (
+              <RowAction label="Done" onPress={() => void onAct('complete')} />
+            )}
+            {/* Snoozing quiets something that is chasing you, and an
+                unanswered task chases nobody. The server refuses it too. */}
+            {!finished && !unanswered && item.source === 'obligation' && (
+              <RowAction label="Snooze" onPress={() => void onAct('snooze')} />
+            )}
+            {!finished && <RowAction label="Cancel" onPress={() => void onAct('cancel')} />}
+            <RowAction label="Delete" onPress={() => void onAct('delete')} />
+          </>
         )}
-        {!finished && <RowAction label="Done" onPress={() => void onAct('complete')} />}
-        {!finished && item.source === 'obligation' && (
-          <RowAction label="Snooze" onPress={() => void onAct('snooze')} />
-        )}
-        {!finished && <RowAction label="Cancel" onPress={() => void onAct('cancel')} />}
-        <RowAction label="Delete" onPress={() => void onAct('delete')} />
       </View>
     </View>
   );
@@ -453,6 +529,72 @@ function ClearAllDone({ flow, count }: { flow: ObligationFlow; count: number }) 
         />
         <RowAction label="Keep them" onPress={() => setAsking(false)} />
       </View>
+    </View>
+  );
+}
+
+/**
+ * How insistent a task is, as three options with their consequences on them.
+ *
+ * The effects are the point, not the labels. "Important" tells somebody
+ * nothing about what their phone will do; "every 5 minutes until you mark it
+ * done" tells them whether they want it. The words come from
+ * `lib/task-importance` so this screen and the server's behaviour cannot
+ * drift apart silently — they already did once, over quiet hours.
+ */
+function HowInsistent({ item, flow }: { item: ViewItem; flow: ObligationFlow }) {
+  const theme = useTheme();
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const current = importanceOf(item.importance);
+
+  return (
+    <View style={{ gap: theme.space[2] }}>
+      {IMPORTANCES.map((option) => {
+        const selected = option === current;
+        return (
+          <Pressable
+            key={option}
+            disabled={busy}
+            onPress={() => {
+              if (selected) return;
+              setBusy(true);
+              setRefused(null);
+              void flow.setImportance(item, option).then((why) => {
+                setRefused(why);
+                setBusy(false);
+              });
+            }}
+            accessibilityRole="button"
+            accessibilityState={{ selected, disabled: busy }}
+            style={{
+              minHeight: 44,
+              justifyContent: 'center',
+              gap: 2,
+              paddingHorizontal: theme.space[3],
+              paddingVertical: theme.space[2],
+              borderRadius: theme.radius.md,
+              borderWidth: 1,
+              borderColor: selected ? theme.color.accent : theme.color.rule,
+            }}
+          >
+            <Text
+              style={[
+                typeScale.label,
+                { color: selected ? theme.color.accent : theme.color.ink },
+              ]}
+            >
+              {IMPORTANCE_LABELS[option]}
+            </Text>
+            <Text style={[typeScale.caption, { color: theme.color.inkSoft }]}>
+              {IMPORTANCE_EFFECTS[option]}
+            </Text>
+          </Pressable>
+        );
+      })}
+      {refused && (
+        <Text style={[typeScale.caption, { color: theme.color.danger }]}>{refused}</Text>
+      )}
     </View>
   );
 }

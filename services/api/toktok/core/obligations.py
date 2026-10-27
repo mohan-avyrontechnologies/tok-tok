@@ -147,13 +147,32 @@ Event = Literal[
 #: (from, event) -> to. Anything absent is refused, which is the point: a new
 #: event cannot quietly invent a path through the machine.
 TRANSITIONS: dict[tuple[State, Event], State] = {
-    # Out of the suggestion gate, and only these two ways.
+    # Out of the suggestion gate.
     #
     # A confirmation lands in `accepted` rather than straight into `nagging`:
     # confirming is agreeing to do the thing, not asking to be chased this
     # second. The chasing starts when the trigger fires.
     ("suggested", "confirmed"): "accepted",
     ("suggested", "dismissed"): "dismissed",
+    # The two answers to "From Sharath's recording: send the deck".
+    #
+    # `suggested` is what a task heard about *somebody else* is born in — see
+    # `ObligationService.create`. It schedules nothing, so the person it
+    # landed on is not chased until they answer, and these are how they
+    # answer: Accept, or "Not mine".
+    #
+    # `accepted` rather than reusing `confirmed` because the endpoints differ
+    # in who may call them, and that difference is the whole point here.
+    # `confirm` admits either party on its own path; `accept` and `decline`
+    # go through `_owned_by`, so an assignment cannot be agreed to by the
+    # person who created it.
+    #
+    # "Not mine" is `declined` and not `dismissed`, because the two say
+    # different things to the person waiting: dismissed is "the agent
+    # misheard", declined is "I heard it and I am not doing it". Collapsing
+    # them would lose the only fact the assigner needs.
+    ("suggested", "accepted"): "accepted",
+    ("suggested", "declined"): "declined",
     # Undoing a task nobody was asked about.
     #
     # `dismissed` and not `cancelled`, because those answer different
@@ -212,6 +231,19 @@ TRANSITIONS: dict[tuple[State, Event], State] = {
 for _live in LIVE:
     TRANSITIONS[(_live, "cancelled")] = "cancelled"
     TRANSITIONS[(_live, "reassigned")] = "reassigned"
+
+# And from `suggested`, which is not live and needs both for the same reasons.
+#
+# A task waiting on somebody else's Accept is exactly the one most likely to
+# be called off or sent to the right person: "never mind, I will do it" and
+# "that was Chandra, not Bhavna" are the two things anybody says about a row
+# they have just watched land on the wrong list.
+#
+# `snoozed` is deliberately not here. Snoozing is how somebody quiets a task
+# that is chasing them, and this state chases nobody — offering it would be a
+# button that silences silence. The honest answers are Accept and "Not mine".
+TRANSITIONS[("suggested", "cancelled")] = "cancelled"
+TRANSITIONS[("suggested", "reassigned")] = "reassigned"
 
 # Ticking off one occurrence of a repeat, from anywhere it could be ticked
 # off. Lands in `accepted` — still agreed to, nothing scheduled yet for the

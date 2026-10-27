@@ -24,6 +24,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 
 from toktok.config import get_settings
+from toktok.core import obligations as machine
 from toktok.core.announcements import spoken_alert_line
 from toktok.core.money import OWED_BY_ME, format_amount
 from toktok.db.models import Device, LedgerEntry, Obligation, User
@@ -175,12 +176,16 @@ async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict
     # somebody pulled to refresh. Chat-sourced tasks hid it: those are
     # created live, so they passed the filter.
     by_owner: dict[str, list[tuple[str, str, str]]] = {}
-    to_announce: dict[str, list[str]] = {}
+    # The task and its state, because the two kinds of row need different
+    # sentences and different destinations. "Added to your tasks" is a claim
+    # of ownership, and a row waiting on somebody's Accept is not theirs yet
+    # — nor is it in Today, which is where this used to send them.
+    to_announce: dict[str, list[tuple[str, str]]] = {}
     wants: dict[str, bool] = {}
     for obligation_id, owner_id, task, state, notify, auto_at in rows:
         by_owner.setdefault(owner_id, []).append((obligation_id, task, state))
         if auto_at is not None:
-            to_announce.setdefault(owner_id, []).append(task)
+            to_announce.setdefault(owner_id, []).append((task, state))
         wants[owner_id] = notify is not False
 
     emitter = _emitter()
@@ -212,8 +217,9 @@ async def announce_added(ctx: dict[str, Any], obligation_ids: list[str]) -> dict
 
         announceable = to_announce.get(owner_id, [])
         if not announceable:
-            # Everything created for this person is a suggestion. The screen
-            # knows about them now; nothing buzzes.
+            # Nothing here was created automatically — somebody typed it, and
+            # telling them about their own typing is noise. The screen has
+            # been told either way by the events above.
             continue
         if not wants.get(owner_id, True):
             skipped += 1
@@ -321,8 +327,8 @@ async def announce_money(ctx: dict[str, Any], noted: list[tuple[str, str]]) -> i
     return sent
 
 
-async def _push_added(provider: PushProvider, user_id: str, tasks: list[str]) -> None:
-    """One notification naming what was added.
+async def _push_added(provider: PushProvider, user_id: str, tasks: list[tuple[str, str]]) -> None:
+    """One notification naming what was added, or what is waiting to be.
 
     The task itself when there is one, because the words are what let somebody
     decide in the shade whether this is right — "Added: send the deck" is
@@ -333,6 +339,23 @@ async def _push_added(provider: PushProvider, user_id: str, tasks: list[str]) ->
     first rather than stacking. Somebody who recorded two meetings wants to
     know what the product thinks they owe, not to scroll a history of
     additions.
+
+    ## Two sentences, because there are two kinds of row
+
+    A task heard about *you* in your own recording is yours: "Added to your
+    tasks" is true, and Today is where it will be.
+
+    A task heard about you in somebody *else's* recording is not yours yet.
+    It is waiting on your Accept and chasing nobody, so the notification has
+    to ask rather than inform — and it has to open a view the row is actually
+    in. This sent everybody to Today, which an unanswered row is deliberately
+    absent from: the one notification whose whole purpose was to get an
+    answer led to a list without the question in it.
+
+    This is also the *only* notification such a row ever produces. Nothing
+    nudges it, nothing escalates it; if it is ignored it stays quiet for ever.
+    That is the deal — one ask, no chasing — and it is why the ask has to land
+    somewhere useful.
     """
     async with session_scope() as db:
         tokens = list(
@@ -343,19 +366,33 @@ async def _push_added(provider: PushProvider, user_id: str, tasks: list[str]) ->
     if not tokens or quiet is False:
         return
 
-    body = tasks[0] if len(tasks) == 1 else "\n".join(f"\u2022 {task}" for task in tasks[:4])
-    if len(tasks) > 4:
-        body += f"\n\u2022 and {len(tasks) - 4} more"
+    words = [task for task, _state in tasks]
+    body = words[0] if len(words) == 1 else "\n".join(f"\u2022 {task}" for task in words[:4])
+    if len(words) > 4:
+        body += f"\n\u2022 and {len(words) - 4} more"
+
+    # Any unanswered row in the batch decides it. Mixed batches are rare — a
+    # person is usually either the recorder or the one named — and when they
+    # happen, asking is the safer of the two sentences: it is true of part of
+    # the batch and merely under-claims about the rest.
+    asking = any(state in machine.PROPOSED for _task, state in tasks)
+    if asking:
+        title = "Needs your answer" if len(words) == 1 else f"{len(words)} tasks need your answer"
+    else:
+        title = "Added to your tasks" if len(words) == 1 else f"{len(words)} tasks added"
 
     result = await provider.send(
         tokens=tokens,
-        title="Added to your tasks" if len(tasks) == 1 else f"{len(tasks)} tasks added",
+        title=title,
         body=body,
         data={
             "type": "obligation_added",
             # Opens the list rather than one row: the person is deciding about
-            # a batch, and the undo is on each row there.
-            "view": "today",
+            # a batch, and Accept, "Not mine" and the undo are all on the rows
+            # there. Mine rather than Today for anything unanswered, because
+            # Today holds what needs you now and an unanswered row is not in
+            # it.
+            "view": "mine" if asking else "today",
             "categoryId": OBLIGATION_CATEGORY,
         },
         channel=OBLIGATION_CHANNEL,

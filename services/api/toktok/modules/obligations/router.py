@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, Query
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
 from toktok.core import obligations as machine
+from toktok.core.autonomy import can_undo
 from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
@@ -119,9 +120,29 @@ def _reminders(db: DbSession, settings: SettingsDep, llm: LlmDep) -> ReminderSer
 RemindersDep = Annotated[ReminderService, Depends(_reminders)]
 
 
-def _out(obligation: object) -> ObligationOut:
+def _out(obligation: Obligation, user_id: str) -> ObligationOut:
+    """One obligation, as this reader sees it.
+
+    `auto` and `undoable` are computed here because they are not columns.
+    They were left at their schema defaults, so every response from this
+    router said `auto: false, undoable: false` about rows that were both —
+    the views got it right and these did not, which is two answers to one
+    question depending on which endpoint you asked.
+
+    `undoable` needs the reader, not just the row: an automatic task is
+    undoable by whoever caused it, which for a task about somebody else is
+    the person whose recording it came from rather than its owner. Same rule
+    as `ObligationService.to_item`, and the service refuses the call on the
+    same rule again.
+    """
     out = ObligationOut.model_validate(obligation, from_attributes=True)
     out.state_label = label_for(out.state)
+    out.auto = obligation.auto_created_at is not None
+    out.undoable = (obligation.assigner_id or obligation.owner_id) == user_id and can_undo(
+        auto_created=obligation.auto_created_at is not None,
+        state=obligation.state,
+        reminder_count=obligation.reminder_count,
+    )
     return out
 
 
@@ -154,7 +175,7 @@ async def list_obligations(
     would mean another query parameter to undo it.
     """
     rows = await service.list_for(user_id=user_id, role=role, states=state)
-    return ObligationListResponse(obligations=[_out(row) for row in rows])
+    return ObligationListResponse(obligations=[_out(row, user_id) for row in rows])
 
 
 @router.get(
@@ -364,7 +385,7 @@ async def get_obligation(
     is the quoted sentence that created it plus every move since.
     """
     obligation = await service.for_user(user_id=user_id, obligation_id=obligation_id)
-    out = _out(obligation)
+    out = _out(obligation, user_id)
     # Both names, not just the other party's: the detail view says "A asked B"
     # and the reader is one of them, so which one they are is context rather
     # than something to leave them to work out.
@@ -406,7 +427,7 @@ async def update_obligation(
         fields=body.model_dump(exclude_unset=True),
     )
     await _changed(sio, obligation, "updated", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -448,7 +469,7 @@ async def confirm_task(
         fields=body.model_dump(exclude_unset=True) if body else {},
     )
     await _changed(sio, obligation, "confirmed", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -473,7 +494,7 @@ async def undo_task(
     """
     obligation = await service.undo(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "dismissed", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -493,7 +514,7 @@ async def dismiss_task(
     """
     obligation = await service.dismiss(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "dismissed", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -520,7 +541,7 @@ async def delete_obligation(
     """
     obligation = await service.delete(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "deleted", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post("/{obligation_id}/complete", response_model=ObligationOut, summary="It is done")
@@ -542,7 +563,7 @@ async def complete_obligation(
         "occurrence_completed" if still_live else "completed",
         actor_id=user_id,
     )
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post("/{obligation_id}/cancel", response_model=ObligationOut, summary="Never mind this one")
@@ -553,7 +574,7 @@ async def cancel_obligation(
     so a cancelled task is never counted as work delivered."""
     obligation = await service.cancel(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "cancelled", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post("/{obligation_id}/snooze", response_model=ObligationOut, summary="Not right now")
@@ -573,7 +594,7 @@ async def snooze_obligation(
         user_id=user_id, obligation_id=obligation_id, minutes=body.minutes
     )
     await _changed(sio, obligation, "snoozed", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post("/{obligation_id}/pause", response_model=ObligationOut, summary="Hold a repeat")
@@ -588,7 +609,7 @@ async def pause_obligation(
     """
     obligation = await service.set_paused(user_id=user_id, obligation_id=obligation_id, paused=True)
     await _changed(sio, obligation, "paused", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post("/{obligation_id}/resume", response_model=ObligationOut, summary="Start it again")
@@ -604,7 +625,7 @@ async def resume_obligation(
         user_id=user_id, obligation_id=obligation_id, paused=False
     )
     await _changed(sio, obligation, "resumed", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -631,7 +652,7 @@ async def reassign_obligation(
     # The audience of the *new* row, plus whoever did it — which is how the
     # person who just handed the task on finds out their own list changed.
     await _changed(sio, obligation, "reassigned", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -654,7 +675,7 @@ async def accept_obligation(
     """
     obligation = await service.accept(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "accepted", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)
 
 
 @router.post(
@@ -674,4 +695,4 @@ async def decline_obligation(
     """
     obligation = await service.decline(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "declined", actor_id=user_id)
-    return _out(obligation)
+    return _out(obligation, user_id)

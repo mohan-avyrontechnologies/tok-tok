@@ -1,10 +1,16 @@
 /**
  * The words on the importance picker.
  *
- * Tested because they are the safety mechanism rather than decoration.
- * `medical` is reminded every five minutes and overrides quiet hours, so a
- * picker that offers three category names without saying what they do leaves
- * a person agreeing to a 3 a.m. alarm about a slide deck.
+ * Tested because they are a promise about what the phone will do rather than
+ * decoration. A picker offering three category names and no consequences
+ * leaves somebody choosing between words.
+ *
+ * The promise changed. `medical` used to override quiet hours and this file
+ * pinned the warning that said so; nothing overrides quiet hours now, so the
+ * warning would have been a lie on a picker that has just become reachable
+ * from every row. What is pinned instead is the reassurance, for the same
+ * reason the warning was: it is the thing somebody wants to know before
+ * choosing the most insistent setting.
  */
 import {
   DEFAULT_IMPORTANCE,
@@ -46,14 +52,19 @@ describe('the copy', () => {
     expect(IMPORTANCE_EFFECTS.important).toContain('5 minutes');
   });
 
-  it('says out loud that medical overrides quiet hours', () => {
-    // The one consequence somebody would be angry to discover at 3 a.m.
-    expect(IMPORTANCE_EFFECTS.medical).toContain('quiet hours');
+  it('says what medical does about quiet hours, which is respect them', () => {
+    // Still mentions them, and now says the opposite thing. This assertion
+    // used to read `toContain('quiet hours')` and passed either way — which
+    // is how copy goes stale without a test noticing.
+    expect(IMPORTANCE_EFFECTS.medical).toContain('waits for your quiet hours');
   });
 
-  it('flags only medical as the one that can wake you', () => {
-    expect(wakesYouUp('medical')).toBe(true);
-    expect(wakesYouUp('important')).toBe(false);
-    expect(wakesYouUp('normal')).toBe(false);
+  it('says nothing can wake you, because nothing can', () => {
+    // `ignores_quiet_hours` returns false for every importance on the
+    // server. A phone that warned about an alarm the server will not send
+    // would be scaring people out of the setting they need.
+    for (const importance of IMPORTANCES) {
+      expect(wakesYouUp(importance)).toBe(false);
+    }
   });
 });

@@ -228,9 +228,13 @@ class TestWhatItDoesToTheTasks:
         so there is no transfer to record, and the row simply learns whose
         it was all along.
 
-        This asserted the rows stayed `suggested` with nothing scheduled.
-        Nothing is a suggestion now, so what it checks is the part that
-        still matters: the same rows, edited, rather than a second pair.
+        Naming a speaker can move a task across the one line the product
+        still draws, so the state has to follow the attribution. A task that
+        was read as the recorder's own and turns out to be somebody else's
+        must stop being live: it is on their list now and they have not seen
+        it. Which is why this asserts `suggested` rather than merely "the
+        same rows" — the alternative is a task that was agreed to by nobody,
+        quietly chasing the person it just landed on.
         """
         owner, other = await two_people(client)
         recording_id = await a_read_meeting(client, owner)
@@ -239,7 +243,10 @@ class TestWhatItDoesToTheTasks:
         )
 
         after = await rows_for(recording_id)
-        assert all(row.state != "suggested" for row in after)
+        moved = [row for row in after if row.assigner_id is not None]
+        assert moved, "the correction moved nothing"
+        assert all(row.state == "suggested" for row in moved)
+        assert all(row.next_reminder_at is None for row in moved)
         assert all(row.auto_created_at is not None for row in after)
         # Two rows, not four. Re-running the reader would have made a second
         # pair under the new owner, because its dedupe key includes the owner.
