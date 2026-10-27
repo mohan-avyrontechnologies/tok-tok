@@ -61,20 +61,28 @@ def queued(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[object, ...
     return calls
 
 
+#: What `enqueue` was called with: the job name, and its arguments.
+#:
+#: Named because it appears on nine fixtures. It was a bare `list`, which
+#: `mypy` counts as an error and which also said nothing — the whole content
+#: of these tests is *which* jobs were queued in what order.
+Queued = list[tuple[str, tuple[str, ...]]]
+
+
 class TestWhatFollowsAMessage:
-    async def test_notifies_the_people_who_are_not_looking(self, queued: list) -> None:
+    async def test_notifies_the_people_who_are_not_looking(self, queued: Queued) -> None:
         await jobs.after_message_sent("msg-1")
         assert (jobs.PUSH_MESSAGE, ("msg-1",)) in queued
 
-    async def test_reads_it_for_commitments(self, queued: list) -> None:
+    async def test_reads_it_for_commitments(self, queued: Queued) -> None:
         await jobs.after_message_sent("msg-1")
         assert (jobs.READ_FOR_COMMITMENTS, ("msg-1",)) in queued
 
-    async def test_renders_it_for_readers_in_another_language(self, queued: list) -> None:
+    async def test_renders_it_for_readers_in_another_language(self, queued: Queued) -> None:
         await jobs.after_message_sent("msg-1")
         assert (jobs.TRANSLATE_MESSAGE, ("msg-1",)) in queued
 
-    async def test_keeps_them_separate(self, queued: list) -> None:
+    async def test_keeps_them_separate(self, queued: Queued) -> None:
         # Separate jobs, not one doing all three. Both the commitment read and
         # the translation are model calls; folding either into the push would
         # put a notification behind somebody else's promise, or behind a
@@ -86,7 +94,7 @@ class TestWhatFollowsAMessage:
             jobs.READ_FOR_COMMITMENTS,
         ]
 
-    async def test_pushes_first(self, queued: list) -> None:
+    async def test_pushes_first(self, queued: Queued) -> None:
         # The ordering is the point of the split: the notification is what
         # somebody is actually waiting for.
         await jobs.after_message_sent("msg-1")

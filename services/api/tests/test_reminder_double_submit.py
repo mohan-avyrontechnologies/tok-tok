@@ -17,6 +17,7 @@ comfortably shorter than changing your mind.
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -30,7 +31,7 @@ def in_minutes(minutes: int) -> str:
     return (dt.datetime.now(dt.UTC) + dt.timedelta(minutes=minutes)).isoformat()
 
 
-async def person(client: AsyncClient) -> dict:
+async def person(client: AsyncClient) -> dict[str, Any]:
     return await register(client, email="abhilash@example.com", display_name="Abhilash")
 
 

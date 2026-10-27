@@ -19,12 +19,15 @@ override is not a snooze.
 from __future__ import annotations
 
 import datetime as dt
+from typing import TypedDict
 
 import pytest
+from typing_extensions import Unpack
 
 from toktok.core import obligations as machine
 from toktok.core.task_triggers import (
     Task,
+    Trigger,
     fires_on_crossing,
     fires_on_time,
     is_ready_to_confirm,
@@ -35,8 +38,25 @@ from toktok.core.task_triggers import (
 NOW = dt.datetime(2026, 10, 16, 18, 30, tzinfo=dt.UTC)
 
 
-def task(**over: object) -> Task:
-    base: dict[str, object] = {
+class _Fields(TypedDict, total=False):
+    """`Task`'s arguments, so `**` keeps their types.
+
+    Spelled out rather than `dict[str, object]`, which is what this was: that
+    erases every field to `object` and makes the splat below unanswerable —
+    four errors on one line, each saying a different argument could be
+    anything. It also silently allowed a misspelled override, which is the
+    bug a helper like this is most likely to hide.
+    """
+
+    trigger: Trigger
+    place_id: str | None
+    deadline_at: dt.datetime | None
+    snoozed_until: dt.datetime | None
+    confirmed: bool
+
+
+def task(**over: Unpack[_Fields]) -> Task:
+    base: _Fields = {
         "trigger": "arrive",
         "place_id": "place-home",
         "deadline_at": None,
@@ -44,7 +64,7 @@ def task(**over: object) -> Task:
         "confirmed": True,
     }
     base.update(over)
-    return Task(**base)  # type: ignore[arg-type]
+    return Task(**base)
 
 
 class TestTheConfirmationGate:
@@ -251,7 +271,7 @@ class TestTheNagLoop:
         morning to be wrong.
         """
         for importance in ("medical", "important", "normal"):
-            assert not machine.ignores_quiet_hours(importance)  # type: ignore[arg-type]
+            assert not machine.ignores_quiet_hours(importance)
 
     def test_being_done_is_reachable_from_chasing(self) -> None:
         assert machine.next_state("nagging", "completed") == "completed"

@@ -25,6 +25,7 @@ from pptx import Presentation
 from pptx.presentation import Presentation as PptxFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tests.fake_llm import FakeLlmBase
 from toktok.core.errors import ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import EMBEDDING_DIM, User
@@ -686,7 +687,7 @@ class TestEncodingsPeopleActuallyHave:
         assert text == "सूचना अवधि तीस दिन"
 
 
-class ReadingLlm:
+class ReadingLlm(FakeLlmBase):
     """An LLM that records what it was asked to look at.
 
     Records rather than asserts, so a test can say "this file was never sent to

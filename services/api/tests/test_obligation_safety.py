@@ -43,6 +43,7 @@ from typing import Any
 import pytest
 
 from tests.conftest import auth_headers, open_direct, register, send
+from tests.fake_llm import FakeLlmBase
 from toktok.core.commitments import triage
 from toktok.db.models import Obligation
 from toktok.db.session import session_scope
@@ -252,7 +253,7 @@ class TestTheGateIsNotAsked:
         assert len(ORDINARY) + len(ORDINARY_BUT_ASKED) >= 100
 
 
-class RecordingLlm:
+class RecordingLlm(FakeLlmBase):
     """A model that records every call and answers however the test says.
 
     The call count is the point. "Ordinary conversation creates no

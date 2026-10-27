@@ -27,6 +27,8 @@ which at least fails loudly; passed nowhere it fails quietly in Singapore.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 import toktok.db.session as session
@@ -39,15 +41,20 @@ LOCAL = "postgresql+asyncpg://toktok:toktok@localhost:5432/toktok"
 
 def _connect_args(url: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, object] | None:
     captured: list[dict[str, object] | None] = []
+    # Through the module attribute, which is what `monkeypatch.setattr`
+    # below replaces. Imported directly it would be a different object, and
+    # the spy would end up calling the real one it had just replaced.
     real = session.create_async_engine
 
-    def spy(target: str, **kwargs: object) -> object:
-        captured.append(kwargs.get("connect_args"))  # type: ignore[arg-type]
-        return real(target, **kwargs)  # type: ignore[arg-type]
+    def spy(target: str, **kwargs: Any) -> object:
+        connect_args = kwargs.get("connect_args")
+        assert connect_args is None or isinstance(connect_args, dict)
+        captured.append(connect_args)
+        return real(target, **kwargs)
 
     monkeypatch.setattr(session, "create_async_engine", spy)
     monkeypatch.setattr(session, "_engine", None)
-    session.init_engine(Settings(_env_file=None, database_url=url))  # type: ignore[call-arg]
+    session.init_engine(Settings(_env_file=None, database_url=url))
     monkeypatch.setattr(session, "_engine", None)
     return captured[-1]
 

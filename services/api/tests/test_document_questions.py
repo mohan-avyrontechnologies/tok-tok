@@ -22,6 +22,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tests.fake_llm import FakeLlmBase
 from toktok.core.ids import new_id
 from toktok.db.models import EMBEDDING_DIM, Document, DocumentChunk, DocumentQuestion, User
 from toktok.db.session import session_scope
@@ -31,7 +32,7 @@ from toktok.providers.interfaces import StructuredResult
 pytestmark = pytest.mark.integration
 
 
-class AnsweringLlm:
+class AnsweringLlm(FakeLlmBase):
     """A model that answers whatever it is asked, the same way every time."""
 
     name = "fake"

@@ -24,6 +24,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from tests.conftest import auth_headers, open_direct, register
+from tests.fake_llm import FakeLlmBase
 from toktok.config import get_settings
 from toktok.db.models import Conversation, Obligation, Recording
 from toktok.db.session import session_scope
@@ -36,7 +37,7 @@ pytestmark = pytest.mark.integration
 TOMORROW = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
 
 
-class FakeLlm:
+class FakeLlm(FakeLlmBase):
     """Answers whatever the test told it to, and counts the asking.
 
     The count is half the point: the gate is supposed to stop most messages
@@ -266,7 +267,8 @@ class TestTheModelIsNotTrusted:
             "evidence_quote": "ok",
         }
         assert await read(replied, FakeLlm(invented)) == []
-        assert (await obligations_in(conversation["id"]))[0].state == "waiting_for_response"
+        # Untouched, in the state a task nobody has answered sits in.
+        assert (await obligations_in(conversation["id"]))[0].state == "suggested"
 
     async def test_an_acceptance_of_nothing_creates_nothing(self, client: AsyncClient) -> None:
         """ "Yes, done" with nothing open is not a tracked task.
@@ -328,7 +330,10 @@ class TestWhoWasAsked:
         message_id = await say(client, a, group_id, "Bhavna, please complete this by 11")
         # A first name, which is how people are addressed in chat.
         reading = an_assignment() | {"assignee_name": "Bhavna"}
-        assert await read(message_id, FakeLlm(reading)) == ["waiting_for_response"]
+        # `suggested`, because Bhavna has not agreed to anything: Anil typed
+        # it and a model read her name off it. See `TestSomebodyElsesList`
+        # in `test_acting_without_asking.py`.
+        assert await read(message_id, FakeLlm(reading)) == ["suggested"]
 
         found = (await obligations_in(group_id))[0]
         assert found.owner_id == b["user"]["id"]
@@ -361,7 +366,7 @@ class TestReadingTwice:
         first = await read(message_id, llm)
         second = await read(message_id, llm)
 
-        assert first == ["waiting_for_response"]
+        assert first == ["suggested"]
         assert second == []  # refused by the uniqueness guard, not raised
         assert len(await obligations_in(conversation["id"])) == 1
 
@@ -398,17 +403,19 @@ class TestAMeetingBecomesObligations:
         assert all(o.source_kind == "recording" for o in created)
         # `waiting_for_response`, which is where this assertion started.
         #
-        # It read `suggested` for as long as the confirmation gate existed:
-        # the model proposed, the person confirmed, and only then did
-        # anything remind anybody. The gate is gone — every commitment heard
-        # becomes a task immediately — so these are assignments again, in
-        # the state an assignment is born in, and they are scheduled from
-        # the moment they exist.
+        # `suggested`, and this value has now been three things. It was the
+        # confirmation gate, when the model proposed and the person confirmed.
+        # Then it was gone, and these rows were born live and chasing — for
+        # one deploy, three colleagues were nagged about a meeting they had
+        # not agreed to anything in. It is back, meaning one thing only: a
+        # task about somebody else, waiting on their Accept.
         #
-        # What marks them as the product's doing rather than the person's is
-        # `auto_created_at`, which is what the row shows, what "Not a task"
-        # acts on and what undo reads.
-        assert all(o.state == "waiting_for_response" for o in created)
+        # So nothing is scheduled, which is asserted rather than inferred —
+        # the whole value of the state is that `next_reminder_at` stays null.
+        # What marks them as the product's doing rather than a person's is
+        # `auto_created_at`, which is what the recorder's undo reads.
+        assert all(o.state == "suggested" for o in created)
+        assert all(o.next_reminder_at is None for o in created)
         assert all(o.auto_created_at is not None for o in created)
         # Each one is answerable on its own — the independence that makes this
         # worth more than three lines of summary text.
@@ -748,7 +755,14 @@ class TestTheApi:
         c = await register(client, email="c-api4@example.com", display_name="C")
         conversation = await open_direct(client, a, b["user"]["id"])
 
-        async def a_fresh_one(tag: str) -> str:
+        async def a_fresh_one(tag: str, *, accepted: bool = False) -> str:
+            """One assignment to B, optionally with B's Accept already in.
+
+            Everything A types about B now arrives `suggested` and chases
+            nobody until B answers — so a test about overruling has to say
+            which side of that tap it is on. Snoozing is the one action that
+            only makes sense after it: there is nothing to quiet before.
+            """
             message_id = await say(client, a, conversation["id"], f"Please complete {tag} by 11")
             await read(message_id, FakeLlm(an_assignment(task=f"task {tag}")))
             async with session_scope() as db:
@@ -756,15 +770,30 @@ class TestTheApi:
                     select(Obligation).where(Obligation.source_id == message_id)
                 )
                 assert found is not None
-                return found.id
+                obligation_id: str = found.id
+            if accepted:
+                taken = await client.post(
+                    f"/v1/obligations/{obligation_id}/accept", headers=auth_headers(b)
+                )
+                assert taken.status_code == 200, taken.text
+            return obligation_id
 
         snoozed = await client.post(
-            f"/v1/obligations/{await a_fresh_one('one')}/snooze",
+            f"/v1/obligations/{await a_fresh_one('one', accepted=True)}/snooze",
             json={"minutes": 60},
             headers=auth_headers(b),
         )
         assert snoozed.status_code == 200, snoozed.text
-        assert snoozed.json()["state"] == "waiting_for_response"
+        assert snoozed.json()["state"] == "accepted"
+
+        # And refused before the tap, because there is nothing to quiet: a
+        # task waiting on an answer is not reminding anybody.
+        too_early = await client.post(
+            f"/v1/obligations/{await a_fresh_one('nine')}/snooze",
+            json={"minutes": 60},
+            headers=auth_headers(b),
+        )
+        assert too_early.status_code == 422, too_early.text
 
         done = await client.post(
             f"/v1/obligations/{await a_fresh_one('two')}/complete", headers=auth_headers(b)

@@ -23,6 +23,7 @@ summary.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from toktok.modules.recordings.service import TRANSCRIPT_SCHEMA
 
@@ -38,6 +39,24 @@ SEGMENTS_HELPER = SERVICE.split("async def _translate_segments")[1].split(
 )[0]
 
 
+def _segments() -> dict[str, Any]:
+    """The `segments` property of the schema, narrowed on the way out.
+
+    `TRANSCRIPT_SCHEMA` is a dict literal, so mypy gives its values the
+    widest type that fits and indexing twice into it is an error rather than
+    `Any`. Two `# type: ignore[index]` comments used to stand here, which
+    silenced the complaint and told the next reader that indexing a schema is
+    unsound — it is not; the schema simply has no declared shape. Asserting
+    the shape is both honest and a better failure: a schema reorganised out
+    from under these tests says so here rather than at the comparison.
+    """
+    properties = TRANSCRIPT_SCHEMA["properties"]
+    assert isinstance(properties, dict)
+    segments = properties["segments"]
+    assert isinstance(segments, dict)
+    return segments
+
+
 class TestTheTranscriptIsTranslated:
     def test_there_is_a_schema_for_it(self) -> None:
         assert TRANSCRIPT_SCHEMA["required"] == ["segments"]
@@ -46,10 +65,10 @@ class TestTheTranscriptIsTranslated:
         # Translating the flattened text would give a wall of prose with the
         # turns dissolved into it — unreadable beside an audio player, where
         # the whole point is following along.
-        assert TRANSCRIPT_SCHEMA["properties"]["segments"]["type"] == "array"  # type: ignore[index]
+        assert _segments()["type"] == "array"
 
     def test_the_schema_warns_about_the_count(self) -> None:
-        description = TRANSCRIPT_SCHEMA["properties"]["segments"]["description"]  # type: ignore[index]
+        description = _segments()["description"]
         assert "same number" in description
         assert "wrong person" in description
 

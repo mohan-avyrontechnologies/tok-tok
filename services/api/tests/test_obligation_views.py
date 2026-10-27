@@ -503,11 +503,19 @@ class TestTheRoutesDoNotCollide:
         which one a literal path reaches first. Nothing to keep in step, and
         it covers endpoints that do not exist yet.
         """
+        from fastapi.routing import APIRoute
+
         from toktok.config import get_settings
         from toktok.main import create_app, sio
 
         app = create_app(settings=get_settings(), sio=sio)
-        routes = [r for r in app.routes if getattr(r, "path", "").startswith("/v1/")]
+        # `APIRoute`, not `BaseRoute`. `app.routes` is typed as the base,
+        # which has neither `path` nor `methods` — the `getattr` below was
+        # already working around that for one of the two, and the loop then
+        # read both off it anyway. Narrowing once here answers both and
+        # drops the websocket and static mounts, which have no methods to
+        # shadow anything with.
+        routes = [r for r in app.routes if isinstance(r, APIRoute) and r.path.startswith("/v1/")]
 
         shadowed: list[tuple[str, str, str]] = []
         for route in routes:

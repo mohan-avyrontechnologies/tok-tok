@@ -24,6 +24,7 @@ import pytest
 from httpx import AsyncClient
 
 from tests.conftest import auth_headers, register
+from tests.fake_llm import FakeLlmBase
 from tests.test_recordings import AUDIO, a_recording
 from toktok.core import scripts
 from toktok.db.models import Recording
@@ -77,7 +78,7 @@ DEVANAGARI_READING: dict[str, Any] = {
 }
 
 
-class ScriptedLlm:
+class ScriptedLlm(FakeLlmBase):
     """Transcribes once, then answers each `extract` from a queue.
 
     A queue rather than one fixed answer, because the repair is a *second*

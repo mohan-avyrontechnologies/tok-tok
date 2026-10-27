@@ -22,6 +22,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from tests.conftest import auth_headers, open_direct, register, send
+from tests.fake_llm import FakeLlmBase
 from toktok.db.models import LedgerEntry
 from toktok.db.session import session_scope
 from toktok.modules.obligations.engine import ObligationEngine
@@ -47,7 +48,7 @@ def says(**money: Any) -> dict[str, Any]:
     }
 
 
-class FixedLlm:
+class FixedLlm(FakeLlmBase):
     """One extraction answer, whatever it is asked."""
 
     name = "fixed"

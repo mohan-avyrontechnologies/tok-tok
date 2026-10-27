@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from tests.fake_llm import FakeLlmBase
 from toktok.config import Settings
 from toktok.core.errors import ProviderError
 from toktok.providers.google import (
@@ -53,7 +54,7 @@ TELUGU = "రేపు పది గంటలకు మీటింగ్ ఉం
 ENGLISH = "There is a meeting tomorrow at ten."
 
 
-class FakeLlm:
+class FakeLlm(FakeLlmBase):
     """An ``LlmProvider`` that records the call and replays one answer.
 
     ``calls`` is the assertion that matters most in this file — "do not call

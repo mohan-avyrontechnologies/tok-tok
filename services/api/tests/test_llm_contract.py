@@ -90,7 +90,7 @@ class _FakeGeminiResponse:
 
 
 def _gemini(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> LlmProvider:
-    provider = GoogleLlmProvider(Settings(_env_file=None, google_api_key="test-key"))  # type: ignore[call-arg]
+    provider = GoogleLlmProvider(Settings(_env_file=None, google_api_key="test-key"))
 
     async def generate(**kwargs: Any) -> _FakeGeminiResponse:
         # The assertion that matters on this side: the adapter asked for a
@@ -105,9 +105,7 @@ def _gemini(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> LlmProvi
 
 
 def _groq(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> LlmProvider:
-    provider = GroqLlmProvider(
-        Settings(_env_file=None, groq_api_key="test-key")  # type: ignore[call-arg]
-    )
+    provider = GroqLlmProvider(Settings(_env_file=None, groq_api_key="test-key"))
 
     async def post(self: Any, url: str, **kwargs: Any) -> httpx.Response:
         body = kwargs.get("json") or {}
@@ -155,7 +153,7 @@ class TestEveryProviderAnswersTheSameShape:
         # returned the input by accident — but the keys are what callers
         # index into, and a missing one is a blank label on a message.
         assert result.data == answer
-        for key in schema["required"]:  # type: ignore[index]
+        for key in schema["required"]:
             assert key in result.data, f"{provider_name} dropped {key!r} from {feature}"
 
     async def test_it_reports_which_model_answered(
@@ -229,13 +227,13 @@ class TestTheThingsOnlyGeminiCanDo:
         search index in a way nobody notices for weeks — every query still
         returns results, they are just slightly the wrong ones.
         """
-        provider = GroqLlmProvider(Settings(_env_file=None, groq_api_key="k"))  # type: ignore[call-arg]
+        provider = GroqLlmProvider(Settings(_env_file=None, groq_api_key="k"))
         with pytest.raises(ProviderError, match="no embedding model"):
             await provider.embed(["hello"])
 
     async def test_groq_refuses_to_answer_from_a_search_it_cannot_do(self) -> None:
         # An ungrounded answer is exactly the confidently stale one that the
         # grounded path exists to avoid.
-        provider = GroqLlmProvider(Settings(_env_file=None, groq_api_key="k"))  # type: ignore[call-arg]
+        provider = GroqLlmProvider(Settings(_env_file=None, groq_api_key="k"))
         with pytest.raises(ProviderError, match="live search"):
             await provider.search_answer(system="s", prompt="what does it cost today")

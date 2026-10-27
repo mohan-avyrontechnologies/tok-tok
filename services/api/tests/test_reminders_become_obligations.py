@@ -115,7 +115,9 @@ async def obligation(row_id: str) -> Obligation | None:
         return await db.get(Obligation, row_id)
 
 
-async def listed(client: AsyncClient, session: dict[str, Any], **params: Any) -> list[dict]:
+async def listed(
+    client: AsyncClient, session: dict[str, Any], **params: Any
+) -> list[dict[str, Any]]:
     response = await client.get(
         "/v1/reminders", params={"include_done": True, **params}, headers=auth_headers(session)
     )

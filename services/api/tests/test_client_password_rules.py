@@ -47,7 +47,13 @@ def password_schema() -> dict[str, object]:
     same thing the OpenAPI document carries, so it stays correct if
     `Password` is ever expressed a different way.
     """
-    return RegisterRequest.model_json_schema()["properties"]["password"]
+    rule = RegisterRequest.model_json_schema()["properties"]["password"]
+    # Narrowed rather than returned straight: `model_json_schema` is typed as
+    # returning `dict[str, Any]`, so every value out of it is `Any` and the
+    # declared return type was being honoured by assertion rather than by
+    # anything checkable.
+    assert isinstance(rule, dict)
+    return rule
 
 
 class TestTheClientsKnowTheRule:

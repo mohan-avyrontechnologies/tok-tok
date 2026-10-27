@@ -25,6 +25,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from tests.conftest import auth_headers, open_direct, register
+from tests.fake_llm import FakeLlmBase
 from toktok.config import get_settings
 from toktok.core.ids import new_id
 from toktok.db.models import (
@@ -43,7 +44,7 @@ from toktok.providers.interfaces import StructuredResult
 pytestmark = pytest.mark.integration
 
 
-class FakeLlm:
+class FakeLlm(FakeLlmBase):
     """Answers whatever the test told it to, and counts the asking."""
 
     name = "fake"
@@ -119,7 +120,7 @@ async def run_engine(
 
 
 async def a_watch_left_open(
-    conversation_id: str, message_id: str, asker: dict, awaited: dict
+    conversation_id: str, message_id: str, asker: dict[str, Any], awaited: dict[str, Any]
 ) -> None:
     """One open reply watch, as an older build would have written it.
 

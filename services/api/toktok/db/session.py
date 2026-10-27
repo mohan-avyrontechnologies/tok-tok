@@ -13,8 +13,14 @@ from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
-    create_async_engine,
 )
+
+# Re-exported deliberately, in the `as` spelling that says so.
+#
+# `test_pooled_database` replaces this name *on this module* to see what
+# `init_engine` passes to it, so it is part of the module's interface rather
+# than a private import — rename it and that test silently spies on nothing.
+from sqlalchemy.ext.asyncio import create_async_engine as create_async_engine
 
 from toktok.config import Settings
 

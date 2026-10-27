@@ -19,6 +19,7 @@ import pytest
 from httpx import AsyncClient
 
 from tests.conftest import auth_headers, register
+from tests.fake_llm import FakeLlmBase
 from toktok.core.errors import ProviderError
 from toktok.db.models import Obligation, Recording
 from toktok.db.session import session_scope
@@ -49,7 +50,7 @@ A_SUMMARY: dict[str, Any] = {
 }
 
 
-class FakeLlm:
+class FakeLlm(FakeLlmBase):
     """Transcribes and summarises whatever the test says, or fails on cue."""
 
     name = "fake"
@@ -860,7 +861,7 @@ class TestReadingItAgainReplacesTheTranscript:
             assert row.status == "transcribing"
 
 
-class _RefusingLlm:
+class _RefusingLlm(FakeLlmBase):
     """Fails if anything calls it. For proving a path costs no model call."""
 
     name = "refusing"
