@@ -5004,6 +5004,7 @@
           "action": {
             "enum": [
               "create",
+              "create_task",
               "list_today",
               "list_upcoming",
               "cancel",
@@ -6302,6 +6303,34 @@
           "translated"
         ],
         "title": "TranslatedMessage",
+        "type": "object"
+      },
+      "TypedTaskRequest": {
+        "additionalProperties": false,
+        "description": "A task somebody wrote down themselves.\n\nNo `deadline_at` and no trigger. Those exist on the row and are set from\nit afterwards — a typed task with a time is a *reminder* and goes through\n`/v1/reminders`, which is built around having a moment. This is the other\nshape: \"call the bank\", with no when and no where.\n\nIt is not silent. An open task starts asking after the delay on the\naccount and then keeps asking until it is done — see\n`obligations.OPEN_TASK_CHOICES`.",
+        "properties": {
+          "importance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importance"
+          },
+          "task": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "title": "TypedTaskRequest",
         "type": "object"
       },
       "UpdateEntryRequest": {
@@ -11734,6 +11763,51 @@
           }
         ],
         "summary": "What you owe, or are owed",
+        "tags": [
+          "obligations"
+        ]
+      },
+      "post": {
+        "description": "A task somebody typed, with no time and no place.\n\nThere was nowhere to put one. The Notes box wrote *reminders*, and a\nreminder is built around a moment — so \"Call the bank\" came back as \"When\nshould I remind you about …?\", which is the product asking for something\nthe person did not have and no longer needs to supply. A recorded \"I need\nto call the bank\" had produced a plain open task all along; this is the\ntyped half of the same rule.\n\n`auto=False`, deliberately. Nobody was acting on this person's behalf —\nthey wrote it — so the row gets no \"Added: …\" line and no undo. \"Undo\"\non something you just typed is the wrong word for it; Delete is the\nright one, and it is already on the row.",
+        "operationId": "write_down_a_task_v1_obligations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TypedTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Write down a task",
         "tags": [
           "obligations"
         ]

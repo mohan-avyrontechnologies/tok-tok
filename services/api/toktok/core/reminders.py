@@ -40,6 +40,19 @@ from toktok.core import places_said
 # rather than deciding for themselves which row was meant.
 Action = Literal[
     "create",
+    # A task with no time and no place: "call the bank".
+    #
+    # Its own action rather than a `create` with a null `due_at`, because the
+    # two go to different places. A `create` becomes a reminder, which is a
+    # row built around a moment — `ReminderOut.due_at` is not nullable and
+    # `due_label` is derived from it — and bending that shape to carry a
+    # timeless row would change the facade every existing client reads.
+    #
+    # A task is an obligation, which is where open tasks already live and
+    # already get the delay-then-chase behaviour. So the parse says which
+    # kind of thing was asked for, and the client posts it to the right
+    # endpoint.
+    "create_task",
     "list_today",
     "list_upcoming",
     "cancel",
@@ -857,6 +870,17 @@ _REMIND_LEAD = re.compile(
 )
 _TRAILING_FILLER = re.compile(r"\b(?:please|thanks|thank\s+you|ok|okay)\b\s*$", _FLAGS)
 
+#: The same words at the front of a title.
+#:
+#: `_LEAD_FILLER` already lists them, but only inside `_REMIND_LEAD` — so
+#: filler was skipped on the way to finding "remind me" and left in place
+#: when there was no "remind me" to find. "ok, call the bank" titled as "Ok,
+#: call the bank", which reads as the product repeating you back at yourself.
+#:
+#: Visible now rather than latent, because a bare phrase is a task: that
+#: sentence used to come back `unknown` and never reached a title at all.
+_LEADING_FILLER = re.compile(rf"^(?:{_LEAD_FILLER})+", _FLAGS)
+
 # The other way round: the thing to be reminded about is said first, and the
 # request comes last — "I have a client meeting at 11:15. Will you remind me
 # tomorrow?". ``core.intent`` carries the same two shapes for routing, because
@@ -894,6 +918,7 @@ def clean_title(raw: str) -> str:
     for _ in range(2):
         cleaned = _TITLE_LEAD.sub("", cleaned, count=1).strip(_EDGE)
     cleaned = _TRAILING_FILLER.sub("", cleaned).strip(_EDGE)
+    cleaned = _LEADING_FILLER.sub("", cleaned).strip(_EDGE)
     # "about the team meeting" has lost its "about" by now and reads as "the
     # team meeting". An article that opens a card title is noise — every other
     # reminder on the list starts with a verb or a noun.
@@ -1096,6 +1121,31 @@ def _parse_management(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> Reminder
     return None
 
 
+#: Words that start a question rather than a task.
+#:
+#: Deliberately short and anchored to the *start* of the sentence. "Call the
+#: bank about what they charged" contains "what" and is plainly a task, so a
+#: list matched anywhere would refuse the thing this is meant to allow.
+_ASKING = re.compile(
+    r"^\s*(what|which|when|where|who|whose|why|how|is|are|do|does|did|can|could|"
+    r"will|would|should|show|list|tell me)\b",
+    _FLAGS,
+)
+
+
+def _reads_as_a_question(raw: str) -> bool:
+    """Whether this is somebody asking rather than somebody noting.
+
+    Two signals, and a question mark alone is not enough to rely on: people
+    do not punctuate what they type into a task box. The leading word is what
+    carries it.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return False
+    return text.endswith("?") or _ASKING.search(text) is not None
+
+
 def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequest:
     """ "Remind me tomorrow at 10 AM to call Abhilash"."""
     lead = _REMIND_LEAD.search(raw)
@@ -1109,13 +1159,51 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
         # "I have a client meeting at 11:15. Will you remind me tomorrow?"
         trailing = _REMIND_TRAILING.search(raw)
         if trailing is None:
-            return ReminderRequest(
-                action="unknown",
-                title=clean_title(raw),
-                reason="no reminder instruction found",
-            )
-        remainder = (trailing.group("tail") or "").strip(_EDGE)
-        said_first = raw[: trailing.start()].strip(_EDGE)
+            # No "remind me" anywhere, which is most of what people type.
+            #
+            # "Call the bank" is the commonest thing to put in a task box and
+            # it came back `unknown` — the client then said it did not sound
+            # like a reminder and suggested the longer phrasing. The product
+            # asking somebody to talk to it in its own words, about a task it
+            # had understood perfectly.
+            #
+            # So the whole sentence becomes the remainder and everything
+            # below runs over it unchanged: the clock, the date, the
+            # recurrence, the place. That matters more than it looks —
+            # returning a task here directly was the first attempt, and it
+            # silently threw away the timing in "Call the bank at 6", "Call
+            # the bank tomorrow" and "Pay the rent every month on the 5th",
+            # turning three precise requests into three vague ones.
+            #
+            # What falls out the bottom with no time and no place is a task.
+            # Which is the point: one rule for typed and spoken, and a
+            # recorded "I need to call the bank" has always produced exactly
+            # that.
+            #
+            # Two things are refused here rather than further down, because
+            # by then the text has been through the clock and the date and
+            # the answer is no longer "this was not a task" but a question
+            # about one.
+            #
+            # A question. `_parse_management` catches the listing phrasings
+            # it knows; this is the backstop for the rest. "What is on
+            # today?" reaching the time parser comes out as a reminder
+            # called "What is on", asking which hour — a worse answer than
+            # not understanding, because it leaves a row behind.
+            #
+            # And filler. `clean_title` strips punctuation and the stock
+            # phrases, so "ok" and "thanks" reduce to nothing; a task called
+            # "ok" is not what anybody typing that wanted.
+            if _reads_as_a_question(raw) or not clean_title(raw):
+                return ReminderRequest(
+                    action="unknown",
+                    title="",
+                    reason="a question or filler rather than a task",
+                )
+            remainder = raw.strip(_EDGE)
+        else:
+            remainder = (trailing.group("tail") or "").strip(_EDGE)
+            said_first = raw[: trailing.start()].strip(_EDGE)
 
     # Recurrence first: "every Monday at 9 AM" contains "Monday at 9 AM", and
     # reading the one-off inside it would produce a single reminder next
@@ -1214,6 +1302,37 @@ def _parse_create(raw: str, *, now: dt.datetime, zone: ZoneInfo) -> ReminderRequ
                 "heading_to": places.heading_to,
                 "title_source": title_source.strip()[:120],
             },
+        )
+
+    if due_at is None and title and not partial_date and recurrence is None:
+        # No time, no place, and nothing incomplete about it.
+        #
+        # "Call the bank" is a whole request. It used to come back as "When
+        # should I remind you about \"Call the bank\"?" — which is the product
+        # asking for a thing the person did not have and does not need to
+        # supply, because an open task now starts asking by itself after a
+        # delay they chose and then keeps asking until it is done.
+        #
+        # Exactly the same reasoning as the place branch above, and the same
+        # reasoning the recorded path has always used: a request with no clock
+        # in it is not an incomplete request. A typed task and a recorded one
+        # should not follow different rules, and this is the one place they
+        # did.
+        #
+        # Three things still make it a question rather than a task, and each
+        # is narrower than "no time":
+        #
+        # * `partial_date` — "remind me tomorrow" named a *day*. An open task
+        #   would start asking in an hour, today, which ignores the one piece
+        #   of timing they did give. Asking which hour is answering them.
+        # * `recurrence` — "every Tuesday" needs an hour to repeat at, and
+        #   there is nothing to fall back on.
+        # * no title — there is no task without a subject.
+        return ReminderRequest(
+            action="create_task",
+            title=title,
+            reason="no time and no place, which is a task rather than a reminder",
+            signals={"title_source": title_source.strip()[:120]},
         )
 
     if due_at is None:

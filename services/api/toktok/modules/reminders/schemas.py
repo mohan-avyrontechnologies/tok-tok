@@ -115,6 +115,9 @@ class ReminderListResponse(BaseModel):
 # ---------------------------------------------------------------------------
 ReminderAction = Literal[
     "create",
+    #: A task with no time and no place. The client posts this to
+    #: `/v1/obligations` rather than here — see `core.reminders.Action`.
+    "create_task",
     "list_today",
     "list_upcoming",
     "cancel",

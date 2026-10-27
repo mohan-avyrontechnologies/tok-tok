@@ -136,19 +136,29 @@ class TestUnderstanding:
         assert body["due_label"] == "Tomorrow · 10:00 AM"
         assert body["needs_clarification"] is False
 
-    async def test_a_request_with_no_time_asks_instead_of_guessing(
+    async def test_a_request_with_no_time_is_a_task_rather_than_a_question(
         self, client: AsyncClient
     ) -> None:
+        """The parse says which kind of thing was asked for.
+
+        `create_task` is not a `create` with a null time, because the two go
+        to different endpoints: a reminder is built around a moment and
+        `ReminderOut.due_at` is not nullable, so a timeless row cannot be one.
+        The client posts a task to `/v1/obligations`, where open tasks
+        already live and already start asking by themselves.
+        """
         session = await register(client)
         preview = await client.post(
             "/v1/reminders/parse",
             json={"text": "Remind me to call the bank"},
             headers=auth_headers(session),
         )
+
         body = preview.json()
-        assert body["needs_clarification"] is True
+        assert body["action"] == "create_task"
+        assert body["needs_clarification"] is False
         assert body["due_at"] is None
-        assert body["question"]
+        assert body["title"] == "Call the bank"
 
     async def test_a_spoken_request_is_stored_in_english_only(self, client: AsyncClient) -> None:
         """Voice reuses /v1/ai/transcribe, which returns English by contract.

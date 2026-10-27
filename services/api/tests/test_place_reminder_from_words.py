@@ -126,16 +126,26 @@ class TestReadingTheSentence:
         assert "aminpur" not in title
         assert "going back home" not in title
 
-    async def test_a_sentence_with_neither_still_asks(self, client: AsyncClient) -> None:
-        # The branch must not swallow the case it was added beside: no time
-        # and no place is genuinely incomplete.
+    async def test_a_sentence_with_neither_is_a_task(self, client: AsyncClient) -> None:
+        """No time and no place turned out not to be incomplete either.
+
+        This asserted the question, beside the place branch, on the reasoning
+        that a request with neither was genuinely missing something. The
+        place branch had the better argument all along — a request with no
+        clock in it is not an incomplete request — and it now applies here
+        too: an open task starts asking after a delay and keeps asking until
+        it is done.
+
+        So both cases come back ready to act on, and neither has a time.
+        """
         me = await register(client, email="pw4@example.com")
 
         preview = await parse(client, me, "remind me to call Rahul")
 
-        assert preview["needs_clarification"] is True
+        assert preview["action"] == "create_task"
+        assert preview["needs_clarification"] is False
         assert preview["place_text"] == ""
-        assert preview["question"]
+        assert preview["due_at"] is None
 
     async def test_a_time_and_a_place_keeps_both(self, client: AsyncClient) -> None:
         me = await register(client, email="pw5@example.com")

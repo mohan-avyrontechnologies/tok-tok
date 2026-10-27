@@ -178,12 +178,26 @@ class TestRecurrence:
 class TestItRefusesToGuess:
     """The behaviour the brief is most explicit about."""
 
-    def test_no_time_at_all_is_a_question_not_a_default(self) -> None:
+    def test_no_time_at_all_is_a_task_rather_than_a_question(self) -> None:
+        """This asserted the question, and the question was the bug.
+
+        Refusing to invent a time was right. Concluding that there was
+        therefore nothing to do with the request was not: an open task now
+        starts asking by itself after a delay the person chose, so the time
+        it was asking for is a thing they no longer need to supply.
+
+        The recorded path had produced a plain timeless task all along, which
+        is what made this two rules for one thing — and the typed rule was
+        the one demanding information.
+        """
         result = parse("Remind me to call the bank")
-        assert result.needs_clarification
+
+        assert result.action == "create_task"
+        assert result.needs_clarification is False
+        assert result.title == "Call the bank"
+        # Still no deadline. The delay is when to speak, not a due date, and
+        # writing one would be the invented fact this always refused.
         assert result.due_at is None
-        # And it names the thing back, so the question reads as understanding.
-        assert "Call the bank" in result.question
 
     def test_a_day_without_an_hour_asks_only_for_the_hour(self) -> None:
         result = parse("Remind me tomorrow to call the bank")
@@ -203,9 +217,32 @@ class TestItRefusesToGuess:
         assert result.due_at is not None
         assert "about" in result.question.lower()
 
-    def test_something_that_is_not_a_reminder_is_left_alone(self) -> None:
+    def test_a_plain_instruction_is_a_task_now(self) -> None:
+        """ "Send this message to Abhilash" is a thing to do.
+
+        This asserted `unknown`, on the reasoning that it is a
+        message-sending instruction rather than a reminder. Which was true of
+        the sentence and false of the surface: message sending is
+        `/v1/ai/route`, reached from the voice sheet, and this parser has
+        only ever served the task box. A person typing that into a task box
+        has described a task.
+
+        The old answer told them their own sentence was not understood, and
+        suggested they rephrase it as "remind me tomorrow at 10 AM to…".
+        """
         result = parse("Send this message to Abhilash")
-        assert result.action == "unknown"
+
+        assert result.action == "create_task"
+        assert result.title == "Send this message to Abhilash"
+
+    def test_a_question_is_still_left_alone(self) -> None:
+        # What `unknown` is actually for now. A question is not a thing to
+        # do, and the listing patterns cannot catch every phrasing.
+        assert parse("Will Abhilash send it?").action == "unknown"
+
+    def test_filler_is_still_left_alone(self) -> None:
+        # A task called "ok" is not what anybody typing that wanted.
+        assert parse("ok thanks").action == "unknown"
 
 
 class TestManagingExistingReminders:

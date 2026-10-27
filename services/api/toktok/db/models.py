@@ -1817,7 +1817,13 @@ class Obligation(Base):
             # `/v1/reminders` selects on, so that surface keeps showing
             # exactly what it showed before and not every obligation in the
             # table.
-            "source_kind IN ('message', 'recording', 'document', 'ledger', 'reminder')",
+            # `typed` is a task somebody wrote down in the Notes box with no
+            # time and no place. Its own source rather than `reminder`, and
+            # the distinction is load-bearing: `/v1/reminders` selects on
+            # `reminder`, and `ReminderOut.due_at` is not nullable — so a
+            # timeless row arriving there would fail to serialise. A task is
+            # not a reminder that forgot its time.
+            "source_kind IN ('message', 'recording', 'document', 'ledger', 'reminder', 'typed')",
             name="obligation_valid_source",
         ),
         # The same three the reminders table carries, for the same reason:

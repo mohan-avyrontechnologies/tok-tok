@@ -19,11 +19,13 @@ import datetime as dt
 from typing import Annotated
 
 import socketio
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 
 from toktok.api.deps import CurrentUserId, DbSession, SettingsDep, SioDep
 from toktok.core import obligations as machine
 from toktok.core.autonomy import can_undo
+from toktok.core.errors import ValidationError
+from toktok.core.ids import new_id
 from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
 from toktok.modules.obligations.schemas import (
@@ -40,6 +42,7 @@ from toktok.modules.obligations.schemas import (
     PersonItCouldBe,
     ReassignRequest,
     SnoozeRequest,
+    TypedTaskRequest,
     UpdateObligationRequest,
     ViewItem,
     WhoItCouldBeResponse,
@@ -161,6 +164,56 @@ def _by_deadline(items: list[ViewItem]) -> list[ViewItem]:
         items,
         key=lambda item: (item.deadline_at is None, item.deadline_at or last),
     )
+
+
+@router.post(
+    "",
+    response_model=ObligationOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Write down a task",
+)
+async def write_down_a_task(
+    body: TypedTaskRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> ObligationOut:
+    """A task somebody typed, with no time and no place.
+
+    There was nowhere to put one. The Notes box wrote *reminders*, and a
+    reminder is built around a moment — so "Call the bank" came back as "When
+    should I remind you about …?", which is the product asking for something
+    the person did not have and no longer needs to supply. A recorded "I need
+    to call the bank" had produced a plain open task all along; this is the
+    typed half of the same rule.
+
+    `auto=False`, deliberately. Nobody was acting on this person's behalf —
+    they wrote it — so the row gets no "Added: …" line and no undo. "Undo"
+    on something you just typed is the wrong word for it; Delete is the
+    right one, and it is already on the row.
+    """
+    obligation = await service.create(
+        kind="promise",
+        owner_id=user_id,
+        assigner_id=None,
+        task=body.task,
+        source_kind="typed",
+        # Their own words are the evidence. There is no transcript to point
+        # at and no model reading to justify, which is the whole difference
+        # between this and everything else that reaches `create`.
+        source_id=new_id(),
+        evidence=body.task,
+        importance=body.importance or "normal",
+    )
+    if obligation is None:
+        # The duplicate guard. Typing the same thing twice in a row is far
+        # more likely to be a double tap than a second task, and the guard
+        # keys on (source, source_id, owner, task) — with a fresh
+        # `source_id` per request this can only be reached by a retried
+        # request, which is exactly when returning the existing row is right.
+        raise ValidationError("That task already exists.")
+    await _changed(sio, obligation, "created", actor_id=user_id)
+    return _out(obligation, user_id)
 
 
 @router.get("", response_model=ObligationListResponse, summary="What you owe, or are owed")

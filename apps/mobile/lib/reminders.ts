@@ -305,6 +305,24 @@ export function useReminders(): ReminderFlow {
         return;
       }
 
+      if (result.action === 'create_task') {
+        // No time and no place, which is a whole request rather than half
+        // of one.
+        //
+        // Written straight down, with no card. "Call the bank" used to come
+        // back as "When should I remind you about …?" — the product asking
+        // for something the person did not have, about a task it had
+        // understood perfectly. A confirmation card would be the same
+        // question with a button on it.
+        //
+        // It is not silent: an open task starts asking after the delay on
+        // the account and then keeps asking until it is done. And it is on
+        // the list immediately, with Change place and Delete on the row, so
+        // the ways to adjust it are where every other task's are.
+        await writeDown(result.title || said);
+        return;
+      }
+
       if (result.action === 'create') {
         setStage('confirming');
         return;
@@ -324,6 +342,42 @@ export function useReminders(): ReminderFlow {
       await applyTo(result, result.matches[0]!.id);
     },
     [text, zone, refresh, applyTo],
+  );
+
+  /**
+   * A task with no time and no place, written down as itself.
+   *
+   * Posts to the obligations API rather than to reminders, which is the
+   * whole point of the split: a reminder is a row built around a moment —
+   * `due_at` is not nullable and the label is derived from it — and bending
+   * that shape to hold a timeless row would change the facade every existing
+   * client reads. An open task is an obligation, which is where open tasks
+   * already live and already get the delay-then-chase behaviour.
+   */
+  const writeDown = useCallback(
+    async (task: string): Promise<void> => {
+      try {
+        const { error: refused } = await api.POST('/v1/obligations', {
+          body: { task },
+        });
+        if (refused) {
+          setStage('idle');
+          setError(errorMessage(refused, 'That task could not be saved.'));
+          return;
+        }
+      } catch {
+        setStage('idle');
+        setError('Could not reach Tok-Tok. Check your connection.');
+        return;
+      }
+      // Cleared, because it worked. The box keeping its text after a
+      // successful save is how somebody ends up with the same task twice.
+      setText('');
+      setPreview(null);
+      setStage('idle');
+      await refresh();
+    },
+    [refresh],
   );
 
   // --- speaking ------------------------------------------------------------

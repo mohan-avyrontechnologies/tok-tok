@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # --- what the model may say -----------------------------------------------
 
@@ -393,6 +393,45 @@ class HandOverRequest(BaseModel):
 
     user_id: str
     remember: bool = True
+
+
+class TypedTaskRequest(BaseModel):
+    """A task somebody wrote down themselves.
+
+    No `deadline_at` and no trigger. Those exist on the row and are set from
+    it afterwards — a typed task with a time is a *reminder* and goes through
+    `/v1/reminders`, which is built around having a moment. This is the other
+    shape: "call the bank", with no when and no where.
+
+    It is not silent. An open task starts asking after the delay on the
+    account and then keeps asking until it is done — see
+    `obligations.OPEN_TASK_CHOICES`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: Annotated[str, Field(min_length=1, max_length=2000)]
+    #: Not a `Literal`, for the same reason as on the update request: a
+    #: client one version ahead sending a word this server has not heard of
+    #: should get a normal task rather than a 422 in the middle of writing
+    #: one down. Coerced by `importance_of`.
+    importance: str | None = None
+
+    @field_validator("task")
+    @classmethod
+    def refuse_a_blank_task(cls, value: str) -> str:
+        """Stripped, and refused when nothing is left.
+
+        `min_length=1` passes three spaces, which produced a task with an
+        empty title and a reminder scheduled on it — a row that will chase
+        somebody about nothing, every fifteen minutes, with no words on it to
+        say what it was. Found by its own test rather than in use, which is
+        the only reason it is not in production.
+        """
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Say what the task is.")
+        return cleaned
 
 
 class ObligationListResponse(BaseModel):

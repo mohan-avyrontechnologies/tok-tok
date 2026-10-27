@@ -1600,7 +1600,23 @@ export interface paths {
          */
         get: operations["list_obligations_v1_obligations_get"];
         put?: never;
-        post?: never;
+        /**
+         * Write down a task
+         * @description A task somebody typed, with no time and no place.
+         *
+         *     There was nowhere to put one. The Notes box wrote *reminders*, and a
+         *     reminder is built around a moment — so "Call the bank" came back as "When
+         *     should I remind you about …?", which is the product asking for something
+         *     the person did not have and no longer needs to supply. A recorded "I need
+         *     to call the bank" had produced a plain open task all along; this is the
+         *     typed half of the same rule.
+         *
+         *     `auto=False`, deliberately. Nobody was acting on this person's behalf —
+         *     they wrote it — so the row gets no "Added: …" line and no undo. "Undo"
+         *     on something you just typed is the wrong word for it; Delete is the
+         *     right one, and it is already on the row.
+         */
+        post: operations["write_down_a_task_v1_obligations_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4739,7 +4755,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "create" | "list_today" | "list_upcoming" | "cancel" | "reschedule" | "snooze" | "complete" | "pause" | "resume" | "unknown";
+            action: "create" | "create_task" | "list_today" | "list_upcoming" | "cancel" | "reschedule" | "snooze" | "complete" | "pause" | "resume" | "unknown";
             /**
              * Ambiguous
              * @default false
@@ -5358,6 +5374,25 @@ export interface components {
         TranslateRequest: {
             /** Target Language */
             target_language?: string | null;
+        };
+        /**
+         * TypedTaskRequest
+         * @description A task somebody wrote down themselves.
+         *
+         *     No `deadline_at` and no trigger. Those exist on the row and are set from
+         *     it afterwards — a typed task with a time is a *reminder* and goes through
+         *     `/v1/reminders`, which is built around having a moment. This is the other
+         *     shape: "call the bank", with no when and no where.
+         *
+         *     It is not silent. An open task starts asking after the delay on the
+         *     account and then keeps asking until it is done — see
+         *     `obligations.OPEN_TASK_CHOICES`.
+         */
+        TypedTaskRequest: {
+            /** Importance */
+            importance?: string | null;
+            /** Task */
+            task: string;
         };
         /**
          * UpdateEntryRequest
@@ -8313,6 +8348,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ObligationListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_down_a_task_v1_obligations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TypedTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
                 };
             };
             /** @description Validation Error */
