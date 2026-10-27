@@ -20,11 +20,20 @@ export default function SignUp() {
   const { signUp } = useAuth();
   const { languages, defaultTag } = useLanguages();
 
+  const lastNameRef = useRef<TextInput>(null);
   const emailRef = useRef<TextInput>(null);
   const passwordRef = useRef<TextInput>(null);
   const confirmRef = useRef<TextInput>(null);
 
-  const [displayName, setDisplayName] = useState('');
+  // Two fields, because the second one has a job beyond politeness.
+  //
+  // One name was enough while a name was only ever shown. It stopped being
+  // enough the moment two of them had to be told apart: "Hari" against an
+  // address book holding two Haris has nothing to choose with. The first
+  // name is what gets displayed; the full name is what makes "Hari Prasad"
+  // decisive. See `core/person_names.py` on the server.
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -54,7 +63,8 @@ export default function SignUp() {
       await signUp({
         email: email.trim(),
         password,
-        displayName: displayName.trim(),
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
         preferredLanguage: language,
       });
     } catch (cause) {
@@ -67,7 +77,11 @@ export default function SignUp() {
   const passwordIssue = passwordProblem(password);
   const confirmationIssue = confirmationProblem(password, confirmation);
   const ready =
-    displayName.trim().length > 0 &&
+    firstName.trim().length > 0 &&
+    // Required, and the server requires it too when both halves are sent.
+    // Asking for a surname and then accepting a blank one would collect the
+    // field without getting the thing it is for.
+    lastName.trim().length > 0 &&
     email.trim().length > 0 &&
     passwordsReady(password, confirmation);
 
@@ -89,12 +103,28 @@ export default function SignUp() {
       }
     >
       <Field
-        label="Your name"
-        value={displayName}
-        onChangeText={setDisplayName}
-        placeholder="How people will see you"
+        label="First name"
+        value={firstName}
+        onChangeText={setFirstName}
+        placeholder="What people call you"
         autoCapitalize="words"
-        autoComplete="name"
+        autoComplete="given-name"
+        returnKeyType="next"
+        onSubmitEditing={() => lastNameRef.current?.focus()}
+        submitBehavior="submit"
+      />
+
+      <Field
+        ref={lastNameRef}
+        label="Last name"
+        value={lastName}
+        onChangeText={setLastName}
+        // Says what it is for, because "why do you need my surname" is the
+        // fair question and the answer is a good one: it is what stops a
+        // task meant for one Hari landing on another.
+        placeholder="So two people with your first name can be told apart"
+        autoCapitalize="words"
+        autoComplete="family-name"
         returnKeyType="next"
         onSubmitEditing={() => emailRef.current?.focus()}
         submitBehavior="submit"

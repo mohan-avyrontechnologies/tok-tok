@@ -33,6 +33,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from toktok.core import person_names
 from toktok.core.ids import ID_LENGTH
 from toktok.db.base import Base, TimestampMixin, id_column
 
@@ -164,7 +165,38 @@ class Profile(Base, TimestampMixin):
     user_id: Mapped[str] = mapped_column(
         String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
+    #: What a row, a notification and a picker chip say. Always the first
+    #: name — see `core/person_names.py`.
+    #:
+    #: Still stored rather than derived, because every read of it is a read
+    #: of *this* column: forty call sites, a trigram index, and an admin
+    #: search. Written only by `person_names.display_from`, so the two
+    #: cannot drift.
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: The name as its owner gave it, in the two halves it was given in.
+    #:
+    #: `last_name` is nullable and that is deliberate, twice over: a person
+    #: with one name has one name, and a row migrated from a `display_name`
+    #: with no space in it has nothing to put there. An empty string would
+    #: make "no last name" and "a last name we never had" the same value.
+    #:
+    #: The full name is not a column. See `person_names.full_name` for why —
+    #: a third copy is the one that goes stale.
+    first_name: Mapped[str] = mapped_column(String(60), nullable=False, server_default="")
+    last_name: Mapped[str | None] = mapped_column(String(60))
+    #: When this person last confirmed the two halves are right.
+    #:
+    #: Null means they have never been asked, which is true of every account
+    #: that predates the split — the migration guessed by cutting
+    #: `display_name` at its first space, and a guess that nobody has checked
+    #: should not pass for a fact. The client asks once, and only while this
+    #: is null.
+    #:
+    #: It matters because the full name is a *matching* surface now. A wrong
+    #: split does not merely look odd: it is what the product compares two
+    #: Haris with, so an unchecked guess is a disambiguator built on a coin
+    #: toss.
+    names_confirmed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     # Alternate spellings and transliterations of the display name. This is the
     # column the voice recipient resolver leans on hardest: "Abhilash" spoken in
     # Telugu will never match a Latin-stored name on equality.
@@ -175,6 +207,17 @@ class Profile(Base, TimestampMixin):
     status_text: Mapped[str | None] = mapped_column(String(255))
 
     user: Mapped[User] = relationship(back_populates="profile")
+
+    @property
+    def full_name(self) -> str:
+        """Both halves, for telling two people with one first name apart.
+
+        A property rather than a column — see `person_names.full_name`. Read
+        by the resolver as a matching surface and by the "which one?" picker
+        as its label, which are the two places the second half earns its
+        keep.
+        """
+        return person_names.full_name(self.first_name, self.last_name)
 
     __table_args__ = (
         # Trigram index over the spoken-name surface, for fuzzy resolution.

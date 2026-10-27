@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from toktok.config import Settings
+from toktok.core import person_names
 from toktok.core.errors import AuthenticationError, ConflictError, NotFoundError
 from toktok.core.ids import new_id
 from toktok.core.permissions import PlatformRole
@@ -64,7 +65,15 @@ class AuthService:
         *,
         email: str,
         password: str,
+        first_name: str,
+        last_name: str | None,
+        #: What to call them, which is not always the first name — see
+        #: `RegisterRequest.settle_the_name`. A split is a guess, and a guess
+        #: does not get to rename anybody.
         display_name: str,
+        #: Whether the halves were typed rather than split out of one string.
+        #: See `RegisterRequest.names_are_theirs`.
+        names_confirmed: bool,
         preferred_language: str,
         user_agent: str | None,
         ip_address: str | None,
@@ -96,12 +105,22 @@ class AuthService:
             platform_role=role or PlatformRole.EMPLOYEE.value,
             department=department,
         )
+        whole = person_names.full_name(first_name, last_name)
         user.profile = Profile(
             user_id=user.id,
             display_name=display_name,
-            # Seeded with the name as given. P5's resolver adds transliterated
-            # variants; the column exists from the start so it need not migrate.
-            name_variants=[display_name],
+            first_name=first_name,
+            last_name=last_name,
+            # Null when the halves came out of a split rather than out of a
+            # form, which is the same guess the migration makes and gets the
+            # same treatment: the client asks once. A client sending both
+            # halves has already asked.
+            names_confirmed_at=dt.datetime.now(dt.UTC) if names_confirmed else None,
+            # Seeded with both surfaces. The full name is the one that makes
+            # two people with one first name tellable apart, so it has to be
+            # something the resolver can match on from the first minute —
+            # see `core/person_names.py`.
+            name_variants=[display_name] if whole == display_name else [display_name, whole],
         )
         self.db.add(user)
         await self.db.flush()
@@ -307,6 +326,9 @@ def to_summary(user: User) -> UserSummary:
         id=user.id,
         email=user.email,
         display_name=profile.display_name if profile else "",
+        first_name=profile.first_name if profile else "",
+        last_name=profile.last_name if profile else None,
+        names_confirmed_at=profile.names_confirmed_at if profile else None,
         avatar_url=profile.avatar_url if profile else None,
         preferred_language=user.preferred_language,
         platform_role=user.platform_role,

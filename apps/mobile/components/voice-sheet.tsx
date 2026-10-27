@@ -510,7 +510,14 @@ function TargetRow({
                     { color: selected ? theme.color.ink : theme.color.inkMid },
                   ]}
                 >
-                  {candidate.display_name}
+                  {/* The full name, not the display name.
+
+                      `display_name` is the first name, so two namesakes
+                      render as "Priya" and "Priya" — a question asking which
+                      Priya and answering itself with neither. The full name
+                      is the only thing on this chip that can settle it, and
+                      settling it is what the chip is for. */}
+                  {candidate.full_name || candidate.display_name}
                 </Text>
                 {/* The confidence is shown, not hidden. Someone deciding
                     whether to trust a suggestion deserves to know how sure it

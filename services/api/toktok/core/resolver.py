@@ -273,7 +273,19 @@ class Candidate:
 
     target_id: str
     target_type: TargetType
+    #: What a row or a notification calls them. The first name, for a person.
     display_name: str
+    #: Both halves, for the one moment the second half is the entire point.
+    #:
+    #: A picker that has to ask "which Priya?" and answers itself with
+    #: "Priya" and "Priya" has asked a question it refuses to help with. The
+    #: full name is what distinguishes them, so it is what the picker shows
+    #: and what the "too close to call" sentence names.
+    #:
+    #: Defaulted to empty rather than required, because a group has no such
+    #: thing and neither does a caller that has not been taught about it.
+    #: Read through `label`, never directly.
+    full_name: str = ""
     # Every spelling this target answers to, including the display name.
     name_variants: tuple[str, ...] = ()
     # How much this speaker talks to them, already normalised to 0..1 by the
@@ -286,10 +298,21 @@ class Candidate:
     # about whether the result may send without being shown to anyone.
     from_directory: bool = False
 
+    @property
+    def label(self) -> str:
+        """The longest true name for this target, for showing to a person.
+
+        The full name when there is one, and the display name otherwise.
+        Used wherever two candidates sit side by side and have to be told
+        apart by eye — the picker, and the sentence explaining why the
+        product is asking.
+        """
+        return self.full_name.strip() or self.display_name
+
     def surfaces(self) -> tuple[str, ...]:
         """Everything worth comparing a spoken name against."""
         seen: list[str] = []
-        for value in (self.display_name, *self.name_variants):
+        for value in (self.display_name, self.full_name, *self.name_variants):
             cleaned = (value or "").strip()
             if cleaned and cleaned not in seen:
                 seen.append(cleaned)
@@ -464,6 +487,44 @@ def resolve(
             reason=f"closest match scored {best.confidence:.2f}, below {min_confidence:.2f}",
         )
 
+    # One exact match beats a crowd of sound-alikes.
+    #
+    # The case this is for: two Haris saved as "Hari Prasad" and "Hari
+    # Kumar", and somebody says "Hari Prasad". That is an exact hit on one
+    # surface and nothing at all on the other — but the loser still scores
+    # 0.90, because "Hari" is wholly contained in "Hari Prasad" by sound and
+    # a contained token corroborated by any fuzzy overlap reaches the
+    # `phonetic_corroborated` ceiling. Separation comes out at 0.10, under
+    # the 0.12 bar, and the clearest signal this resolver has is overruled by
+    # the vaguest.
+    #
+    # Which is the wrong way round. Somebody who says a full name has done
+    # the disambiguating themselves; refusing it and asking them to pick
+    # between "Hari" and "Hari" is the product failing to listen. It is also
+    # the whole reason a last name is collected — see `core/person_names.py`.
+    #
+    # Deliberately requires *exactly one* exact match. Two people whose
+    # surfaces both contain the words that were said is the genuinely
+    # ambiguous case and still falls through to the separation check below:
+    # "Hari" against two Haris stays a question, which is the promise this
+    # change must not break.
+    #
+    # Scoped to a `user` as well, so the group rule further down keeps its
+    # last word: an exact group name is still confirmed before anything is
+    # sent to everybody in it.
+    exact = [one for one in scored if one.signals.get("exact", 0.0) >= 1.0]
+    if len(exact) == 1 and exact[0] is best and best.candidate.target_type == "user":
+        return Resolution(
+            spoken=spoken,
+            ranked=ranked,
+            decision="confident",
+            # Says the *spoken* words, not the display name. With two Haris
+            # saved, "exactly matches Hari, and nobody else" is a sentence
+            # that reads as a contradiction — the display name is the first
+            # name, and the first name is precisely what did not decide it.
+            reason=f'"{spoken.strip()}" is an exact match, and only for one person',
+        )
+
     runner_up = ranked[1].confidence if len(ranked) > 1 else 0.0
     separation = best.confidence - runner_up
     if separation < min_separation:
@@ -473,8 +534,11 @@ def resolve(
             decision="ambiguous",
             # The dangerous case: high confidence in two different people at
             # once. Naming both in the reason makes the UI's question obvious.
+            # Full names, not display names. "Priya and Priya are too close
+            # to call" is a sentence that explains nothing and reads as a
+            # bug; the whole content of the question is which Priya.
             reason=(
-                f"{best.candidate.display_name} and {ranked[1].candidate.display_name} "
+                f"{best.candidate.label} and {ranked[1].candidate.label} "
                 f"are too close to call ({separation:.2f} apart)"
             ),
         )

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from toktok.config import Settings
+from toktok.core import person_names
 from toktok.core import reminders as reminder_rules
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
@@ -48,6 +51,9 @@ class UserService:
             preferred_language=user.preferred_language,
             email=user.email,
             phone=user.phone,
+            first_name=profile.first_name,
+            last_name=profile.last_name,
+            names_confirmed_at=profile.names_confirmed_at,
             name_variants=list(profile.name_variants),
             platform_role=user.platform_role,
             timezone=user.timezone,
@@ -75,28 +81,85 @@ class UserService:
             preferred_language=user.preferred_language,
         )
 
+    @staticmethod
+    def _rename(
+        profile: Profile, *, first: str, last: str | None, shown: str | None = None
+    ) -> None:
+        """Set both halves, and everything derived from them.
+
+        One place, because three things have to move together and two of them
+        are easy to forget. `display_name` is derived — never assigned from a
+        request — so the label and the halves cannot disagree. And both
+        surfaces stay in `name_variants`, which is what the resolver actually
+        searches: a renamed person whose variants still hold the old name
+        would keep matching it, and one whose full name was never added could
+        not be told apart from their namesake at all.
+
+        Variants the person added by hand are kept. They are the ways their
+        name is really said, and a surname correction is no reason to lose
+        them.
+        """
+        was = [profile.display_name, profile.full_name]
+        profile.first_name = first
+        profile.last_name = last
+        # `shown` only where the halves came out of a split; see the callers.
+        profile.display_name = shown or person_names.display_from(first, last)
+
+        kept = [v for v in profile.name_variants if v not in was]
+        surfaces = [profile.full_name, profile.display_name]
+        for surface in surfaces:
+            if surface and surface not in kept:
+                kept.insert(0, surface)
+        profile.name_variants = kept[:10]
+
     async def update_own(self, user_id: str, changes: UpdateProfileRequest) -> OwnProfile:
         user = await self._load(user_id)
         profile = self._require_profile(user)
 
-        if changes.display_name is not None:
-            previous = profile.display_name
-            profile.display_name = changes.display_name
-            # Keep the display name present in the variants the resolver
-            # searches, without discarding variants the user added by hand.
-            variants = [v for v in profile.name_variants if v != previous]
-            if changes.display_name not in variants:
-                variants.insert(0, changes.display_name)
-            profile.name_variants = variants
+        # The two halves, however they arrived.
+        #
+        # `first_name` is the real field; `display_name` is still accepted
+        # and split, so a client one version behind can rename somebody
+        # rather than 422. One splitting rule, in `person_names`, shared with
+        # registration and with the migration.
+        #
+        # `fields_set` rather than `is not None`, because clearing a last
+        # name is a thing somebody needs to be able to do — a person with one
+        # name, or a migration that cut a nickname in half and called the
+        # second word a surname.
+        sent = changes.model_fields_set
+        if changes.first_name is not None or changes.display_name is not None:
+            if changes.first_name is not None:
+                first = changes.first_name
+                last = changes.last_name if "last_name" in sent else profile.last_name
+                self._rename(profile, first=first, last=last)
+            else:
+                # Split, which is a guess — so the name they asked to be
+                # called stands, and only the halves behind it change. Same
+                # rule as registration and as the migration: a cut at a space
+                # nobody has confirmed does not get to rename anybody.
+                first, last = person_names.split_one_name(changes.display_name)
+                self._rename(profile, first=first, last=last, shown=changes.display_name)
+            # Only when the person themselves sent both halves. Splitting a
+            # `display_name` is another guess, and stamping it as confirmed
+            # would retire the prompt on the strength of the same guess the
+            # prompt exists to check.
+            if changes.first_name is not None and "last_name" in sent:
+                profile.names_confirmed_at = dt.datetime.now(dt.UTC)
 
         if changes.status_text is not None:
             profile.status_text = changes.status_text or None
 
         if changes.name_variants is not None:
             variants = list(changes.name_variants)
-            if profile.display_name not in variants:
-                variants.insert(0, profile.display_name)
-            profile.name_variants = variants
+            # Both surfaces survive an explicit variant list. The display
+            # name always did; the full name has to as well, because it is
+            # the one that tells two people with the same first name apart,
+            # and a variant list that dropped it would quietly undo that.
+            for surface in (profile.full_name, profile.display_name):
+                if surface and surface not in variants:
+                    variants.insert(0, surface)
+            profile.name_variants = variants[:10]
 
         if changes.preferred_language is not None:
             if changes.preferred_language not in self.settings.supported_languages:

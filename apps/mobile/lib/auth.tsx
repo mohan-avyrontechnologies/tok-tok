@@ -70,7 +70,16 @@ interface AuthContextValue {
   signUp: (input: {
     email: string;
     password: string;
-    displayName: string;
+    /**
+     * Both halves, separately.
+     *
+     * The first name is what gets displayed; the full name is what tells two
+     * people with that first name apart. Sending both is also what marks the
+     * account as not needing the one-time "is this right?" prompt — see
+     * `names_confirmed_at`.
+     */
+    firstName: string;
+    lastName: string;
     preferredLanguage: string;
   }) => Promise<void>;
   signOut: () => Promise<void>;
@@ -310,13 +319,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signUp = useCallback<AuthContextValue['signUp']>(
-    async ({ email, password, displayName, preferredLanguage }) => {
+    async ({ email, password, firstName, lastName, preferredLanguage }) => {
       const result = await api
         .POST('/v1/auth/register', {
           body: {
             email,
             password,
-            display_name: displayName,
+            first_name: firstName,
+            last_name: lastName,
             preferred_language: preferredLanguage,
             platform: CLIENT_PLATFORM,
           },

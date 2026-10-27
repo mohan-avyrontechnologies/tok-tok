@@ -136,6 +136,7 @@ class VoiceRoutingService:
                 target_id=contact.contact_user_id,
                 target_type="user",
                 display_name=profile.display_name,
+                full_name=profile.full_name,
                 name_variants=tuple(
                     v for v in [contact.nickname, *(profile.name_variants or [])] if v
                 ),
@@ -203,6 +204,7 @@ class VoiceRoutingService:
                 target_id=profile.user_id,
                 target_type="user",
                 display_name=profile.display_name,
+                full_name=profile.full_name,
                 name_variants=tuple(v for v in (profile.name_variants or []) if v),
                 prior=0.0,
                 from_directory=True,
@@ -259,6 +261,7 @@ class VoiceRoutingService:
                 target_id=profile.user_id,
                 target_type="user",
                 display_name=profile.display_name,
+                full_name=profile.full_name,
                 name_variants=tuple(v for v in (profile.name_variants or []) if v),
                 # No prior: a colleague you have never messaged should be
                 # findable, not assumed.
@@ -523,6 +526,9 @@ class VoiceRoutingService:
                             target_id=s.candidate.target_id,
                             target_type=s.candidate.target_type,
                             display_name=s.candidate.display_name,
+                            # `label`, not `full_name`: a group has no full
+                            # name and must not arrive with a blank one.
+                            full_name=s.candidate.label,
                             confidence=s.confidence,
                             signals=s.signals,
                         )

@@ -90,7 +90,13 @@ async def register(
     issued = await AuthService(db, settings).register(
         email=body.email,
         password=body.password,
-        display_name=body.display_name,
+        # All three set by the schema's validator, whichever shape arrived.
+        # `display_name` is the name as given when the halves came out of a
+        # split, and derived from them when they were typed — see there.
+        first_name=body.first_name or "",
+        last_name=body.last_name,
+        display_name=body.display_name or "",
+        names_confirmed=body.names_are_theirs,
         preferred_language=body.preferred_language,
         phone=body.phone,
         role=body.role.value if body.role else None,

@@ -26,17 +26,19 @@ import { AppLockSettingsPanel } from '@/components/app-lock-settings';
 import { BuildInfo } from '@/components/build-info';
 import { NotificationHealth } from '@/components/notification-health';
 import { PlacesSettings } from '@/components/places-settings';
-import { useAuth } from '@/lib/auth';
+import { useAuth, type CurrentUser } from '@/lib/auth';
 import { useTheme, type as typeScale } from '@/lib/theme';
 
-interface Profile {
-  id: string;
-  display_name: string;
-  status_text: string | null;
-  preferred_language: string;
-  email: string | null;
-  name_variants: string[];
-}
+/**
+ * The server's own shape, not a copy of it.
+ *
+ * This was a hand-written interface listing six of `OwnProfile`'s fields,
+ * reached through `as unknown as Profile` — so it compiled whatever the
+ * server actually returned, and went stale the moment the profile grew a
+ * field. It did: `first_name` and `last_name` arrived and this screen could
+ * not see them, while the cast kept the type-check quiet about it.
+ */
+type Profile = CurrentUser;
 
 export default function ProfileScreen() {
   const theme = useTheme();
@@ -45,7 +47,12 @@ export default function ProfileScreen() {
   const { languages } = useLanguages();
 
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [displayName, setDisplayName] = useState('');
+  // Two halves, not one name. The first is what gets shown; the full name
+  // is what tells this person apart from anybody sharing their first name —
+  // see `core/person_names.py` on the server. `display_name` is derived
+  // there and is not editable here any more.
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [statusText, setStatusText] = useState('');
   const [language, setLanguage] = useState('en-IN');
   const [variants, setVariants] = useState('');
@@ -57,9 +64,10 @@ export default function ProfileScreen() {
     try {
       const { data } = await api.GET('/v1/users/me');
       if (!data) return;
-      const next = data as unknown as Profile;
+      const next = data;
       setProfile(next);
-      setDisplayName(next.display_name);
+      setFirstName(next.first_name);
+      setLastName(next.last_name ?? '');
       setStatusText(next.status_text ?? '');
       setLanguage(next.preferred_language);
       setVariants(next.name_variants.join(', '));
@@ -81,7 +89,11 @@ export default function ProfileScreen() {
     try {
       const { data, error: failure } = await api.PATCH('/v1/users/me', {
         body: {
-          display_name: displayName.trim(),
+          first_name: firstName.trim(),
+          // Null, not omitted, when blank. Omitting means "leave it alone"
+          // on this endpoint, and somebody clearing a surname they do not
+          // have is trying to do the opposite of leaving it alone.
+          last_name: lastName.trim() || null,
           status_text: statusText.trim() || null,
           preferred_language: language,
           name_variants: variants
@@ -94,7 +106,7 @@ export default function ProfileScreen() {
         setError(errorMessage(failure, 'Could not save your profile.'));
         return;
       }
-      const next = data as unknown as Profile;
+      const next = data;
       setProfile(next);
       // Push the parts the rest of the app renders back into the session, so
       // the change is visible without a reload.
@@ -124,7 +136,8 @@ export default function ProfileScreen() {
   }
 
   const dirty =
-    displayName.trim() !== profile.display_name ||
+    firstName.trim() !== profile.first_name ||
+    lastName.trim() !== (profile.last_name ?? '') ||
     statusText.trim() !== (profile.status_text ?? '') ||
     language !== profile.preferred_language ||
     variants !== profile.name_variants.join(', ');
@@ -163,7 +176,20 @@ export default function ProfileScreen() {
           </Animated.View>
 
           <Animated.View entering={FadeInDown.delay(80).duration(380)} style={{ gap: theme.space[5] }}>
-            <Field label="Your name" value={displayName} onChangeText={setDisplayName} />
+            <Field
+              label="First name"
+              value={firstName}
+              onChangeText={setFirstName}
+              autoCapitalize="words"
+            />
+
+            <Field
+              label="Last name"
+              value={lastName}
+              onChangeText={setLastName}
+              placeholder="Leave blank if you only have one name"
+              autoCapitalize="words"
+            />
 
             <Field
               label="Status"

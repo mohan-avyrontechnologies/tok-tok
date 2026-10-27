@@ -3952,10 +3952,14 @@ export interface components {
          *     which day an 11:30 PM deadline belongs to. The reminders API already
          *     splits its buckets here for exactly that reason.
          *
-         *     `suggested` is kept apart from `mine` on purpose. Mine is what somebody is
-         *     on the hook for; a suggestion is something a model proposed and nobody has
-         *     agreed to. Folding them together would make the one list a person uses to
-         *     know their own commitments include a model's guesses.
+         *     `suggested` is always empty now and is kept for the shape. Nothing is
+         *     proposed any more: a task about you is created live, and a task about
+         *     somebody else is created on their list in `suggested` *state* — which
+         *     reaches them in `mine`, as a row reading "From Sharath's recording: …"
+         *     with Accept and "Not mine" on it, and reaches the person whose recording
+         *     it was in `theirs`. Filing those in a side list is what the old bucket
+         *     did, and it is how a question that needs an answer goes a week without
+         *     one.
          */
         ObligationViewsResponse: {
             /** Done */
@@ -3994,10 +3998,19 @@ export interface components {
             display_name: string;
             /** Email */
             email: string | null;
+            /**
+             * First Name
+             * @default
+             */
+            first_name: string;
             /** Id */
             id: string;
+            /** Last Name */
+            last_name?: string | null;
             /** Name Variants */
             name_variants: string[];
+            /** Names Confirmed At */
+            names_confirmed_at?: string | null;
             /**
              * Notify Obligations
              * @default true
@@ -4467,12 +4480,16 @@ export interface components {
             /** Department */
             department?: string | null;
             /** Display Name */
-            display_name: string;
+            display_name?: string | null;
             /**
              * Email
              * Format: email
              */
             email: string;
+            /** First Name */
+            first_name?: string | null;
+            /** Last Name */
+            last_name?: string | null;
             /** Password */
             password: string;
             /** Phone */
@@ -4696,6 +4713,8 @@ export interface components {
             confidence: number;
             /** Display Name */
             display_name: string;
+            /** Full Name */
+            full_name: string;
             /** Signals */
             signals: {
                 [key: string]: number;
@@ -5205,6 +5224,10 @@ export interface components {
             default_recording_language?: string | null;
             /** Display Name */
             display_name?: string | null;
+            /** First Name */
+            first_name?: string | null;
+            /** Last Name */
+            last_name?: string | null;
             /** Name Variants */
             name_variants?: string[] | null;
             /** Notify Obligations */
@@ -5297,8 +5320,17 @@ export interface components {
             display_name: string;
             /** Email */
             email: string | null;
+            /**
+             * First Name
+             * @default
+             */
+            first_name: string;
             /** Id */
             id: string;
+            /** Last Name */
+            last_name?: string | null;
+            /** Names Confirmed At */
+            names_confirmed_at?: string | null;
             /** Phone */
             phone?: string | null;
             /** Platform Role */

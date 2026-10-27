@@ -3495,7 +3495,7 @@
         "type": "object"
       },
       "ObligationViewsResponse": {
-        "description": "Five lists, not seven, and the fifth is new rather than restored.\n\nServer-computed because `today` is a fact about the reader's timezone, and\ntwo clients deciding it independently is two chances to disagree about\nwhich day an 11:30 PM deadline belongs to. The reminders API already\nsplits its buckets here for exactly that reason.\n\n`suggested` is kept apart from `mine` on purpose. Mine is what somebody is\non the hook for; a suggestion is something a model proposed and nobody has\nagreed to. Folding them together would make the one list a person uses to\nknow their own commitments include a model's guesses.",
+        "description": "Five lists, not seven, and the fifth is new rather than restored.\n\nServer-computed because `today` is a fact about the reader's timezone, and\ntwo clients deciding it independently is two chances to disagree about\nwhich day an 11:30 PM deadline belongs to. The reminders API already\nsplits its buckets here for exactly that reason.\n\n`suggested` is always empty now and is kept for the shape. Nothing is\nproposed any more: a task about you is created live, and a task about\nsomebody else is created on their list in `suggested` *state* — which\nreaches them in `mine`, as a row reading \"From Sharath's recording: …\"\nwith Accept and \"Not mine\" on it, and reaches the person whose recording\nit was in `theirs`. Filing those in a side list is what the old bucket\ndid, and it is how a question that needs an answer goes a week without\none.",
         "properties": {
           "done": {
             "items": {
@@ -3615,9 +3615,25 @@
             ],
             "title": "Email"
           },
+          "first_name": {
+            "default": "",
+            "title": "First Name",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
           },
           "name_variants": {
             "items": {
@@ -3625,6 +3641,18 @@
             },
             "title": "Name Variants",
             "type": "array"
+          },
+          "names_confirmed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Names Confirmed At"
           },
           "notify_obligations": {
             "default": true,
@@ -4626,15 +4654,48 @@
             "title": "Department"
           },
           "display_name": {
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Display Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
           },
           "email": {
             "format": "email",
             "title": "Email",
             "type": "string"
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
           },
           "password": {
             "maxLength": 128,
@@ -4683,8 +4744,7 @@
         },
         "required": [
           "email",
-          "password",
-          "display_name"
+          "password"
         ],
         "title": "RegisterRequest",
         "type": "object"
@@ -5180,6 +5240,10 @@
             "title": "Display Name",
             "type": "string"
           },
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
           "signals": {
             "additionalProperties": {
               "type": "number"
@@ -5204,6 +5268,7 @@
           "target_id",
           "target_type",
           "display_name",
+          "full_name",
           "confidence",
           "signals"
         ],
@@ -6484,6 +6549,32 @@
             ],
             "title": "Display Name"
           },
+          "first_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
+          },
           "name_variants": {
             "anyOf": [
               {
@@ -6840,9 +6931,37 @@
             ],
             "title": "Email"
           },
+          "first_name": {
+            "default": "",
+            "title": "First Name",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
+          },
+          "names_confirmed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Names Confirmed At"
           },
           "phone": {
             "anyOf": [

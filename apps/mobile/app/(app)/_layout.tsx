@@ -39,6 +39,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Announcer } from '@/components/announcer';
 import { AppLockGate } from '@/components/app-lock-gate';
+import { ConfirmYourName } from '@/components/confirm-your-name';
 import { FenceWatcher } from '@/components/fence-watcher';
 import { Waveform } from '@/components/brand';
 import { useAppLock } from '@/lib/app-lock-context';
@@ -178,6 +179,12 @@ export default function AppLayout() {
           update — and re-registering is the only repair. Tied to one tab, that
           repair only happened if the person happened to open that tab. */}
       <FenceWatcher />
+      {/* Renders nothing for anybody whose name was typed rather than
+          guessed, which is everybody who signed up after the split. For the
+          accounts the migration cut at a space, it asks once — at launch,
+          because a wrong split does its damage before anybody goes looking
+          for it in Settings. See the component. */}
+      <ConfirmYourName />
       <AppTabs />
     </AppLockGate>
   );

@@ -18,6 +18,13 @@ class RoutingCandidateOut(BaseModel):
     target_id: str
     target_type: Literal["user", "group"]
     display_name: str
+    #: Both halves, which is what a picker has to show.
+    #:
+    #: `display_name` is the first name, so two namesakes arrive here looking
+    #: identical — and this list exists precisely because they could not be
+    #: told apart. Falls back to the display name for a group, and for
+    #: anybody whose last name is not known.
+    full_name: str
     confidence: float
     # Always emitted, so it is required rather than defaulted: a field with
     # a default is optional in the generated client, which would make every

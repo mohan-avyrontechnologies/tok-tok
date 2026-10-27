@@ -590,7 +590,17 @@ class TestTheDirectory:
     async def test_two_colleagues_sharing_a_name_are_not_guessed_between(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
-        """The brief's rule, applied to the directory rather than contacts."""
+        """The brief's rule, applied to the directory rather than contacts.
+
+        And the thing the picker has to *show*, which is what this used to
+        get wrong by accident rather than on purpose. `display_name` is the
+        first name now, so both candidates come back as "Priya" — a question
+        asking which Priya, answering itself with "Priya" and "Priya".
+
+        `full_name` is what distinguishes them and so what the picker renders.
+        Asserted on both fields deliberately: the one that is identical is as
+        much the point as the one that is not.
+        """
         speaker = await register(client, email="speaker@example.com", display_name="Speaker")
         await register(second_device, email="priya.a@example.com", display_name="Priya Sharma")
         await second_device.post(
@@ -609,9 +619,13 @@ class TestTheDirectory:
             json={"transcript": "Tell Priya the release notes are ready", "language": "en-IN"},
         )
         body = routed.json()
-        offered = [c["display_name"] for c in body["targets"][0]["candidates"]]
-        assert "Priya Sharma" in offered and "Priya Nair" in offered
+        shown = [c["full_name"] for c in body["targets"][0]["candidates"]]
+        assert "Priya Sharma" in shown and "Priya Nair" in shown
+        # Both label as the same word, which is why the line above matters.
+        assert {c["display_name"] for c in body["targets"][0]["candidates"]} == {"Priya"}
         assert body["requires_confirmation"] is True
+        # And the sentence explaining the question names them properly too.
+        assert "Priya Sharma" in body["targets"][0]["reason"]
 
 
 class TestWhenTheNameMatchesNobody:

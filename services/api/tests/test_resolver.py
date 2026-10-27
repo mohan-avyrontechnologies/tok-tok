@@ -181,6 +181,125 @@ class TestDecisions:
         assert result.best is not None
         assert result.best.candidate.target_id == "u-meera"
 
+    def test_a_full_name_settles_what_a_first_name_cannot(self) -> None:
+        """The reason a last name is collected at all.
+
+        Two Haris. "Hari" is a coin toss and has to stay one. "Hari Prasad"
+        is an exact hit on one of them and nothing but a sound-alike on the
+        other, and refusing it would be the product declining to hear the
+        disambiguation somebody had just volunteered.
+
+        It needed a rule of its own, because the separation check overruled
+        it: the loser still scores 0.90 for "Hari" being wholly contained in
+        "Hari Prasad" by sound, which puts the gap at 0.10 — under the 0.12
+        bar. So the clearest signal the resolver has was being beaten by the
+        vaguest.
+        """
+        book = [
+            person("u-1", "Hari", "Hari Prasad"),
+            person("u-2", "Hari", "Hari Kumar"),
+        ]
+
+        decisive = resolve("Hari Prasad", book)
+
+        assert decisive.decision == "confident"
+        assert decisive.best is not None
+        assert decisive.best.candidate.target_id == "u-1"
+        assert "exact match" in decisive.reason
+
+    def test_the_bare_first_name_is_still_a_question(self) -> None:
+        # The promise the rule above must not break. Said separately from the
+        # test it belongs to, because this is the assertion that matters if
+        # the exact-match shortcut is ever loosened.
+        book = [
+            person("u-1", "Hari", "Hari Prasad"),
+            person("u-2", "Hari", "Hari Kumar"),
+        ]
+
+        assert resolve("Hari", book).decision == "ambiguous"
+
+    def test_two_exact_matches_are_still_a_question(self) -> None:
+        """Exactly one exact match, or none of this applies.
+
+        Two people who both answer to the words that were said is the
+        genuinely ambiguous case, and an exact-match shortcut that fired on
+        the first of them would be a coin toss with a better reason string.
+        """
+        book = [person("u-1", "Hari", "Hari P"), person("u-2", "Hari", "Hari K")]
+
+        assert resolve("Hari", book).decision == "ambiguous"
+
+    def test_a_near_miss_on_a_full_name_is_not_exact(self) -> None:
+        # One letter out. A typo or a mishearing, and the shortcut must not
+        # treat it as the volunteered disambiguation it nearly is.
+        book = [
+            person("u-1", "Hari", "Hari Prasad"),
+            person("u-2", "Hari", "Hari Kumar"),
+        ]
+
+        assert resolve("Hari Prasadd", book).decision == "ambiguous"
+
+    def test_an_exactly_named_group_is_still_confirmed(self) -> None:
+        # The group rule keeps its last word. One wrong name reaching
+        # everybody is a worse outcome than one extra tap, and an exact match
+        # does not change the blast radius.
+        assert resolve("Developers", BOOK).decision == "ambiguous"
+
+    def test_the_question_names_people_by_their_full_names(self) -> None:
+        """Otherwise the sentence explains nothing.
+
+        `display_name` is the first name now, so "Priya and Priya are too
+        close to call" is what this used to produce — a question that
+        restates the problem and reads as a rendering bug.
+        """
+        book = [
+            Candidate(
+                target_id="u-1",
+                target_type="user",
+                display_name="Priya",
+                full_name="Priya Sharma",
+            ),
+            Candidate(
+                target_id="u-2",
+                target_type="user",
+                display_name="Priya",
+                full_name="Priya Nair",
+            ),
+        ]
+
+        reason = resolve("Priya", book).reason
+
+        assert "Priya Sharma" in reason
+        assert "Priya Nair" in reason
+
+    def test_the_full_name_is_matched_against_without_being_a_variant(self) -> None:
+        # Belt and braces. `name_variants` carries the full name in practice
+        # — registration seeds it and the migration backfills it — but the
+        # column is editable, and a variant list somebody pruned must not be
+        # able to make their own full name unmatchable.
+        book = [
+            Candidate(
+                target_id="u-1",
+                target_type="user",
+                display_name="Hari",
+                full_name="Hari Prasad",
+                name_variants=(),
+            ),
+            Candidate(
+                target_id="u-2",
+                target_type="user",
+                display_name="Hari",
+                full_name="Hari Kumar",
+                name_variants=(),
+            ),
+        ]
+
+        found = resolve("Hari Prasad", book)
+
+        assert found.decision == "confident"
+        assert found.best is not None
+        assert found.best.candidate.target_id == "u-1"
+
     def test_every_decision_carries_a_reason(self) -> None:
         """A misroute has to be explainable afterwards."""
         for spoken in ("Abhilash", "Priya", "Bartholomew", "Developers"):

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from toktok.core.announcements import CATEGORIES
+from toktok.core.person_names import MAX_HALF
 
 DisplayName = Annotated[str, Field(min_length=1, max_length=120)]
 
@@ -34,6 +36,17 @@ class PublicProfile(BaseModel):
 class OwnProfile(PublicProfile):
     email: str | None
     phone: str | None
+    #: The name in the two halves it is stored in, and whether anybody has
+    #: checked them.
+    #:
+    #: `names_confirmed_at` is null for every account whose name was split
+    #: out of a single `display_name` by cutting it at the first space. The
+    #: client asks once while it is null, because that split is a guess and
+    #: the full name is what two people now get told apart by — see
+    #: `core/person_names.py`.
+    first_name: str = ""
+    last_name: str | None = None
+    names_confirmed_at: dt.datetime | None = None
     name_variants: list[str]
     platform_role: str
     # IANA zone. Reminders are the feature that needs it — "tomorrow at
@@ -72,12 +85,30 @@ class OwnProfile(PublicProfile):
     announce_categories: list[str] | None = None
 
 
+#: Half a name, bounded the same way registration bounds it.
+NameHalf = Annotated[str, Field(min_length=1, max_length=MAX_HALF)]
+
+
 class UpdateProfileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Every field optional: a PATCH that sets only the language must not
     # blank out the status text.
+    #: Not settable directly any more — derived from `first_name`.
+    #:
+    #: Kept on the request so a client one version behind can still rename
+    #: somebody: it is split and applied as the two halves. Sending it
+    #: alongside `first_name` is a contradiction, and `first_name` wins.
     display_name: DisplayName | None = None
+    #: The two halves. Send both to answer the one-time "is this right?"
+    #: prompt — doing so is what stamps `names_confirmed_at` and stops the
+    #: asking.
+    #:
+    #: `last_name` is nullable *and* clearable: somebody with one name needs
+    #: a way to say so, and the prompt exists precisely because the migration
+    #: may have invented a surname out of the second half of a nickname.
+    first_name: NameHalf | None = None
+    last_name: NameHalf | None = None
     status_text: Annotated[str, Field(max_length=255)] | None = None
     preferred_language: Annotated[str, Field(min_length=2, max_length=16)] | None = None
     # Alternate spellings the voice resolver should also accept for this
