@@ -1402,6 +1402,7 @@ REMINDER_SCHEMA: dict[str, object] = {
             "type": "string",
             "enum": [
                 "create",
+                "create_task",
                 "list_today",
                 "list_upcoming",
                 "cancel",
@@ -1412,7 +1413,25 @@ REMINDER_SCHEMA: dict[str, object] = {
                 "resume",
                 "unknown",
             ],
-            "description": "What the speaker asked for. 'unknown' when it is not about reminders.",
+            "description": (
+                "What the speaker asked for. Use 'create' when a time or a "
+                "place was given, and 'create_task' when neither was — a "
+                "sentence with no time and no place in it is a complete "
+                "request for a task, not an incomplete request for a "
+                "reminder. 'unknown' when it is not about reminders or "
+                "tasks at all."
+            ),
+        },
+        "date_without_time": {
+            "type": "boolean",
+            "description": (
+                "True when a day was named but no hour was — 'tomorrow', "
+                "'on Friday'. This is the one case that is genuinely "
+                "incomplete: the person gave part of a time, so the missing "
+                "hour is worth asking for. Leave it false when no day was "
+                "named at all, which is a task rather than an unfinished "
+                "reminder."
+            ),
         },
         "title": {
             "type": "string",

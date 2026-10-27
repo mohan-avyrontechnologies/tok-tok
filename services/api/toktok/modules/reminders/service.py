@@ -127,13 +127,26 @@ class ReminderService:
 
         result = await self.llm.extract(
             system=(
-                "You turn a spoken or typed sentence into a reminder. Work out "
-                "what the person wants to be reminded about, and when or where. "
+                "You turn a spoken or typed sentence into a reminder or a "
+                "task. Work out what the person wants to be reminded about, "
+                "and when or where. "
                 "Never invent a time that was not stated — if there is no time, "
                 "set due_at to null. A sentence that names a PLACE instead of a "
                 "time is complete, not incomplete: fill place_text and leave "
-                "needs_clarification false. Only set it true when the sentence "
-                "gives neither a time nor a place. The title must be English and "
+                "needs_clarification false. "
+                # The sentence this whole report was about. The old prompt
+                # said the opposite — "only set it true when the sentence
+                # gives neither a time nor a place" — so "Call the bank"
+                # came back as a question in the model's own words.
+                "A sentence with NEITHER a time nor a place is also complete: "
+                "it is a task. Use action 'create_task', leave due_at null "
+                "and leave needs_clarification false. A task reminds the "
+                "person by itself after a delay they have chosen, so there "
+                "is nothing to ask them for. "
+                "The one genuinely incomplete case is a day with no hour — "
+                "'remind me tomorrow'. Set date_without_time true for that, "
+                "keep action 'create', and set needs_clarification true. "
+                "The title must be English and "
                 "must not contain the time expression or the place. "
                 # The distinction the whole feature turns on, stated here as
                 # well as in the field descriptions, because this is the
@@ -165,6 +178,7 @@ class ReminderService:
         action = data.get("action")
         if action not in (
             "create",
+            "create_task",
             "list_today",
             "list_upcoming",
             "cancel",
@@ -227,12 +241,35 @@ class ReminderService:
         if not place_text and heading_to:
             place_text = heading_to
 
-        # A place is an answer to "when". Without this clause a request that
-        # named a doorway and no clock came back asking for a time, which is
-        # the reported bug on the model path rather than the rule path.
-        needs = bool(data.get("needs_clarification")) or (
-            action == "create" and due_at is None and not place_text
-        )
+        # A request with no time is not an incomplete request, and this is
+        # the line that used to insist otherwise.
+        #
+        # It forced `needs_clarification` true for any `create` with no time
+        # and no place, overriding whatever the model said — so "Call the
+        # bank" came back as a question however the prompt was worded. The
+        # rules parser had already been taught that such a sentence is a
+        # task; this is the model path, which is the one that actually runs
+        # in production, and it had not.
+        #
+        # Normalised here rather than left to the prompt, deliberately. A
+        # prompt is a request: the model will sometimes answer `create` with
+        # a null time because that is what it was told last month, and the
+        # consequence of believing it is silence — the exact failure this
+        # feature exists to remove. So the rule is applied to the answer.
+        #
+        # `date_without_time` is the one case that stays a question. A day
+        # with no hour is part of a time, so the missing half is worth
+        # asking for — and a task would start asking today, which ignores
+        # the one piece of timing they did give.
+        partial_date = bool(data.get("date_without_time"))
+        if action == "create" and due_at is None and not place_text and not partial_date:
+            action = "create_task"
+
+        needs = bool(data.get("needs_clarification")) and action != "create_task"
+        if action == "create" and due_at is None and not place_text and partial_date:
+            # Belt and braces the other way: a day with no hour has to ask,
+            # whether or not the model remembered to say so.
+            needs = True
         snooze_raw = data.get("snooze_minutes")
 
         return rules.ReminderRequest(
