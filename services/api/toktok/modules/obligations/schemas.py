@@ -463,10 +463,6 @@ class ViewItem(BaseModel):
     #: at all. The server knows about every kind of place; the screen should
     #: not have to.
     place_label: str | None = None
-    #: Who asked, as the transcript named them, when it was nobody we could
-    #: resolve to an account. `other_party_name` covers the resolvable case;
-    #: this is what keeps "asked by Amma" from becoming "asked by nobody".
-    asked_by_text: str | None = None
     #: Who it is *for*, in the words that were used, when the product could
     #: not settle which person that is.
     #:
@@ -474,12 +470,11 @@ class ViewItem(BaseModel):
     #: waiting on the reader to say. Null on every ordinary row, which is
     #: nearly all of them.
     #:
-    #: Not to be confused with `asked_by_text` above, which looks like the
-    #: mirror of this and is in fact dead: it has no column behind it and
-    #: nothing has ever set it, so it is always null. The cases are not
-    #: mirrors anyway — knowing that "Amma" asked needs no decision, because
-    #: the task is yours either way, while not knowing which Hari means not
-    #: knowing whose task it is.
+    #: There was an `asked_by_text` here that looked like the mirror of
+    #: this and was dead — no column behind it, never set, always null. It
+    #: has been removed. The cases were not mirrors anyway: knowing that
+    #: "Amma" asked needs no decision, because the task is yours either way,
+    #: while not knowing which Hari means not knowing whose task it is.
     for_text: str | None = None
     #: Whether this appeared because a model was confident, rather than
     #: because somebody made it. Shown on the row — a task nobody remembers

@@ -21,35 +21,21 @@ import { cameFrom, waitingOn } from '../task-provenance';
 
 describe('where a task came from', () => {
   it('names the person and the recording', () => {
-    expect(cameFrom({ other_party_name: 'Sharath', asked_by_text: null, source_kind: 'recording' })).toBe(
+    expect(cameFrom({ other_party_name: 'Sharath', source_kind: 'recording' })).toBe(
       "From Sharath's recording",
     );
   });
 
   it('names a message as a message', () => {
-    expect(cameFrom({ other_party_name: 'Hari', asked_by_text: null, source_kind: 'message' })).toBe(
+    expect(cameFrom({ other_party_name: 'Hari', source_kind: 'message' })).toBe(
       "From Hari's message",
     );
-  });
-
-  it('falls back to the name the transcript used', () => {
-    // "Asked by Amma" with no account to point at. The server keeps this for
-    // exactly this case — see `ViewItem.asked_by_text`.
-    expect(cameFrom({ other_party_name: null, asked_by_text: 'Amma', source_kind: 'recording' })).toBe(
-      "From Amma's recording",
-    );
-  });
-
-  it('prefers the account over the transcript', () => {
-    expect(
-      cameFrom({ other_party_name: 'Sharath', asked_by_text: 'Speaker 2', source_kind: 'recording' }),
-    ).toBe("From Sharath's recording");
   });
 
   it('drops the source when it is one with no good word', () => {
     // `ledger` is a source kind. "From Hari's ledger" is not a sentence
     // anybody would write, so the name alone is the better answer.
-    expect(cameFrom({ other_party_name: 'Hari', asked_by_text: null, source_kind: 'ledger' })).toBe(
+    expect(cameFrom({ other_party_name: 'Hari', source_kind: 'ledger' })).toBe(
       'From Hari',
     );
   });
@@ -57,13 +43,13 @@ describe('where a task came from', () => {
   it('still says something when it knows nobody', () => {
     // Never blank. An empty line where the provenance should be reads as a
     // rendering bug and says nothing about the decision in front of you.
-    expect(cameFrom({ other_party_name: null, asked_by_text: null, source_kind: null })).toBe(
+    expect(cameFrom({ other_party_name: null, source_kind: null })).toBe(
       'Waiting for you to accept',
     );
   });
 
   it('treats whitespace as nothing', () => {
-    expect(cameFrom({ other_party_name: '  ', asked_by_text: null, source_kind: 'recording' })).toBe(
+    expect(cameFrom({ other_party_name: '  ', source_kind: 'recording' })).toBe(
       'Waiting for you to accept',
     );
   });

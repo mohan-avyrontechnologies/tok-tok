@@ -327,6 +327,56 @@ def state_of(raw: str) -> State:
 # --- reminder policy ------------------------------------------------------
 
 
+#: How long an open task stays quiet before it starts asking.
+#:
+#: A task with no time on it and no place attached used to say nothing, ever.
+#: That is the one failure mode a reminder product cannot have: "call the
+#: bank" with no "when" is still a thing somebody wanted to be reminded of,
+#: and silence is the product quietly deciding it was not.
+#:
+#: Four settings rather than a number, because the useful answers are a short
+#: list and a minutes field invites somebody to type 2 and then turn the whole
+#: feature off.
+#:
+#: `None` is "only when I ask" — the old behaviour, kept as a choice because
+#: somebody who works from the list rather than from notifications should be
+#: able to say so, and because an assistant with no off switch gets muted
+#: wholesale.
+OPEN_TASK_CHOICES: dict[str, dt.timedelta | None] = {
+    "immediately": dt.timedelta(0),
+    "after_1h": dt.timedelta(hours=1),
+    "after_4h": dt.timedelta(hours=4),
+    "when_i_ask": None,
+}
+
+#: The default, and it is not "immediately".
+#:
+#: A meeting produces four action items in one go. Immediately means four
+#: notifications while people are still standing up from the table, about work
+#: they have just finished discussing — which is the fastest way to make
+#: somebody turn tasks off altogether. An hour later they are at a desk and
+#: the list is useful.
+#:
+#: "Immediately" is still offered, because for a task typed by hand it is
+#: exactly right: somebody who writes "call the bank" and means now should
+#: not wait an hour to hear about it.
+DEFAULT_OPEN_TASKS = "after_1h"
+
+
+def open_task_delay(choice: str | None) -> dt.timedelta | None:
+    """The chosen delay, or the default for anything unrecognised.
+
+    Coerced rather than refused, like `importance_of`: this arrives from a
+    column that an older deploy may not have written and from a client that
+    may be a version ahead. Falling back to the default keeps an open task
+    audible, which is the failure direction that matters — the alternative
+    reading of an unknown value is silence, and silence is the bug.
+    """
+    if choice in OPEN_TASK_CHOICES:
+        return OPEN_TASK_CHOICES[choice]
+    return OPEN_TASK_CHOICES[DEFAULT_OPEN_TASKS]
+
+
 @dataclass(frozen=True, slots=True)
 class Policy:
     """Every interval in one object, so they can be tuned without a deploy.
@@ -374,6 +424,15 @@ class Policy:
 
     # When a deadline counts as near, which is what moves a row to `due_soon`.
     due_soon_within: dt.timedelta = dt.timedelta(hours=24)
+
+    # How long a task with no time and no place waits before it starts
+    # asking. `None` is "only when I ask". See `OPEN_TASK_CHOICES`.
+    #
+    # The one interval in this object that *is* a user setting, and the
+    # exception is deliberate: everything else here is how insistently the
+    # product chases, which is its own judgement. This is whether it chases
+    # at all, which is the person's.
+    open_task_after: dt.timedelta | None = dt.timedelta(hours=1)
 
     # --- the nag loop -----------------------------------------------------
     #
@@ -491,9 +550,10 @@ def policy_for(
     quiet_hours_enabled: bool,
     quiet_start_hour: int,
     quiet_end_hour: int,
+    open_tasks: str | None = None,
     base: Policy = DEFAULT_POLICY,
 ) -> Policy:
-    """`base`, with this person's quiet window in place of the default one.
+    """`base`, with this person's own two settings in place of the defaults.
 
     Stays here, and stays pure, because `core/` is what makes the policy
     testable without a database — the caller reads three columns off a user row
@@ -506,9 +566,10 @@ def policy_for(
     branch, and there is no second way to spell it that could disagree with
     the first.
     """
+    chosen = replace(base, open_task_after=open_task_delay(open_tasks))
     if not quiet_hours_enabled:
-        return replace(base, quiet_start_hour=0, quiet_end_hour=0)
-    return replace(base, quiet_start_hour=quiet_start_hour, quiet_end_hour=quiet_end_hour)
+        return replace(chosen, quiet_start_hour=0, quiet_end_hour=0)
+    return replace(chosen, quiet_start_hour=quiet_start_hour, quiet_end_hour=quiet_end_hour)
 
 
 def next_nudge_at(
@@ -633,6 +694,16 @@ def schedule_for(
     # Defaulted false so every caller written before time triggers existed
     # keeps the behaviour it had.
     at_deadline: bool = False,
+    # Whether a place is being watched for this task.
+    #
+    # The one thing that may keep a task with no deadline silent. A place
+    # trigger *is* its reminder — "when I am near the chemist" — and starting
+    # a timer alongside it would mean the task went off at a desk an hour
+    # after it was created, about somewhere the person had not been.
+    #
+    # A time trigger needs no such flag: it has a deadline, so it never
+    # reaches the branch this guards.
+    watched_place: bool = False,
 ) -> Schedule:
     """The next thing that should happen to this obligation, if anything.
 
@@ -700,9 +771,36 @@ def schedule_for(
 
     # accepted / promised / due_soon, all of which are about a deadline.
     if deadline_at is None:
-        # An agreement with no "by when" has nothing to remind about, and
-        # inventing one would be inventing the deadline too.
-        return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
+        # No time and no place, which used to mean silence for ever.
+        #
+        # The reasoning was that an agreement with no "by when" has nothing
+        # to remind about, and inventing a deadline would be inventing a fact
+        # about the work. That is right about the deadline and wrong about the
+        # reminder: "call the bank" is a thing somebody asked to be reminded
+        # of, and a product that says nothing has decided on their behalf
+        # that they did not mean it.
+        #
+        # So the delay is not a guessed deadline. Nothing is written to
+        # `deadline_at`, the task never goes "overdue", and it is never
+        # described as due at a time nobody said — it simply starts asking,
+        # and then keeps asking on the ordinary nag interval until it is done
+        # or snoozed.
+        if watched_place:
+            # Its reminder is a doorway, not a clock.
+            return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
+        if policy.open_task_after is None:
+            # "Only when I ask". The one way back to silence, chosen rather
+            # than inherited.
+            return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
+        return Schedule(
+            state=state,
+            # From `created_at`, which every caller passes as the moment the
+            # row reached this state — so accepting a task somebody else
+            # raised starts its hour from the acceptance rather than from a
+            # recording made yesterday.
+            next_reminder_at=created_at + policy.open_task_after,
+            reminder_count=reminder_count,
+        )
 
     upcoming = [
         at for at in deadline_reminders(deadline_at=deadline_at, now=now, policy=policy) if at > now

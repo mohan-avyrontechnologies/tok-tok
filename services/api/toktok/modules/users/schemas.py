@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -73,6 +73,10 @@ class OwnProfile(PublicProfile):
     quiet_end_hour: int = 8
     notify_push: bool = True
     notify_obligations: bool = True
+    #: When a task with no time and no place starts reminding you. Defaulted
+    #: to the server's default so a client one version behind renders
+    #: something true rather than an empty control.
+    open_task_reminders: str = "after_1h"
     # Null means "use preferred_language", which the client should render as
     # the language name rather than as an empty field.
     default_recording_language: str | None = None
@@ -129,6 +133,14 @@ class UpdateProfileRequest(BaseModel):
     quiet_end_hour: Annotated[int, Field(ge=0, le=23)] | None = None
     notify_push: bool | None = None
     notify_obligations: bool | None = None
+    #: When a task with no time and no place starts reminding you.
+    #:
+    #: One of "immediately", "after_1h", "after_4h", "when_i_ask". Refused
+    #: rather than coerced, unlike the read path: a client sending a word
+    #: this server has not heard of has a bug, and answering "saved" to a
+    #: setting that was not saved is how somebody comes to believe they chose
+    #: silence and then gets reminded anyway — or the reverse, which is worse.
+    open_task_reminders: Literal["immediately", "after_1h", "after_4h", "when_i_ask"] | None = None
     # An empty string clears it back to "use my interface language". Null
     # means "leave it alone", which is what every other field here means, so
     # there has to be a way to say the other thing.

@@ -65,6 +65,7 @@ class UserService:
             announce_enabled=user.announce_enabled,
             announce_categories=user.announce_categories,
             notify_obligations=user.notify_obligations,
+            open_task_reminders=user.open_task_reminders,
             default_recording_language=user.default_recording_language,
         )
 
@@ -212,6 +213,14 @@ class UserService:
 
         if changes.notify_obligations is not None:
             user.notify_obligations = changes.notify_obligations
+
+        if changes.open_task_reminders is not None:
+            # Stored as given. The schema's `Literal` already refused
+            # anything else, and the table has the same four values as a
+            # check constraint — so a value reaching here is one of them, and
+            # a bug that got past both should fail on flush rather than be
+            # quietly rewritten.
+            user.open_task_reminders = changes.open_task_reminders
 
         if changes.default_recording_language is not None:
             # Empty string clears it, which is how a client says "go back to

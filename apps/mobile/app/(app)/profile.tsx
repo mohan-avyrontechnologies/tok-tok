@@ -22,6 +22,7 @@ import { Avatar, Button, Field, Screen, Skeleton } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { AlarmSettings } from '@/components/alarm-settings';
 import { AnnouncementSettings } from '@/components/announcement-settings';
+import { OpenTaskSettings } from '@/components/open-task-settings';
 import { AppLockSettingsPanel } from '@/components/app-lock-settings';
 import { BuildInfo } from '@/components/build-info';
 import { NotificationHealth } from '@/components/notification-health';
@@ -234,6 +235,19 @@ export default function ProfileScreen() {
                 an identity detail, and sign-out stays last because it is
                 the one thing on this screen you cannot undo by scrolling
                 back up. */}
+            {/* First of the panels, because it is the one that answers the
+                question people arrive with: why a task said nothing. On the
+                account rather than this phone — it decides whether the
+                server sends anything at all, and two phones disagreeing
+                would mean one of them silently never rang. */}
+            {profile && (
+              <OpenTaskSettings
+                value={profile.open_task_reminders}
+                onChanged={(next) =>
+                  setProfile({ ...profile, open_task_reminders: next })
+                }
+              />
+            )}
             <AnnouncementSettings />
             {/* Next to announcements because both are about sound, and
                 separate because they are different features — somebody

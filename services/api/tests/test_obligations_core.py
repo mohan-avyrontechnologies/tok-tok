@@ -319,10 +319,39 @@ class TestDeadlineReminders:
     def test_a_deadline_already_past_schedules_nothing(self) -> None:
         assert deadline_reminders(deadline_at=NOW - dt.timedelta(hours=1), now=NOW) == []
 
-    def test_an_agreement_with_no_deadline_schedules_nothing(self) -> None:
+    def test_an_agreement_with_no_deadline_still_starts_asking(self) -> None:
+        """This asserted silence, and silence was the bug.
+
+        The reasoning was sound about half of it: a task with no "by when"
+        has no deadline, and inventing one would invent a fact about the
+        work. But it concluded that there was therefore nothing to remind
+        about — and "call the bank" is a thing somebody asked to be reminded
+        of. Saying nothing decided on their behalf that they did not mean it.
+
+        So it is scheduled, from the delay the person chose, and `deadline_at`
+        stays null: a reminder time, not an invented due date. The one way
+        back to silence is choosing it — see
+        `test_an_open_task_is_not_silent.py`.
+        """
         plan = schedule_for(
             state="accepted", created_at=NOW, deadline_at=None, reminder_count=0, now=NOW
         )
+
+        assert plan.next_reminder_at == NOW + dt.timedelta(hours=1)
+
+    def test_a_place_trigger_with_no_deadline_still_schedules_nothing(self) -> None:
+        # The half that was right. A place trigger's reminder is a doorway,
+        # and a timer beside it would fire at a desk about somewhere the
+        # person had not been.
+        plan = schedule_for(
+            state="accepted",
+            created_at=NOW,
+            deadline_at=None,
+            reminder_count=0,
+            now=NOW,
+            watched_place=True,
+        )
+
         assert plan.next_reminder_at is None
 
 

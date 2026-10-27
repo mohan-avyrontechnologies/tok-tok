@@ -42,7 +42,7 @@ from toktok.core import reminders as rules
 from toktok.core import task_triggers as triggers
 from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Obligation, ObligationEvent, Place, Profile, Reminder
+from toktok.db.models import Obligation, ObligationEvent, Place, Profile, Reminder, User
 from toktok.logging import get_logger
 from toktok.modules.contacts.naming import PeopleNaming
 from toktok.modules.obligations.schemas import FenceOut, ViewItem, label_for, passes
@@ -110,6 +110,11 @@ RETRIGGER_WINDOW = dt.timedelta(minutes=2)
 class ObligationService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+        # One policy read per owner per instance. A recording with four
+        # action items calls `create` four times for the same person, and
+        # asking the database the same question four times is the N+1 that
+        # `_prefs_for` exists to avoid on the sweep side.
+        self._policies: dict[str, machine.Policy] = {}
 
     # -- making them ------------------------------------------------------
 
@@ -289,6 +294,11 @@ class ObligationService:
             now=now,
             # "Remind me at six" speaks at six. See `at_deadline`.
             at_deadline=triggers.trigger_of(trigger) == "time",
+            # And a task with neither a time nor a place starts asking after
+            # this person's chosen delay rather than never — see
+            # `machine.OPEN_TASK_CHOICES`.
+            policy=await self._policy_for(owner_id),
+            watched_place=triggers.needs_place(triggers.trigger_of(trigger)),
         )
         obligation.next_reminder_at = plan.next_reminder_at
         self.db.add(obligation)
@@ -375,6 +385,8 @@ class ObligationService:
             reminder_count=0,
             now=now,
             at_deadline=triggers.trigger_of(obligation.trigger) == "time",
+            policy=await self._policy_for(obligation.owner_id),
+            watched_place=triggers.needs_place(triggers.trigger_of(obligation.trigger)),
         )
         obligation.next_reminder_at = plan.next_reminder_at
 
@@ -574,6 +586,8 @@ class ObligationService:
                 reminder_count=0,
                 now=now,
                 at_deadline=triggers.trigger_of(obligation.trigger) == "time",
+                policy=await self._policy_for(obligation.owner_id),
+                watched_place=triggers.needs_place(triggers.trigger_of(obligation.trigger)),
             )
             obligation.reminder_count = 0
             obligation.next_reminder_at = plan.next_reminder_at
@@ -715,6 +729,8 @@ class ObligationService:
                 reminder_count=obligation.reminder_count,
                 now=dt.datetime.now(dt.UTC),
                 at_deadline=triggers.trigger_of(obligation.trigger) == "time",
+                policy=await self._policy_for(obligation.owner_id),
+                watched_place=triggers.needs_place(triggers.trigger_of(obligation.trigger)),
             )
             obligation.next_reminder_at = plan.next_reminder_at
 
@@ -749,6 +765,48 @@ class ObligationService:
         return obligation, await PeopleNaming(self.db).settle_for(
             obligation.for_text, asked_by=obligation.owner_id
         )
+
+    async def _policy_for(self, owner_id: str) -> machine.Policy:
+        """This person's reminder policy, read once per service instance.
+
+        Only two things in `Policy` are theirs: the quiet window, and how long
+        a task with no time and no place waits before it starts asking.
+        Everything else is how insistently the product chases, which is its
+        own judgement and deliberately not a setting.
+
+        Cached per instance because a recording with four action items calls
+        `create` four times for one owner, and reading the same row four times
+        to answer the same question is the N+1 that `_prefs_for` exists to
+        avoid on the sweep side.
+
+        Falls back to the default rather than raising on a missing user. A row
+        whose owner has gone is already broken in a larger way, and resolving
+        it to silence here would hide that.
+        """
+        if owner_id in self._policies:
+            return self._policies[owner_id]
+        row = (
+            await self.db.execute(
+                select(
+                    User.quiet_hours_enabled,
+                    User.quiet_start_hour,
+                    User.quiet_end_hour,
+                    User.open_task_reminders,
+                ).where(User.id == owner_id)
+            )
+        ).first()
+        policy = (
+            machine.policy_for(
+                quiet_hours_enabled=row[0],
+                quiet_start_hour=row[1],
+                quiet_end_hour=row[2],
+                open_tasks=row[3],
+            )
+            if row is not None
+            else machine.DEFAULT_POLICY
+        )
+        self._policies[owner_id] = policy
+        return policy
 
     async def nicknames_for(self, *, user_id: str, people: list[str]) -> dict[str, str]:
         """Pass-through to `PeopleNaming`, so the router needs one dependency."""

@@ -4176,6 +4176,11 @@ export interface components {
              * @default false
              */
             obligations_ui: boolean;
+            /**
+             * Open Task Reminders
+             * @default after_1h
+             */
+            open_task_reminders: string;
             /** Phone */
             phone: string | null;
             /** Platform Role */
@@ -5445,6 +5450,8 @@ export interface components {
             notify_obligations?: boolean | null;
             /** Notify Push */
             notify_push?: boolean | null;
+            /** Open Task Reminders */
+            open_task_reminders?: ("immediately" | "after_1h" | "after_4h" | "when_i_ask") | null;
             /** Preferred Language */
             preferred_language?: string | null;
             /** Quiet End Hour */
@@ -5578,8 +5585,6 @@ export interface components {
          *     halves to exist.
          */
         ViewItem: {
-            /** Asked By Text */
-            asked_by_text?: string | null;
             /**
              * Auto
              * @default false

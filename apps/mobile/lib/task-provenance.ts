@@ -26,19 +26,23 @@ const SOURCES: Record<string, string> = {
  * "From Sharath's recording", or the nearest true thing.
  *
  * Falls back through what the row actually knows rather than inventing a
- * name. `other_party_name` is an account; `asked_by_text` is how "asked by
- * Amma" survives when the transcript named somebody there is no account for;
- * and with neither, it still says the one thing that always holds — that
- * nobody has agreed to this and it is chasing no one.
+ * name: the other party's name when there is an account, and otherwise the
+ * one thing that always holds — that nobody has agreed to this and it is
+ * chasing no one.
+ *
+ * There was an `asked_by_text` in this chain, for "asked by Amma" when the
+ * transcript named somebody with no account. It was a field with no column
+ * behind it that nothing ever set, so the branch reading it could never be
+ * taken; it has been removed from the API and from here.
  *
  * Never returns an empty string. A blank line where the provenance should be
  * is worse than a vague one: it reads as a rendering bug and tells somebody
  * nothing about the decision in front of them.
  */
 export function cameFrom(
-  item: Pick<ViewItem, 'other_party_name' | 'asked_by_text' | 'source_kind'>,
+  item: Pick<ViewItem, 'other_party_name' | 'source_kind'>,
 ): string {
-  const who = item.other_party_name?.trim() || item.asked_by_text?.trim() || null;
+  const who = item.other_party_name?.trim() || null;
   const where = item.source_kind ? SOURCES[item.source_kind] : undefined;
   if (who && where) return `From ${who}'s ${where}`;
   if (who) return `From ${who}`;

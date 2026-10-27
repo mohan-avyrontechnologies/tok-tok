@@ -115,6 +115,23 @@ class User(Base, TimestampMixin):
     notify_obligations: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+    #: When a task with no time and no place starts asking.
+    #:
+    #: One of `obligations.OPEN_TASK_CHOICES`. Such a task used to say nothing
+    #: for ever, which is the one failure a reminder product cannot have:
+    #: "call the bank" with no "when" is still something somebody wanted
+    #: reminding of, and silence decided otherwise on their behalf.
+    #:
+    #: A string rather than a number of minutes. The useful answers are a
+    #: short list, and a minutes field invites somebody to type 2, get
+    #: pestered, and turn the whole feature off.
+    #:
+    #: Read through `obligations.open_task_delay`, which coerces anything
+    #: unrecognised to the default rather than refusing it — an unreadable
+    #: value must not resolve to silence, because silence is the bug.
+    open_task_reminders: Mapped[str] = mapped_column(
+        String(16), default="after_1h", server_default="after_1h", nullable=False
+    )
     # What language a recording's summary comes back in. NULL means "whatever
     # `preferred_language` is", which is today's behaviour — not a second copy
     # of it, because somebody who changes their interface language should not
@@ -143,6 +160,14 @@ class User(Base, TimestampMixin):
         CheckConstraint(
             "email IS NOT NULL OR phone IS NOT NULL",
             name="identity_present",
+        ),
+        # The four, spelled out. `open_task_delay` coerces an unknown value
+        # on read, which protects the application from a stale row; this
+        # protects the row from being written wrong in the first place, so a
+        # typo fails loudly rather than reverting quietly to the default.
+        CheckConstraint(
+            "open_task_reminders IN ('immediately', 'after_1h', 'after_4h', 'when_i_ask')",
+            name="open_task_reminders_known",
         ),
         # Hours, not instants. Checked in the database as well as in the schema
         # because the sweep reads these to decide whether to stay quiet, and a

@@ -3738,6 +3738,11 @@
             "title": "Obligations Ui",
             "type": "boolean"
           },
+          "open_task_reminders": {
+            "default": "after_1h",
+            "title": "Open Task Reminders",
+            "type": "string"
+          },
           "phone": {
             "anyOf": [
               {
@@ -6692,6 +6697,23 @@
             ],
             "title": "Notify Push"
           },
+          "open_task_reminders": {
+            "anyOf": [
+              {
+                "enum": [
+                  "immediately",
+                  "after_1h",
+                  "after_4h",
+                  "when_i_ask"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Task Reminders"
+          },
           "preferred_language": {
             "anyOf": [
               {
@@ -7117,17 +7139,6 @@
       "ViewItem": {
         "description": "One row in one of the five views.\n\nObligations and self-set reminders both become this. A person does not\ncare which table a thing came from — \"call the bank at 4\" and \"B owes me\nthe deck\" belong in the same list, sorted by when they matter — and\nmaking the clients merge two differently-shaped collections is how you\nget two clients that merge them differently.\n\n`source` survives for the things that genuinely differ: only an\nobligation has an event log. Pausing used to be on that list and is not\nany more — item 7, stage 3 — which is one fewer reason for the two\nhalves to exist.",
         "properties": {
-          "asked_by_text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asked By Text"
-          },
           "auto": {
             "default": false,
             "title": "Auto",

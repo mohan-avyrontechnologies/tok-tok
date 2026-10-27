@@ -192,7 +192,12 @@ class TestTheSuggestionsViewIsSeparate:
         from toktok.modules.obligations.schemas import ViewItem
 
         fields = ViewItem.model_fields
-        for needed in ("importance", "trigger", "place_text", "asked_by_text"):
+        # `asked_by_text` was in this list and has been removed: it had no
+        # column behind it and nothing ever set it, so a client reading it
+        # got null on every row for ever. `for_text` is the field that
+        # actually carries a question — which of two people with one name a
+        # task is for.
+        for needed in ("importance", "trigger", "place_text", "for_text"):
             assert needed in fields, needed
 
     def test_the_four_tab_views_are_still_four(self) -> None:

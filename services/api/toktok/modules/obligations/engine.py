@@ -1255,11 +1255,17 @@ class ObligationEngine:
     async def _prefs_for(self, user_ids: set[str]) -> dict[str, Prefs]:
         """One set of preferences per person, from one query.
 
-        Only the quiet window varies per person today. The rest of `Policy` —
-        nudge intervals, lead times, caps — is the product's judgement and is
-        deliberately not a user setting: an assistant whose nagging can be
-        tuned to zero is one that reminds nobody of anything, and that is a
-        decision to make once rather than per account.
+        Two things vary per person: the quiet window, and how long a task
+        with no time and no place waits before it starts asking. The rest of
+        `Policy` — nudge intervals, lead times, caps — is the product's
+        judgement and is deliberately not a user setting: an assistant whose
+        nagging can be tuned to zero is one that reminds nobody of anything,
+        and that is a decision to make once rather than per account.
+
+        The open-task delay is the exception because it is a different kind
+        of question. The intervals are *how insistently* to chase, which is
+        the product's call; this is *whether to chase at all*, which is the
+        person's.
 
         Covers everybody who might be *told*, not just the owners. An
         escalation goes to whoever is waiting, and reading their opt-out after
@@ -1280,6 +1286,10 @@ class ObligationEngine:
                 # afterwards per nudge is the N+1 this method exists to avoid.
                 User.announce_enabled,
                 User.preferred_language,
+                # How long an open task waits before it starts asking. Here
+                # rather than in a second query for the same reason as the
+                # rest: the sweep resolves every recipient once.
+                User.open_task_reminders,
             ).where(User.id.in_(user_ids))
         )
         return {
@@ -1288,12 +1298,13 @@ class ObligationEngine:
                     quiet_hours_enabled=enabled,
                     quiet_start_hour=start,
                     quiet_end_hour=end,
+                    open_tasks=open_tasks,
                 ),
                 notify_obligations=notify,
                 announce_enabled=aloud,
                 language=language,
             )
-            for user_id, enabled, start, end, notify, aloud, language in rows
+            for user_id, enabled, start, end, notify, aloud, language, open_tasks in rows
         }
 
     async def _known_to(self, user_id: str) -> list[str]:
@@ -1412,6 +1423,34 @@ class ObligationEngine:
             ):
                 event = "deadline_approaching"
                 counts["due_soon"] += 1
+            elif (
+                # A task with no time and no place, reaching the moment it
+                # was told to start asking.
+                #
+                # Fired as `triggered` rather than given a branch of its own,
+                # because what has to happen next is exactly what happens
+                # when a doorway or a clock fires: say it once now, then keep
+                # asking on the nag interval until it is done or snoozed.
+                # Same state, same chime, same spoken line — the only thing
+                # that differs is what started it.
+                #
+                # Reached only for a row the sweep already selected, so the
+                # delay has passed by definition: `schedule_for` put
+                # `next_reminder_at` at created-plus-the-chosen-delay, and
+                # `due` is what has come around.
+                deadline is None
+                and triggers.trigger_of(obligation.trigger) == "none"
+                # Once. `("nagging", "triggered")` exists so a second place
+                # crossing can restart a chase; an open task has no second
+                # crossing, and re-triggering would reset the nag count on
+                # every pass — the bug eight migrated reminders were found
+                # in, chased every fifteen minutes for ever.
+                and state != "nagging"
+                and machine.can(state, "triggered")
+                and not _asleep(obligation, now=now)
+            ):
+                event = "triggered"
+                counts["triggered"] += 1
             elif state == "waiting_for_response" and _at_cap(obligation, policy):
                 event = "nudge_cap_reached"
                 counts["gave_up"] += 1
