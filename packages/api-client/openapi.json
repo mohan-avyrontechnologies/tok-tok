@@ -1243,6 +1243,14 @@
       },
       "ContactSummary": {
         "properties": {
+          "aliases": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
           "avatar_url": {
             "anyOf": [
               {
@@ -1256,6 +1264,11 @@
           },
           "display_name": {
             "title": "Display Name",
+            "type": "string"
+          },
+          "full_name": {
+            "default": "",
+            "title": "Full Name",
             "type": "string"
           },
           "interaction_score": {
@@ -2191,6 +2204,42 @@
         "title": "DownloadUrl",
         "type": "object"
       },
+      "EditContactRequest": {
+        "additionalProperties": false,
+        "description": "What you call somebody, and what else you might say.\n\nBoth optional and told apart by `exclude_unset` at the call site, so\nclearing a nickname and leaving it alone are different requests — the\nsame distinction `UpdateObligationRequest` makes about deadlines, for the\nsame reason.",
+        "properties": {
+          "aliases": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 120,
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aliases"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nickname"
+          }
+        },
+        "title": "EditContactRequest",
+        "type": "object"
+      },
       "EditMessageRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2504,6 +2553,26 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HandOverRequest": {
+        "additionalProperties": false,
+        "description": "\"That Hari.\"\n\n`remember` is what stops the product asking twice. Defaulted true because\nthat is nearly always what somebody means by answering — and false is\nthere for the genuine one-off: two Haris, and this particular task is for\nthe one you almost never mean.",
+        "properties": {
+          "remember": {
+            "default": true,
+            "title": "Remember",
+            "type": "boolean"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "HandOverRequest",
         "type": "object"
       },
       "HealthResponse": {
@@ -6247,6 +6316,17 @@
             ],
             "title": "Amount"
           },
+          "counterparty_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Id"
+          },
           "counterparty_name": {
             "anyOf": [
               {
@@ -7076,6 +7156,17 @@
             ],
             "title": "Deadline At"
           },
+          "for_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For Text"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -7346,6 +7437,72 @@
         "title": "CreateGroupRequest",
         "type": "object"
       },
+      "toktok__modules__contacts__router__PersonItCouldBe": {
+        "description": "One of the people a name might have meant.",
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "known_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known As"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "full_name",
+          "confidence"
+        ],
+        "title": "PersonItCouldBe",
+        "type": "object"
+      },
+      "toktok__modules__contacts__router__WhoItCouldBeResponse": {
+        "properties": {
+          "people": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/toktok__modules__contacts__router__PersonItCouldBe"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "said": {
+            "title": "Said",
+            "type": "string"
+          }
+        },
+        "required": [
+          "said",
+          "reason"
+        ],
+        "title": "WhoItCouldBeResponse",
+        "type": "object"
+      },
       "toktok__modules__conversations__group_router__CreateGroupRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7368,6 +7525,73 @@
           "title"
         ],
         "title": "CreateGroupRequest",
+        "type": "object"
+      },
+      "toktok__modules__obligations__schemas__PersonItCouldBe": {
+        "description": "One of the people a shared name might have meant.",
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "known_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known As"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "full_name",
+          "confidence"
+        ],
+        "title": "PersonItCouldBe",
+        "type": "object"
+      },
+      "toktok__modules__obligations__schemas__WhoItCouldBeResponse": {
+        "description": "\"Which Hari?\", with everything needed to answer it.",
+        "properties": {
+          "people": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/toktok__modules__obligations__schemas__PersonItCouldBe"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "said": {
+            "title": "Said",
+            "type": "string"
+          }
+        },
+        "required": [
+          "said",
+          "reason"
+        ],
+        "title": "WhoItCouldBeResponse",
         "type": "object"
       }
     },
@@ -8838,6 +9062,114 @@
           }
         ],
         "summary": "Add someone by their email address",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
+    "/v1/contacts/who": {
+      "get": {
+        "description": "The people a name might mean, from this person's own address book.\n\nDeclared above `POST \"\"` and far above anything parameterised — `/who`\nwould otherwise be a perfectly good contact id as far as the router is\nconcerned. See the note in `modules/obligations/router.py`: that exact\nmistake made place reminders silently stop working for two days.\n\nNot a people search, and the distinction is the privacy one that shapes\nthis whole module. `POST /contacts` matches an email exactly because a\nfuzzy search over every account lets anybody enumerate the user base.\nThis resolves against the people you already share a conversation with,\nwhich is a set you can see anyway.",
+        "operationId": "who_it_could_be_v1_contacts_who_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "said",
+            "required": true,
+            "schema": {
+              "maxLength": 120,
+              "minLength": 1,
+              "title": "Said",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/toktok__modules__contacts__router__WhoItCouldBeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Which of them could this name be",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
+    "/v1/contacts/{contact_user_id}": {
+      "patch": {
+        "description": "Set a nickname, or the other things you might say for this person.\n\nThe only way to answer a genuine namesake. Two people called Hari with no\nsurname on record are an unanswerable question every single time it is\nasked — the product can rank them, and ranking identical names is a coin\ntoss — unless the person who knows them has written down what they call\neach one.\n\nSo this is not a convenience. It is the mechanism, and until now there\nwas no endpoint for it at all: `Contact.nickname` could be set when a\ncontact was first added and never afterwards.\n\nAliases are matched before honorifics are stripped, which is what makes\n\"Hari anna\" work as an answer. `core/resolver.py` normalises away \"anna\"\nwhen comparing two ordinary names — correctly, because it is a term of\naddress — and that is exactly the distinguishing word here. An exact hit\non a surface somebody wrote down wins outright; see `resolve`.",
+        "operationId": "edit_contact_v1_contacts__contact_user_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_user_id",
+            "required": true,
+            "schema": {
+              "title": "Contact User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What you call them",
         "tags": [
           "contacts"
         ]
@@ -12293,6 +12625,110 @@
           }
         ],
         "summary": "No, I did not ask for that",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/who": {
+      "get": {
+        "description": "The people a shared name might have meant, for a row still asking.\n\nResolved now rather than when the row was written, which is the whole\nreason no shortlist is stored. Between the recording and this request\nsomebody may have been added to contacts, given an alias, or had their\nsurname filled in — and any one of those is exactly the thing that turns\nan unanswerable question into an obvious one.",
+        "operationId": "who_it_could_be_v1_obligations__obligation_id__who_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/toktok__modules__obligations__schemas__WhoItCouldBeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Which of them did you mean",
+        "tags": [
+          "obligations"
+        ]
+      },
+      "post": {
+        "description": "Hand the task to the person who was meant.\n\nThis is the tap the whole same-name feature exists for. Before it, the\ntask sits with whoever said the sentence and chases nobody; after it, it\nis on the right person's list as something to accept.\n\nNote what it does *not* do: it does not make the task live on their list.\nPicking the wrong Hari is still possible — these are two people with one\nname — so the hand-over goes through the same consent gate as everything\nelse, and the cost of picking wrong is one tap on \"Not mine\" rather than\na task somebody never agreed to.",
+        "operationId": "hand_over_v1_obligations__obligation_id__who_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandOverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "This is who I meant",
         "tags": [
           "obligations"
         ]

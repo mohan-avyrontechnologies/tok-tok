@@ -27,6 +27,7 @@ from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import LedgerEntry, LedgerPayment, Profile
 from toktok.logging import get_logger
+from toktok.modules.contacts.naming import PeopleNaming
 from toktok.modules.ledger.schemas import Balance, EntryOut, PaymentOut
 
 log = get_logger(__name__)
@@ -192,6 +193,20 @@ class LedgerService:
             if field in fields:
                 text = str(fields[field] or "").strip()
                 setattr(entry, field, text or None)
+        if "counterparty_id" in fields:
+            chosen = str(fields["counterparty_id"] or "") or None
+            if chosen is not None:
+                # Re-derived, never trusted. Otherwise this is an endpoint
+                # that attaches a debt to any account in the organisation on
+                # request — a worse hole than the guessing it exists to
+                # replace, and in the one domain where a wrong row costs the
+                # most.
+                meant = await PeopleNaming(self.db).settle_for(
+                    entry.counterparty_text or "", asked_by=user_id
+                )
+                if chosen not in {one.candidate.target_id for one in meant.shortlist}:
+                    raise ValidationError("That is not one of the people this could be.")
+            entry.counterparty_id = chosen
         if "counterparty_name" in fields:
             name = str(fields["counterparty_name"] or "").strip()[:120]
             if not name and entry.counterparty_id is None:

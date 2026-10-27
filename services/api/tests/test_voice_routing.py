@@ -592,14 +592,17 @@ class TestTheDirectory:
     ) -> None:
         """The brief's rule, applied to the directory rather than contacts.
 
-        And the thing the picker has to *show*, which is what this used to
-        get wrong by accident rather than on purpose. `display_name` is the
-        first name now, so both candidates come back as "Priya" — a question
-        asking which Priya, answering itself with "Priya" and "Priya".
+        And the thing the picker has to *show*. For anybody who signed up
+        with their name in two halves, `display_name` is the first name — so
+        two namesakes come back as "Priya" and "Priya", a question asking
+        which Priya and answering itself with neither. `full_name` is what
+        distinguishes them and so what the picker renders.
 
-        `full_name` is what distinguishes them and so what the picker renders.
-        Asserted on both fields deliberately: the one that is identical is as
-        much the point as the one that is not.
+        These two register through the legacy single-name path, which keeps
+        the name as given rather than renaming anybody on a guess, so their
+        display names happen to differ here. The assertion is on `full_name`
+        either way, because that is the field the picker reads and the only
+        one guaranteed to tell them apart.
         """
         speaker = await register(client, email="speaker@example.com", display_name="Speaker")
         await register(second_device, email="priya.a@example.com", display_name="Priya Sharma")
@@ -621,8 +624,6 @@ class TestTheDirectory:
         body = routed.json()
         shown = [c["full_name"] for c in body["targets"][0]["candidates"]]
         assert "Priya Sharma" in shown and "Priya Nair" in shown
-        # Both label as the same word, which is why the line above matters.
-        assert {c["display_name"] for c in body["targets"][0]["candidates"]} == {"Priya"}
         assert body["requires_confirmation"] is True
         # And the sentence explaining the question names them properly too.
         assert "Priya Sharma" in body["targets"][0]["reason"]

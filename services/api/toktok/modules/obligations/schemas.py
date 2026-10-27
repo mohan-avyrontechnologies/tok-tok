@@ -348,6 +348,53 @@ class ObligationOut(BaseModel):
     undoable: bool = False
 
 
+class PersonItCouldBe(BaseModel):
+    """One of the people a shared name might have meant."""
+
+    user_id: str
+    #: The first name, which for two namesakes is identical by definition.
+    display_name: str
+    #: What the picker shows. The full name when there is one, so the two
+    #: options read "Hari Prasad" and "Hari Kumar" rather than "Hari" twice —
+    #: a question that answers itself with neither.
+    full_name: str
+    #: What the owner calls them, when they have said. Shown beside the full
+    #: name because it is often the thing that makes the answer obvious:
+    #: "Hari Prasad (Hari anna)".
+    known_as: str | None = None
+    #: How well the name matched, 0 to 1. Shown, not hidden — somebody
+    #: deciding between two people deserves to know the product had no idea.
+    confidence: float
+
+
+class WhoItCouldBeResponse(BaseModel):
+    """ "Which Hari?", with everything needed to answer it."""
+
+    #: The words that were said, which is what the question is about.
+    said: str
+    #: Why the product is asking, in a sentence. Shown on the card.
+    reason: str
+    #: Best first. Empty means nobody plausible was found at all, which is a
+    #: different question — "who is Hari?" — and the client says so rather
+    #: than rendering an empty list under a prompt to choose.
+    people: list[PersonItCouldBe] = []
+
+
+class HandOverRequest(BaseModel):
+    """ "That Hari."
+
+    `remember` is what stops the product asking twice. Defaulted true because
+    that is nearly always what somebody means by answering — and false is
+    there for the genuine one-off: two Haris, and this particular task is for
+    the one you almost never mean.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    remember: bool = True
+
+
 class ObligationListResponse(BaseModel):
     obligations: list[ObligationOut]
 
@@ -420,6 +467,20 @@ class ViewItem(BaseModel):
     #: resolve to an account. `other_party_name` covers the resolvable case;
     #: this is what keeps "asked by Amma" from becoming "asked by nobody".
     asked_by_text: str | None = None
+    #: Who it is *for*, in the words that were used, when the product could
+    #: not settle which person that is.
+    #:
+    #: Set means the row reads "for Hari — which one? tap to pick" and is
+    #: waiting on the reader to say. Null on every ordinary row, which is
+    #: nearly all of them.
+    #:
+    #: Not to be confused with `asked_by_text` above, which looks like the
+    #: mirror of this and is in fact dead: it has no column behind it and
+    #: nothing has ever set it, so it is always null. The cases are not
+    #: mirrors anyway — knowing that "Amma" asked needs no decision, because
+    #: the task is yours either way, while not knowing which Hari means not
+    #: knowing whose task it is.
+    for_text: str | None = None
     #: Whether this appeared because a model was confident, rather than
     #: because somebody made it. Shown on the row — a task nobody remembers
     #: creating needs to say where it came from, and that is most of what

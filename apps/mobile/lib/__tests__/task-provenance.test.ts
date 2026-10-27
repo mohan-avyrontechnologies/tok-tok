@@ -118,23 +118,48 @@ describe('what the row offers while it is unanswered', () => {
   });
 
   it('withholds the verbs that assume somebody already agreed', () => {
-    // Done, Snooze, "Not a task" and the place picker are answers to a
-    // different question. The server refuses most of them in this state —
-    // snooze would otherwise *write* a schedule onto a task nobody accepted
-    // — and offering nine buttons where the honest number is two is how a
-    // question stops looking like one.
-    for (const guarded of [
+    /**
+     * Done, Snooze, "Not a task" and the place picker are answers to a
+     * different question. The server refuses most of them in this state —
+     * snooze would otherwise *write* a schedule onto a task nobody accepted
+     * — and offering nine buttons where the honest number is two is how a
+     * question stops looking like one.
+     *
+     * Read as the contents of that branch rather than as text order, which
+     * is what this did: it asserted each label appeared *after*
+     * `mineToAnswer ? (` in the file, and broke the moment a third branch
+     * was added above it for "which Hari?" — for a behaviour that had not
+     * changed at all.
+     */
+    const opens = row.indexOf('mineToAnswer ? (');
+    expect(opens).toBeGreaterThan(-1);
+    const branch = row.slice(opens, row.indexOf(') : (', opens));
+
+    expect(branch).toContain('label="Accept"');
+    expect(branch).toContain('label="Not mine"');
+    for (const withheld of [
       'label="Done"',
       'label="Snooze"',
       'label="Not a task"',
       'label="Change place"',
+      'label="Cancel"',
     ]) {
-      const at = row.indexOf(guarded);
-      expect(at).toBeGreaterThan(-1);
-      // Each one sits in the branch taken when the row is *not* waiting on
-      // this person. `mineToAnswer` is that branch's condition.
-      expect(row.slice(0, at)).toContain('mineToAnswer ? (');
+      expect(branch).not.toContain(withheld);
     }
+  });
+
+  it('asks which one before asking whether it is yours', () => {
+    /**
+     * Three things a `suggested` row can be, and the order matters. A row
+     * that does not know *whose* task it is cannot sensibly ask that person
+     * to accept it — so "which Hari?" is checked first, and the accept
+     * branch is explicitly gated on it not applying.
+     *
+     * Without that gate both questions render on the same row.
+     */
+    expect(row).toContain('unsettled ? (');
+    expect(row).toContain('const unsettled = unanswered && item.for_text != null;');
+    expect(row).toContain('const mineToAnswer = unanswered && !unsettled');
   });
 
   it('does not say "Added:" about a task it did not add to your list', () => {

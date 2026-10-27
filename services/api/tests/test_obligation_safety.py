@@ -676,6 +676,10 @@ class TestWhoWasAsked:
                 "assignee_name": named,
             }
         )
+        # Kept so a caller can assert a row did *not* land on any of them,
+        # which is the whole point of the two ambiguity tests below.
+        self.member_ids = ids
+        self.assigner_id = boss["user"]["id"]
         async with session_scope() as db:
             return await ObligationEngine(db, llm).read_message(sent.json()["id"])
 
@@ -714,12 +718,19 @@ class TestWhoWasAsked:
         )
         assert len(created) == 1
 
-    async def test_two_people_with_the_same_name_produce_nothing(
+    async def test_two_people_with_the_same_name_reach_neither_of_them(
         self, client: Any, second_device: Any
     ) -> None:
         """The most dangerous case in the product: maximum confidence in two
         different people at once. Picking either is how somebody gets nagged
-        about work that was never theirs."""
+        about work that was never theirs.
+
+        That rule is unchanged and is the assertion below. What changed is
+        what happens instead of picking: this used to produce nothing at all,
+        so a commitment somebody made out loud left no trace because two
+        people share a first name. The row now stays with whoever said it and
+        asks which Priya — see `test_which_hari_did_you_mean.py`.
+        """
         created = await self._assign_in_group(
             client,
             second_device,
@@ -729,7 +740,19 @@ class TestWhoWasAsked:
                 ("priya2@example.com", "Priya Reddy", []),
             ],
         )
-        assert created == []
+
+        assert len(created) == 1
+        row = created[0]
+        # Neither Priya. The whole point, and the thing that must never
+        # regress.
+        assert row.owner_id not in set(self.member_ids)
+        # It stays with whoever said it, which is where it can be answered.
+        assert row.owner_id == self.assigner_id
+        # Asking, not assigning: no schedule, no assigner, and the words on
+        # the row so somebody can answer it.
+        assert row.for_text == "Priya"
+        assert row.next_reminder_at is None
+        assert row.assigner_id is None
 
     @pytest.mark.parametrize(
         "named",
@@ -747,16 +770,30 @@ class TestWhoWasAsked:
             "Udhay",
         ],
     )
-    async def test_a_name_nobody_has_produces_nothing(
+    async def test_a_name_nobody_has_reaches_nobody(
         self, client: Any, second_device: Any, named: str
     ) -> None:
+        """Still nobody's, and still nobody is guessed at.
+
+        The row is kept and labelled rather than dropped — "Rahul will send
+        the deck" is a real commitment even when Rahul has no account — but
+        the assertion that matters is unchanged: it does not land on the one
+        person who happened to score highest.
+        """
         created = await self._assign_in_group(
             client,
             second_device,
             named=named,
             members=[("uday@example.com", "Uday Kumar", [])],
         )
-        assert created == []
+
+        assert len(created) == 1
+        row = created[0]
+        assert row.owner_id not in set(self.member_ids)
+        # It stays with whoever said it, which is where it can be answered.
+        assert row.owner_id == self.assigner_id
+        assert row.for_text == named
+        assert row.next_reminder_at is None
 
     async def test_a_direct_chat_needs_no_name_at_all(
         self, client: Any, second_device: Any

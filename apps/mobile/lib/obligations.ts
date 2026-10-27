@@ -120,6 +120,19 @@ export interface ObligationFlow {
    * `retrigger`: a list has one error slot and many rows.
    */
   setImportance: (item: ViewItem, importance: string) => Promise<string | null>;
+  /**
+   * "That Hari." Hands a task to the person a shared name meant.
+   *
+   * The tap the same-name feature exists for. Before it the task sits with
+   * whoever said the sentence and chases nobody; after it, it is on the
+   * right person's list as something for them to accept — picking the wrong
+   * Hari is still possible, so the hand-over goes through the same consent
+   * gate as everything else.
+   *
+   * The answer is remembered, which is what stops the product asking twice.
+   * Returns the reason it failed, or null.
+   */
+  sayWhoItIs: (item: ViewItem, userId: string) => Promise<string | null>;
   /** Clear the Done view. Returns how many went, or null on failure. */
   clearDone: () => Promise<number | null>;
   /** Change when a confirmed task reminds you. See the implementation. */
@@ -341,6 +354,35 @@ export function useObligations(): ObligationFlow {
     [refresh],
   );
 
+  const sayWhoItIs = useCallback(
+    async (item: ViewItem, userId: string): Promise<string | null> => {
+      setError(null);
+      try {
+        const { error } = await api.POST('/v1/obligations/{obligation_id}/who', {
+          params: { path: { obligation_id: item.id } },
+          // Remembered by default, which is what somebody means by
+          // answering. The server defaults it too; sent explicitly so the
+          // behaviour is visible at the call site rather than inherited.
+          body: { user_id: userId, remember: true },
+        });
+        if (error) {
+          // eslint-disable-next-line no-console
+          console.warn(`[tasks] who refused: ${JSON.stringify(error)}`);
+          const why = serverSaid(error, 'That could not be saved.');
+          setError(why);
+          return why;
+        }
+      } catch {
+        const why = 'Could not reach Tok-Tok. Check your connection.';
+        setError(why);
+        return why;
+      }
+      await refresh();
+      return null;
+    },
+    [refresh],
+  );
+
   const retrigger = useCallback(
     async (
       item: ViewItem,
@@ -432,6 +474,7 @@ export function useObligations(): ObligationFlow {
     confirmTask,
     retrigger,
     setImportance,
+    sayWhoItIs,
     clearDone,
     detail,
   };

@@ -32,14 +32,17 @@ from toktok.modules.obligations.schemas import (
     CrossingRequest,
     CrossingResponse,
     FenceListResponse,
+    HandOverRequest,
     ObligationEventOut,
     ObligationListResponse,
     ObligationOut,
     ObligationViewsResponse,
+    PersonItCouldBe,
     ReassignRequest,
     SnoozeRequest,
     UpdateObligationRequest,
     ViewItem,
+    WhoItCouldBeResponse,
     label_for,
 )
 from toktok.modules.obligations.service import ObligationService
@@ -541,6 +544,80 @@ async def delete_obligation(
     """
     obligation = await service.delete(user_id=user_id, obligation_id=obligation_id)
     await _changed(sio, obligation, "deleted", actor_id=user_id)
+    return _out(obligation, user_id)
+
+
+@router.get(
+    "/{obligation_id}/who",
+    response_model=WhoItCouldBeResponse,
+    summary="Which of them did you mean",
+)
+async def who_it_could_be(
+    obligation_id: str,
+    service: ServiceDep,
+    user_id: CurrentUserId,
+) -> WhoItCouldBeResponse:
+    """The people a shared name might have meant, for a row still asking.
+
+    Resolved now rather than when the row was written, which is the whole
+    reason no shortlist is stored. Between the recording and this request
+    somebody may have been added to contacts, given an alias, or had their
+    surname filled in — and any one of those is exactly the thing that turns
+    an unanswerable question into an obvious one.
+    """
+    obligation, meant = await service.who_it_could_be(user_id=user_id, obligation_id=obligation_id)
+    known = await service.nicknames_for(
+        user_id=user_id, people=[one.candidate.target_id for one in meant.shortlist]
+    )
+    return WhoItCouldBeResponse(
+        said=obligation.for_text or meant.said,
+        reason=meant.reason,
+        people=[
+            PersonItCouldBe(
+                user_id=one.candidate.target_id,
+                display_name=one.candidate.display_name,
+                full_name=one.candidate.label,
+                known_as=known.get(one.candidate.target_id),
+                confidence=round(one.confidence, 3),
+            )
+            for one in meant.shortlist
+        ],
+    )
+
+
+@router.post(
+    "/{obligation_id}/who",
+    response_model=ObligationOut,
+    summary="This is who I meant",
+)
+async def hand_over(
+    obligation_id: str,
+    body: HandOverRequest,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> ObligationOut:
+    """Hand the task to the person who was meant.
+
+    This is the tap the whole same-name feature exists for. Before it, the
+    task sits with whoever said the sentence and chases nobody; after it, it
+    is on the right person's list as something to accept.
+
+    Note what it does *not* do: it does not make the task live on their list.
+    Picking the wrong Hari is still possible — these are two people with one
+    name — so the hand-over goes through the same consent gate as everything
+    else, and the cost of picking wrong is one tap on "Not mine" rather than
+    a task somebody never agreed to.
+    """
+    obligation = await service.hand_over(
+        user_id=user_id,
+        obligation_id=obligation_id,
+        to_user_id=body.user_id,
+        remember=body.remember,
+    )
+    # Both of them: the asker's list loses a question, and the new owner's
+    # gains a row. Telling only one leaves the other a refresh behind.
+    await _changed(sio, obligation, "updated", actor_id=user_id)
     return _out(obligation, user_id)
 
 

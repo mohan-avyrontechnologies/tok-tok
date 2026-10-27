@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -23,15 +23,31 @@ from toktok.api.deps import CurrentUserId, DbSession
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
 from toktok.db.models import Contact, Profile, User
+from toktok.modules.contacts.naming import PeopleNaming
 
 router = APIRouter(prefix="/contacts", tags=["contacts"])
 
 
 class ContactSummary(BaseModel):
     user_id: str
+    #: Their own first name.
     display_name: str
+    #: Both halves of their own name. What a picker shows, because two
+    #: namesakes have identical display names by definition.
+    full_name: str = ""
     avatar_url: str | None
+    #: What you call them. A label: one string, shown instead of their own
+    #: name wherever there is room for one.
     nickname: str | None
+    #: The other things you might *say* when you mean them: "Hari anna",
+    #: "Hari from office".
+    #:
+    #: Matching surfaces, not labels, which is why this is a list and
+    #: `nickname` is not. For two people called Hari with no distinguishing
+    #: surname on record, these are the only thing that can ever settle which
+    #: one was meant — the information is not in the shared name, so it has
+    #: to come from the person who knows them both.
+    aliases: list[str] = []
     status_text: str | None
     interaction_score: float
 
@@ -69,12 +85,79 @@ async def list_contacts(db: DbSession, user_id: CurrentUserId) -> ContactListRes
                 user_id=contact.contact_user_id,
                 display_name=profile.display_name,
                 avatar_url=profile.avatar_url,
+                full_name=profile.full_name,
                 nickname=contact.nickname,
+                aliases=list(contact.aliases or []),
                 status_text=profile.status_text,
                 interaction_score=contact.interaction_score,
             )
             for contact, profile in rows
         ]
+    )
+
+
+class PersonItCouldBe(BaseModel):
+    """One of the people a name might have meant."""
+
+    user_id: str
+    display_name: str
+    #: What a picker shows. Two namesakes have identical display names by
+    #: definition, so the full name is the only label that can tell them
+    #: apart.
+    full_name: str
+    known_as: str | None = None
+    confidence: float
+
+
+class WhoItCouldBeResponse(BaseModel):
+    said: str
+    reason: str
+    #: Empty means nobody plausible, which is a different question — "who is
+    #: Hari?" — and the client says so rather than showing an empty list
+    #: under a prompt to choose.
+    people: list[PersonItCouldBe] = []
+
+
+@router.get(
+    "/who",
+    response_model=WhoItCouldBeResponse,
+    summary="Which of them could this name be",
+)
+async def who_it_could_be(
+    db: DbSession,
+    user_id: CurrentUserId,
+    said: Annotated[str, Query(min_length=1, max_length=120)],
+) -> WhoItCouldBeResponse:
+    """The people a name might mean, from this person's own address book.
+
+    Declared above `POST ""` and far above anything parameterised — `/who`
+    would otherwise be a perfectly good contact id as far as the router is
+    concerned. See the note in `modules/obligations/router.py`: that exact
+    mistake made place reminders silently stop working for two days.
+
+    Not a people search, and the distinction is the privacy one that shapes
+    this whole module. `POST /contacts` matches an email exactly because a
+    fuzzy search over every account lets anybody enumerate the user base.
+    This resolves against the people you already share a conversation with,
+    which is a set you can see anyway.
+    """
+    meant = await PeopleNaming(db).settle_for(said, asked_by=user_id)
+    known = await PeopleNaming(db).nicknames_for(
+        owner_id=user_id, people=[one.candidate.target_id for one in meant.shortlist]
+    )
+    return WhoItCouldBeResponse(
+        said=meant.said,
+        reason=meant.reason,
+        people=[
+            PersonItCouldBe(
+                user_id=one.candidate.target_id,
+                display_name=one.candidate.display_name,
+                full_name=one.candidate.label,
+                known_as=known.get(one.candidate.target_id),
+                confidence=round(one.confidence, 3),
+            )
+            for one in meant.shortlist
+        ],
     )
 
 
@@ -120,7 +203,94 @@ async def add_contact(
         user_id=target.id,
         display_name=profile.display_name if profile else "",
         avatar_url=profile.avatar_url if profile else None,
+        full_name=profile.full_name if profile else "",
         nickname=contact.nickname if contact else body.nickname,
+        aliases=list(contact.aliases or []) if contact else [],
         status_text=profile.status_text if profile else None,
         interaction_score=contact.interaction_score if contact else 0.0,
+    )
+
+
+class EditContactRequest(BaseModel):
+    """What you call somebody, and what else you might say.
+
+    Both optional and told apart by `exclude_unset` at the call site, so
+    clearing a nickname and leaving it alone are different requests — the
+    same distinction `UpdateObligationRequest` makes about deadlines, for the
+    same reason.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    nickname: Annotated[str, Field(max_length=120)] | None = None
+    #: Capped at eight, which is generous for the job. Every alias is another
+    #: surface the resolver compares against, and a list long enough to
+    #: contain a common first name twice would make this person match
+    #: *everything* — turning a tool for settling ambiguity into a source of
+    #: it.
+    aliases: Annotated[list[Annotated[str, Field(max_length=120)]], Field(max_length=8)] | None = (
+        None
+    )
+
+
+@router.patch(
+    "/{contact_user_id}",
+    response_model=ContactSummary,
+    summary="What you call them",
+)
+async def edit_contact(
+    contact_user_id: str,
+    body: EditContactRequest,
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> ContactSummary:
+    """Set a nickname, or the other things you might say for this person.
+
+    The only way to answer a genuine namesake. Two people called Hari with no
+    surname on record are an unanswerable question every single time it is
+    asked — the product can rank them, and ranking identical names is a coin
+    toss — unless the person who knows them has written down what they call
+    each one.
+
+    So this is not a convenience. It is the mechanism, and until now there
+    was no endpoint for it at all: `Contact.nickname` could be set when a
+    contact was first added and never afterwards.
+
+    Aliases are matched before honorifics are stripped, which is what makes
+    "Hari anna" work as an answer. `core/resolver.py` normalises away "anna"
+    when comparing two ordinary names — correctly, because it is a term of
+    address — and that is exactly the distinguishing word here. An exact hit
+    on a surface somebody wrote down wins outright; see `resolve`.
+    """
+    contact = await db.scalar(
+        select(Contact).where(
+            Contact.owner_id == user_id, Contact.contact_user_id == contact_user_id
+        )
+    )
+    if contact is None:
+        raise NotFoundError("They are not in your contacts.")
+
+    fields = body.model_dump(exclude_unset=True)
+    if "nickname" in fields:
+        cleaned = (body.nickname or "").strip()
+        contact.nickname = cleaned or None
+    if "aliases" in fields:
+        # Deduped, blanks dropped, order kept. Order is not meaningless: it
+        # is the order the person typed them, which is the order they will
+        # look for them in.
+        contact.aliases = list(
+            dict.fromkeys(alias.strip() for alias in (body.aliases or []) if alias.strip())
+        )
+    await db.flush()
+
+    profile = await db.scalar(select(Profile).where(Profile.user_id == contact_user_id))
+    return ContactSummary(
+        user_id=contact_user_id,
+        display_name=profile.display_name if profile else "",
+        full_name=profile.full_name if profile else "",
+        avatar_url=profile.avatar_url if profile else None,
+        nickname=contact.nickname,
+        aliases=list(contact.aliases or []),
+        status_text=profile.status_text if profile else None,
+        interaction_score=contact.interaction_score,
     )

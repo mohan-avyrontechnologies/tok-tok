@@ -163,6 +163,26 @@ def normalise(text: str) -> str:
     return " ".join(without if without else words)
 
 
+def verbatim(text: str) -> str:
+    """Casefolded and whitespace-collapsed, and *nothing else*.
+
+    The counterpart to `normalise`, for the one comparison normalising would
+    ruin. `normalise` strips honorifics — "anna", "garu", "ji" — which is
+    right when comparing two ordinary names, because they are terms of
+    address rather than parts of a name.
+
+    It is exactly wrong when the honorific *is* the distinguishing word.
+    Somebody with two Haris in their contacts writes "Hari anna" against one
+    of them precisely because that is what they call him; normalised, that
+    alias becomes "hari" and matches both, so the one thing capable of
+    answering the question becomes another way of asking it.
+
+    So an alias somebody typed is compared as typed. Punctuation is left in
+    too: there is no honorific list to apply and no reason to guess.
+    """
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def latinise(text: str) -> str:
     """A Latin approximation, so scripts can be compared at all.
 
@@ -485,6 +505,38 @@ def resolve(
             ranked=ranked,
             decision="unresolved",
             reason=f"closest match scored {best.confidence:.2f}, below {min_confidence:.2f}",
+        )
+
+    # Said word for word, and only one person answers to it.
+    #
+    # Checked before everything, because this is the case where somebody has
+    # already answered the question the resolver is about to ask. "Hari anna"
+    # is not a near-miss on two Haris — it is one of them, named with the
+    # word that tells them apart.
+    #
+    # It has to be verbatim. The normalised comparison below strips "anna" as
+    # a term of address, correctly for ordinary names and fatally here: both
+    # candidates then match "hari" exactly, two exacts means ambiguous, and
+    # the alias achieves nothing. See `verbatim`.
+    #
+    # Still exactly one, and still only a `user`. Two people who both answer
+    # to the words that were said is the genuinely ambiguous case, and a
+    # group keeps its confirmation however it was named.
+    said_exactly = verbatim(spoken)
+    answers_to = [
+        one
+        for one in scored
+        if any(verbatim(surface) == said_exactly for surface in one.candidate.surfaces())
+    ]
+    if len(answers_to) == 1 and answers_to[0].candidate.target_type == "user":
+        return Resolution(
+            spoken=spoken,
+            # The winner first, whatever it scored. A verbatim alias can
+            # score below a namesake on the fuzzy signals — that is the
+            # whole situation — and `best` has to be the person named.
+            ranked=(answers_to[0], *(one for one in ranked if one is not answers_to[0])),
+            decision="confident",
+            reason=f'"{spoken.strip()}" is what one person is called, and only one',
         )
 
     # One exact match beats a crowd of sound-alikes.

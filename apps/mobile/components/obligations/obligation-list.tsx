@@ -18,6 +18,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { RemindWhere } from '@/components/obligations/remind-where';
+import { WhichOne } from '@/components/obligations/which-one';
 import { usePlaces, type PlacesFlow } from '@/lib/places';
 import {
   deadlineLabel,
@@ -185,8 +186,16 @@ function ObligationRow({
   // landed on has an answer to give, and the one whose words caused it has
   // something to take back.
   const unanswered = item.state === 'suggested';
-  const mineToAnswer = unanswered && item.role === 'mine';
-  const waitingOnThem = unanswered && item.role !== 'mine';
+  // A third thing a `suggested` row can be: not "whose is this, do you
+  // accept" but "which of the two people with that name did you mean".
+  //
+  // Told apart by `for_text`, and it has to come first everywhere below —
+  // a row that does not know *whose* it is cannot sensibly ask that person
+  // to accept it, and the two questions would otherwise both render.
+  const [whoOpen, setWhoOpen] = useState(false);
+  const unsettled = unanswered && item.for_text != null;
+  const mineToAnswer = unanswered && !unsettled && item.role === 'mine';
+  const waitingOnThem = unanswered && !unsettled && item.role !== 'mine';
 
   // Terminal rows are history. Offering "Done" on something already done is
   // a button that cannot do anything, and Done is the view most of these
@@ -217,6 +226,12 @@ function ObligationRow({
           which is what it is. */}
       {mineToAnswer && (
         <Text style={[typeScale.label, { color: theme.color.accent }]}>{cameFrom(item)}</Text>
+      )}
+      {/* Above the task, like the provenance line and for the same reason:
+          "Send the deck" reads as something you agreed to until the line
+          above it says it is a question. */}
+      {unsettled && item.source === 'obligation' && (
+        <WhichOne item={item} flow={flow} opened={whoOpen} onOpenedChange={setWhoOpen} />
       )}
       {/* The same row from the other side. Sharath needs to know it has not
           been answered, because he is the only one who can take it back and
@@ -318,7 +333,19 @@ function ObligationRow({
             question, and the server refuses most of them in this state
             anyway. Offering nine buttons where the honest number is two is
             how a question stops looking like a question. */}
-        {mineToAnswer ? (
+        {unsettled ? (
+          /* Pick, or throw it away. Nothing else applies to a row that does
+             not know whose task it is: Done and Snooze are answers about
+             work somebody owes, and nobody owes this yet. "Not a task" is
+             kept, because "the agent misheard" is a perfectly good answer to
+             a question about a name it misheard. */
+          <>
+            <RowAction label="Pick who" onPress={() => setWhoOpen((shown) => !shown)} />
+            {item.undoable && <RowAction label="Undo" onPress={() => void onAct('undo')} />}
+            <RowAction label="Not a task" onPress={() => void onAct('dismiss')} />
+            <RowAction label="Delete" onPress={() => void onAct('delete')} />
+          </>
+        ) : mineToAnswer ? (
           <>
             <RowAction label="Accept" onPress={() => void onAct('accept')} />
             {/* "Not mine" and not "Not a task": this one says a person read

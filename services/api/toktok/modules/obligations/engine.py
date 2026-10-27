@@ -48,7 +48,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from toktok.config import Settings
-from toktok.core import autonomy, money, resolver
+from toktok.core import autonomy, money, who_was_meant
 from toktok.core import obligations as machine
 from toktok.core import reminders as reminder_rules
 from toktok.core import speakers as voices_of
@@ -68,6 +68,7 @@ from toktok.db.models import (
 )
 from toktok.logging import get_logger
 from toktok.modules.assist.service import assist_is_on
+from toktok.modules.contacts.naming import PeopleNaming
 from toktok.modules.ledger.service import LedgerService
 from toktok.modules.obligations.schemas import (
     EXTRACTION_SCHEMA,
@@ -210,6 +211,27 @@ class Reattribution:
 
     moved: list[Moved]
     left_alone: int
+
+
+@dataclass(frozen=True, slots=True)
+class Attribution:
+    """Whose task an action item is, as far as the evidence goes.
+
+    `for_text` is the interesting field. It is set when the item names
+    somebody the product could not settle on — two Haris, or nobody called
+    Hari — and it means the row stays with whoever recorded it while asking
+    which one. `owner_id` is then the recorder, and `assigner_id` is null,
+    because nobody has been assigned anything yet.
+
+    That last part is load-bearing rather than tidy: `ObligationService.create`
+    reads `assigner_id` to decide whether a row needs somebody's consent
+    before it can chase them, and a row that is still a question about *who*
+    must not already be waiting on an answer from them.
+    """
+
+    owner_id: str
+    assigner_id: str | None
+    for_text: str | None = None
 
 
 class ObligationEngine:
@@ -534,21 +556,56 @@ class ObligationEngine:
         if not task:
             return None
 
+        #: Who it is for, when that could not be settled to a person. Set
+        #: only in the branch below.
+        for_text: str | None = None
         if kind == "promise":
             # The speaker committed themselves. There is no assigner, and the
             # other party — if there is exactly one — is who is waiting.
             owner_id = message.sender_id or ""
             assigner_id = None
         else:
-            owner_id = await self._assignee(
+            meant = await self._assignee(
                 conversation, message, _text_or_none(data.get("assignee_name"))
             )
-            assigner_id = message.sender_id
-            if not owner_id:
-                # An unresolved name produces nothing. See the service
-                # docstring: a row owned by "Speaker 2" is worse than no row.
-                log.info("obligation.unresolved_assignee", message_id=message.id)
+            if meant.settled:
+                owner_id = meant.user_id or ""
+                assigner_id = message.sender_id
+            elif not meant.said:
+                # Nobody was named at all, which is not the same question.
+                #
+                # "Please get this done by 11" in a group assigns somebody
+                # unnamed, and there is nothing to ask about: a "which one?"
+                # card needs a name to be asking *about*. Keeping it would
+                # put a task the sender never promised onto the sender's own
+                # list, silently, which is the failure the whole feature is
+                # written to avoid — just pointed at a different person.
+                log.info("obligation.nobody_named", message_id=message.id)
                 return None
+            else:
+                # Two people with that name, or nobody with it. The task
+                # stays with whoever said it, labelled "for Hari — which
+                # one?", and hands over when they pick.
+                #
+                # This used to return `None`, so a commitment somebody made
+                # out loud left no trace at all because a name was shared.
+                # Nothing is guessed either: the better-scoring Hari is a
+                # coin toss, and the cost of losing it lands on whichever of
+                # them it was not.
+                #
+                # No assigner, because nobody has been assigned anything yet.
+                # That matters beyond tidiness — `create` reads `assigner_id`
+                # to decide whether a row needs somebody's consent, and a row
+                # that is still a question about *who* must not already be
+                # waiting on them.
+                owner_id = message.sender_id or ""
+                assigner_id = None
+                for_text = meant.said or _text_or_none(data.get("assignee_name"))
+                log.info(
+                    "obligation.who_is_unsettled",
+                    message_id=message.id,
+                    shortlisted=len(meant.shortlist),
+                )
 
         deadline = _parse(data.get("deadline_at"), zone=zone)
         return await self.service.create(
@@ -579,18 +636,24 @@ class ObligationEngine:
             # person's Accept, which `create` decides from `assigner_id` —
             # set, three lines up, to the sender for exactly those two kinds.
             auto=True,
+            for_text=for_text,
             now=now,
         )
 
     async def _assignee(
         self, conversation: Conversation, message: Message, named: str | None
-    ) -> str:
-        """Who was asked, or "" when that cannot be established.
+    ) -> who_was_meant.Meant:
+        """Who was asked, or why that is still a question.
 
-        In a direct chat the answer is structural — there is exactly one other
-        person — and a name is not needed. In a group it is needed, matched
-        against the display names of the people actually in the room. Nothing
-        is guessed from a partial match or a role.
+        In a direct chat the answer is structural — there is exactly one
+        other person — and a name is not needed. That is the strongest
+        contextual signal the product has, and it is why a name said in a
+        direct chat almost never needs asking about.
+
+        In a group it is matched against the people actually in the room,
+        which is the same signal in a weaker form. When two of them share a
+        name, this says so rather than picking: the caller keeps the task and
+        asks which one.
         """
         members = list(
             await self.db.scalars(
@@ -600,14 +663,28 @@ class ObligationEngine:
             )
         )
         others = [m for m in members if m != message.sender_id]
-        if conversation.type == "direct":
-            return others[0] if len(others) == 1 else ""
-        if not named:
-            return ""
-        return await self._by_name(named, among=others)
+        said = (named or "").strip()
+        if conversation.type == "direct" and len(others) == 1:
+            # Structural, and it does not matter what name was said — there
+            # is one other person in the room and they are who "you" means.
+            return who_was_meant.Meant(
+                said=said, user_id=others[0], reason="the only other person in this chat"
+            )
+        if not said:
+            return who_was_meant.Meant(said="", user_id=None, reason="nobody was named")
+        return await self._who_was_meant(said, among=others, asked_by=message.sender_id or "")
 
-    async def _by_name(self, named: str, *, among: list[str]) -> str:
-        """Match a written name to one of these people, or give up.
+    async def _who_was_meant(
+        self, named: str, *, among: list[str], asked_by: str
+    ) -> who_was_meant.Meant:
+        """Match a written name to one of these people, or say why not.
+
+        Returns the whole answer rather than the winner. This was
+        `_by_name -> str`, which gave `""` for three different situations —
+        two Haris, nobody called Hari, and a match too weak to use — and the
+        callers could do nothing but drop the row. Which is how a commitment
+        somebody said out loud came to leave no trace because a name was
+        ambiguous.
 
         Through `core/resolver.py`, which is the same five-signal matcher voice
         routing uses — exact, phonetic across scripts, trigram overlap, and the
@@ -621,11 +698,14 @@ class ObligationEngine:
         so the strongest matcher in the codebase was sitting unused next to the
         weakest one.
 
-        Two differences from voice routing, both deliberate.
+        What a name is matched against — full names, nicknames, the asker's
+        own aliases, and how much they talk to each candidate — is
+        `PeopleNaming.candidates`, shared with the picker that answers this
+        question afterwards. The order those signals are consulted in is
+        `core/who_was_meant.py`.
 
-        **`name_variants` are included.** They are the spellings a person has
-        said they answer to, and they are the single biggest lever on
-        proper-name accuracy — the whole reason the field exists.
+        **The auto-send bar is deliberately not applied**, and that is the
+        one difference from voice routing worth repeating here.
 
         **The auto-send bar is deliberately not applied.** `resolve` refuses a
         lone good-but-not-certain match at 0.82, because voice routing's next
@@ -636,12 +716,12 @@ class ObligationEngine:
         `auto_send_confidence` is lowered to `MIN_CONFIDENCE`, which collapses
         that one branch and leaves every other refusal exactly where it was.
 
-        What still refuses, and must keep refusing:
+        What still refuses to *decide*, and must keep refusing:
 
-        * **Two people with the same name.** The separation check is untouched,
-          so two Priyas in a group produce `ambiguous` and no row — maximum
-          confidence in two different people at once is the most dangerous
-          state this matcher can be in.
+        * **Two people with the same name.** Maximum confidence in two
+          different people at once is the most dangerous state this matcher
+          can be in. It no longer costs the row, though — the task stays with
+          whoever was speaking and asks which one.
         * **A name nobody has.** "Rahul", "Speaker 2", "the team" all score 0
           and come back `unresolved`.
         * **A weak match.** Below 0.55 is still nothing.
@@ -653,50 +733,21 @@ class ObligationEngine:
         metaphone, and that is a resolver limitation rather than a bar to
         lower, because 0.18 is indistinguishable from noise.
         """
-        if not among:
-            return ""
+        spoken = (named or "").strip()
+        if not spoken or not among:
+            return who_was_meant.Meant(said=spoken, user_id=None, reason="nobody to match against")
 
-        spoken = named.strip()
-        if not spoken:
-            return ""
-
-        rows = await self.db.execute(
-            select(Profile.user_id, Profile.display_name, Profile.name_variants).where(
-                Profile.user_id.in_(among)
-            )
-        )
-        candidates = [
-            resolver.Candidate(
-                target_id=user_id,
-                target_type="user",
-                display_name=display or "",
-                name_variants=tuple(variants or ()),
-            )
-            for user_id, display, variants in rows
-            if display
-        ]
-        if not candidates:
-            return ""
-
-        resolution = resolver.resolve(
-            spoken,
-            candidates,
-            # See the docstring: nothing is sent, so the bar that exists to
-            # protect an unprompted send is the wrong one. Every other refusal
-            # — separation, minimum confidence — is left as it is.
-            auto_send_confidence=resolver.MIN_CONFIDENCE,
-        )
-        if resolution.decision != "confident" or resolution.best is None:
+        meant = await PeopleNaming(self.db).settle(spoken, among=among, asked_by=asked_by)
+        if not meant.settled:
             # Logged without the name: a message body is somebody's
             # conversation, and a name is the most identifying part of it.
             log.info(
                 "obligation.name_unresolved",
-                decision=resolution.decision,
-                candidates=len(candidates),
-                confidence=round(resolution.best.confidence, 3) if resolution.best else 0.0,
+                among=len(among),
+                shortlisted=len(meant.shortlist),
+                nobody=meant.nobody_matched,
             )
-            return ""
-        return resolution.best.candidate.target_id
+        return meant
 
     # -- recordings -------------------------------------------------------
 
@@ -707,8 +758,14 @@ class ObligationEngine:
         recording: Recording,
         voices: dict[str, voices_of.Voice],
         candidates: list[str],
-    ) -> tuple[str, str | None]:
-        """Whose action item this is: `(owner_id, assigner_id)`.
+    ) -> Attribution:
+        """Whose action item this is, and who it is *for* when that is unclear.
+
+        Returned as a record rather than the `(owner_id, assigner_id)` tuple
+        this was, because there is a third answer now: a name that matched
+        two people, or nobody. That used to collapse into "the recorder's own
+        task", silently — "Hari will send the deck" read back as something
+        you owed, with nothing on the row to say a name had gone unmatched.
 
         Four sources of evidence, strongest first, and the order is the whole
         of the design.
@@ -744,17 +801,17 @@ class ObligationEngine:
         voice = voices_of.resolve(said, voices)
         if voice is not None:
             if voice.user_id and voice.user_id != recording.owner_id:
-                return voice.user_id, recording.owner_id
+                return Attribution(voice.user_id, recording.owner_id)
             # Either the owner's own voice, or a named person with no account.
-            return recording.owner_id, None
+            return Attribution(recording.owner_id, None)
 
         if item.get("for_me") is True:
-            return recording.owner_id, None
+            return Attribution(recording.owner_id, None)
 
         if said and said.strip():
-            matched = await self._by_name(said, among=candidates)
-            if matched:
-                return matched, recording.owner_id
+            meant = await self._who_was_meant(said, among=candidates, asked_by=recording.owner_id)
+            if meant.settled:
+                return Attribution(meant.user_id or "", recording.owner_id)
             if not _is_self(said):
                 # Somebody else took this on and we cannot say who. Worth a
                 # line: it is the measure of how much the speaker map is
@@ -764,8 +821,22 @@ class ObligationEngine:
                     recording_id=recording.id,
                     name_length=len(said),
                     identified=bool(voices),
+                    shortlisted=len(meant.shortlist),
                 )
-        return recording.owner_id, None
+                # Kept with the recorder, and labelled with who it is for.
+                #
+                # It used to become the recorder's own task silently, which
+                # is a quiet way of being wrong: "Hari will send the deck"
+                # read back as something *you* owe, with nothing on the row
+                # to say a name had gone unmatched. Now the row says "for
+                # Hari — which one?" and hands over when picked.
+                #
+                # No assigner. Nobody has been assigned anything yet, and
+                # `create` reads `assigner_id` to decide whether a row is
+                # waiting on somebody's consent — a row still asking *who*
+                # must not already be waiting on them.
+                return Attribution(recording.owner_id, None, for_text=said.strip()[:120])
+        return Attribution(recording.owner_id, None)
 
     async def read_recording(self, recording_id: str) -> list[Obligation]:
         """The action items of a meeting, as tracked obligations.
@@ -806,7 +877,7 @@ class ObligationEngine:
             task = str(item.get("what") or "").strip()
             if not task:
                 continue
-            owner_id, assigner_id = await self._attribute(
+            whose = await self._attribute(
                 item, recording=recording, voices=voices, candidates=candidates
             )
             importance = str(item.get("importance") or "normal")
@@ -823,9 +894,12 @@ class ObligationEngine:
             # higher bar between "recorded" and "acted on" — see
             # `core/autonomy.py`, including what was given up with it.
             obligation = await self.service.create(
-                kind="assignment" if assigner_id else "promise",
-                owner_id=owner_id,
-                assigner_id=assigner_id,
+                kind="assignment" if whose.assigner_id else "promise",
+                owner_id=whose.owner_id,
+                assigner_id=whose.assigner_id,
+                # The name it could not settle, when there was one. Null
+                # otherwise, which is every ordinary row.
+                for_text=whose.for_text,
                 task=task,
                 source_kind="recording",
                 source_id=recording_id,
@@ -925,14 +999,30 @@ class ObligationEngine:
                 continue
 
             named = str(item.get("who") or "").strip()
-            matched = await self._by_name(named, among=candidates) if named else ""
+            # Never assigned to either, when two people answer to the name.
+            #
+            # A ledger entry linked to the wrong account is the worst of the
+            # three things a shared name can spoil: it nets into a balance,
+            # and a balance quietly says somebody owes money they do not. So
+            # an unsettled name leaves `counterparty_id` null and keeps the
+            # words — the entry still reads "Hari", still shows in the
+            # ledger, still chases — and the row offers the pick.
+            #
+            # Safe by construction further down: `LedgerService` keys
+            # balances on `name:Hari` rather than an account when there is no
+            # id, so an unlinked entry cannot net against a linked one.
+            meant = (
+                await self._who_was_meant(named, among=candidates, asked_by=recording.owner_id)
+                if named
+                else None
+            )
             try:
                 entry = await ledger.create(
                     owner_id=recording.owner_id,
                     direction=str(item.get("direction") or ""),
                     amount=item.get("amount"),
                     currency=item.get("currency") or "INR",
-                    counterparty_id=matched or None,
+                    counterparty_id=meant.user_id if meant else None,
                     # The name as said, always — it is what the row reads as,
                     # and most counterparties are not accounts.
                     counterparty_name=named or None,
@@ -1067,10 +1157,26 @@ class ObligationEngine:
                 continue
             row = found[0]
 
-            owner_id, assigner_id = await self._attribute(
+            whose = await self._attribute(
                 item, recording=recording, voices=voices, candidates=candidates
             )
+            owner_id, assigner_id = whose.owner_id, whose.assigner_id
             if owner_id == row.owner_id:
+                # Nothing changed hands. It may still have become *settled*,
+                # though: naming a speaker answers "which Hari?" for a row
+                # that was already theirs, and leaving the label on it would
+                # make the row go on asking a question that has been
+                # answered.
+                #
+                # Cleared without counting as a move. `moved` is reported to
+                # the person as tasks that went to somebody else, and a row
+                # whose owner is the same before and after did not go
+                # anywhere — saying it did is how "2 tasks moved" appears
+                # after an edit that moved nothing.
+                if row.for_text and not whose.for_text:
+                    row.for_text = None
+                    row.assigner_id = assigner_id
+                    await self.db.flush()
                 continue
             if not autonomy.can_undo(
                 auto_created=row.auto_created_at is not None,
@@ -1092,6 +1198,11 @@ class ObligationEngine:
             previous = row.owner_id
             row.owner_id = owner_id
             row.assigner_id = assigner_id
+            # Naming the speakers is how an unsettled name gets settled, so
+            # the label has to clear when it does — a row still reading "for
+            # Hari — which one?" after the question has been answered is a
+            # question nobody can dismiss.
+            row.for_text = whose.for_text
             row.kind = "assignment" if assigner_id else "promise"
             row.waiting_ids = [assigner_id] if assigner_id and assigner_id != owner_id else []
             # The state follows the attribution, because consent does.

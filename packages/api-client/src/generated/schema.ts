@@ -579,6 +579,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/contacts/{contact_user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * What you call them
+         * @description Set a nickname, or the other things you might say for this person.
+         *
+         *     The only way to answer a genuine namesake. Two people called Hari with no
+         *     surname on record are an unanswerable question every single time it is
+         *     asked — the product can rank them, and ranking identical names is a coin
+         *     toss — unless the person who knows them has written down what they call
+         *     each one.
+         *
+         *     So this is not a convenience. It is the mechanism, and until now there
+         *     was no endpoint for it at all: `Contact.nickname` could be set when a
+         *     contact was first added and never afterwards.
+         *
+         *     Aliases are matched before honorifics are stripped, which is what makes
+         *     "Hari anna" work as an answer. `core/resolver.py` normalises away "anna"
+         *     when comparing two ordinary names — correctly, because it is a term of
+         *     address — and that is exactly the distinguishing word here. An exact hit
+         *     on a surface somebody wrote down wins outright; see `resolve`.
+         */
+        patch: operations["edit_contact_v1_contacts__contact_user_id__patch"];
+        trace?: never;
+    };
+    "/v1/contacts/who": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which of them could this name be
+         * @description The people a name might mean, from this person's own address book.
+         *
+         *     Declared above `POST ""` and far above anything parameterised — `/who`
+         *     would otherwise be a perfectly good contact id as far as the router is
+         *     concerned. See the note in `modules/obligations/router.py`: that exact
+         *     mistake made place reminders silently stop working for two days.
+         *
+         *     Not a people search, and the distinction is the privacy one that shapes
+         *     this whole module. `POST /contacts` matches an email exactly because a
+         *     fuzzy search over every account lets anybody enumerate the user base.
+         *     This resolves against the people you already share a conversation with,
+         *     which is a set you can see anyway.
+         */
+        get: operations["who_it_could_be_v1_contacts_who_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -1887,6 +1954,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/who": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which of them did you mean
+         * @description The people a shared name might have meant, for a row still asking.
+         *
+         *     Resolved now rather than when the row was written, which is the whole
+         *     reason no shortlist is stored. Between the recording and this request
+         *     somebody may have been added to contacts, given an alias, or had their
+         *     surname filled in — and any one of those is exactly the thing that turns
+         *     an unanswerable question into an obvious one.
+         */
+        get: operations["who_it_could_be_v1_obligations__obligation_id__who_get"];
+        put?: never;
+        /**
+         * This is who I meant
+         * @description Hand the task to the person who was meant.
+         *
+         *     This is the tap the whole same-name feature exists for. Before it, the
+         *     task sits with whoever said the sentence and chases nobody; after it, it
+         *     is on the right person's list as something to accept.
+         *
+         *     Note what it does *not* do: it does not make the task live on their list.
+         *     Picking the wrong Hari is still possible — these are two people with one
+         *     name — so the hand-over goes through the same consent gate as everything
+         *     else, and the cost of picking wrong is one tap on "Not mine" rather than
+         *     a task somebody never agreed to.
+         */
+        post: operations["hand_over_v1_obligations__obligation_id__who_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/clear-done": {
         parameters: {
             query?: never;
@@ -3121,10 +3228,20 @@ export interface components {
         };
         /** ContactSummary */
         ContactSummary: {
+            /**
+             * Aliases
+             * @default []
+             */
+            aliases: string[];
             /** Avatar Url */
             avatar_url: string | null;
             /** Display Name */
             display_name: string;
+            /**
+             * Full Name
+             * @default
+             */
+            full_name: string;
             /** Interaction Score */
             interaction_score: number;
             /** Nickname */
@@ -3451,6 +3568,21 @@ export interface components {
             /** Url */
             url: string;
         };
+        /**
+         * EditContactRequest
+         * @description What you call somebody, and what else you might say.
+         *
+         *     Both optional and told apart by `exclude_unset` at the call site, so
+         *     clearing a nickname and leaving it alone are different requests — the
+         *     same distinction `UpdateObligationRequest` makes about deadlines, for the
+         *     same reason.
+         */
+        EditContactRequest: {
+            /** Aliases */
+            aliases?: string[] | null;
+            /** Nickname */
+            nickname?: string | null;
+        };
         /** EditMessageRequest */
         EditMessageRequest: {
             /** Body */
@@ -3591,6 +3723,24 @@ export interface components {
         GroupMembersRequest: {
             /** User Ids */
             user_ids: string[];
+        };
+        /**
+         * HandOverRequest
+         * @description "That Hari."
+         *
+         *     `remember` is what stops the product asking twice. Defaulted true because
+         *     that is nearly always what somebody means by answering — and false is
+         *     there for the genuine one-off: two Haris, and this particular task is for
+         *     the one you almost never mean.
+         */
+        HandOverRequest: {
+            /**
+             * Remember
+             * @default true
+             */
+            remember: boolean;
+            /** User Id */
+            user_id: string;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -5081,12 +5231,71 @@ export interface components {
             /** Title */
             title: string;
         };
+        /**
+         * PersonItCouldBe
+         * @description One of the people a name might have meant.
+         */
+        toktok__modules__contacts__router__PersonItCouldBe: {
+            /** Confidence */
+            confidence: number;
+            /** Display Name */
+            display_name: string;
+            /** Full Name */
+            full_name: string;
+            /** Known As */
+            known_as?: string | null;
+            /** User Id */
+            user_id: string;
+        };
+        /** WhoItCouldBeResponse */
+        toktok__modules__contacts__router__WhoItCouldBeResponse: {
+            /**
+             * People
+             * @default []
+             */
+            people: components["schemas"]["toktok__modules__contacts__router__PersonItCouldBe"][];
+            /** Reason */
+            reason: string;
+            /** Said */
+            said: string;
+        };
         /** CreateGroupRequest */
         toktok__modules__conversations__group_router__CreateGroupRequest: {
             /** Member Ids */
             member_ids?: string[];
             /** Title */
             title: string;
+        };
+        /**
+         * PersonItCouldBe
+         * @description One of the people a shared name might have meant.
+         */
+        toktok__modules__obligations__schemas__PersonItCouldBe: {
+            /** Confidence */
+            confidence: number;
+            /** Display Name */
+            display_name: string;
+            /** Full Name */
+            full_name: string;
+            /** Known As */
+            known_as?: string | null;
+            /** User Id */
+            user_id: string;
+        };
+        /**
+         * WhoItCouldBeResponse
+         * @description "Which Hari?", with everything needed to answer it.
+         */
+        toktok__modules__obligations__schemas__WhoItCouldBeResponse: {
+            /**
+             * People
+             * @default []
+             */
+            people: components["schemas"]["toktok__modules__obligations__schemas__PersonItCouldBe"][];
+            /** Reason */
+            reason: string;
+            /** Said */
+            said: string;
         };
         /**
          * TranscriptOut
@@ -5153,6 +5362,8 @@ export interface components {
         UpdateEntryRequest: {
             /** Amount */
             amount?: string | null;
+            /** Counterparty Id */
+            counterparty_id?: string | null;
             /** Counterparty Name */
             counterparty_name?: string | null;
             /** Currency */
@@ -5378,6 +5589,8 @@ export interface components {
             conversation_id?: string | null;
             /** Deadline At */
             deadline_at: string | null;
+            /** For Text */
+            for_text?: string | null;
             /** Id */
             id: string;
             /**
@@ -6409,6 +6622,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContactSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_contact_v1_contacts__contact_user_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contact_user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditContactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    who_it_could_be_v1_contacts_who_get: {
+        parameters: {
+            query: {
+                said: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["toktok__modules__contacts__router__WhoItCouldBeResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8471,6 +8750,72 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    who_it_could_be_v1_obligations__obligation_id__who_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["toktok__modules__obligations__schemas__WhoItCouldBeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    hand_over_v1_obligations__obligation_id__who_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandOverRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

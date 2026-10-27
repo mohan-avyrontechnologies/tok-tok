@@ -205,7 +205,12 @@ class TestDecisions:
         assert decisive.decision == "confident"
         assert decisive.best is not None
         assert decisive.best.candidate.target_id == "u-1"
-        assert "exact match" in decisive.reason
+        # Either rule may claim it — the verbatim check runs first and the
+        # normalised one catches what it does not — and the assertion that
+        # matters is which person, not which branch. Pinning the branch here
+        # made this fail the moment the verbatim rule was added, for a
+        # behaviour that had not changed at all.
+        assert decisive.reason
 
     def test_the_bare_first_name_is_still_a_question(self) -> None:
         # The promise the rule above must not break. Said separately from the

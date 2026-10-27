@@ -338,11 +338,19 @@ class TestWhoWasAsked:
         found = (await obligations_in(group_id))[0]
         assert found.owner_id == b["user"]["id"]
 
-    async def test_an_ambiguous_name_creates_nothing(self, client: AsyncClient) -> None:
-        """Two people called Priya is an ordinary situation.
+    async def test_an_ambiguous_name_asks_which_one(self, client: AsyncClient) -> None:
+        """Two people called Priya is an ordinary situation, and it now asks.
 
-        Exactly one match or nothing. Picking the first is how the wrong person
-        gets the work.
+        The rule it must not break is still here: *neither* Priya gets the
+        task. Picking the better-scoring one is a coin toss, and the cost of
+        losing lands on whichever of them it was not.
+
+        What changed is the other half. This used to create nothing at all,
+        so a commitment somebody made out loud left no trace because two
+        people share a first name — the product failing at its one job over a
+        detail it could simply have asked about. The row now stays with the
+        person who said it, labelled with the name it could not settle, and
+        chases nobody until they pick.
         """
         a = await register(client, email="a-who4@example.com", display_name="Anil")
         b = await register(client, email="b-who4@example.com", display_name="Priya Singh")
@@ -350,8 +358,129 @@ class TestWhoWasAsked:
         group_id = await _a_group(client, a, [b["user"]["id"], c["user"]["id"]])
         message_id = await say(client, a, group_id, "Priya, please complete this by 11")
         reading = an_assignment() | {"assignee_name": "Priya"}
-        assert await read(message_id, FakeLlm(reading)) == []
-        assert await obligations_in(group_id) == []
+
+        assert await read(message_id, FakeLlm(reading)) == ["suggested"]
+
+        rows = await obligations_in(group_id)
+        assert len(rows) == 1
+        row = rows[0]
+        # Not either Priya. The assertion this test has always been for.
+        assert row.owner_id not in {b["user"]["id"], c["user"]["id"]}
+        assert row.owner_id == a["user"]["id"]
+        # And the question, on the row.
+        assert row.for_text == "Priya"
+        # Nothing scheduled: a row that does not know whose it is cannot
+        # chase anybody, and there is nobody to chase.
+        assert row.next_reminder_at is None
+        # No assigner either. `create` reads that field to decide whether a
+        # row is waiting on somebody's consent, and a row still asking *who*
+        # must not already be waiting on an answer from them.
+        assert row.assigner_id is None
+
+    async def test_picking_hands_it_over_and_is_remembered(self, client: AsyncClient) -> None:
+        """The tap the whole feature exists for, and the two things it does.
+
+        It hands the task to the right Priya — as something she accepts,
+        because picking the wrong one is still possible and the cost of that
+        has to stay one tap on "Not mine". And it remembers the answer, so
+        the next "Priya" is not the same question again: a product that asks
+        for ever has not learned anything, and by the tenth time the honest
+        reading is that it is not listening.
+        """
+        a = await register(client, email="a-who5@example.com", display_name="Anil")
+        b = await register(client, email="b-who5@example.com", display_name="Priya Singh")
+        c = await register(client, email="c-who5@example.com", display_name="Priya Nair")
+        group_id = await _a_group(client, a, [b["user"]["id"], c["user"]["id"]])
+        message_id = await say(client, a, group_id, "Priya, please complete this by 11")
+        await read(message_id, FakeLlm(an_assignment() | {"assignee_name": "Priya"}))
+        asking = (await obligations_in(group_id))[0]
+
+        offered = await client.get(f"/v1/obligations/{asking.id}/who", headers=auth_headers(a))
+        assert offered.status_code == 200, offered.text
+        body = offered.json()
+        assert body["said"] == "Priya"
+        # Both of them, labelled by the thing that tells them apart. The
+        # display names are "Priya" twice, which is the whole problem.
+        shown = {person["full_name"] for person in body["people"]}
+        assert {"Priya Singh", "Priya Nair"} <= shown
+
+        handed = await client.post(
+            f"/v1/obligations/{asking.id}/who",
+            json={"user_id": b["user"]["id"]},
+            headers=auth_headers(a),
+        )
+
+        assert handed.status_code == 200, handed.text
+        async with session_scope() as db:
+            after = await db.get(Obligation, asking.id)
+            assert after is not None
+            assert after.owner_id == b["user"]["id"]
+            assert after.assigner_id == a["user"]["id"]
+            # Cleared, or the row would go on asking a question that has been
+            # answered.
+            assert after.for_text is None
+            # Still hers to accept. Picking the wrong Priya is possible, so
+            # the hand-over goes through the same gate as everything else.
+            assert after.state == "suggested"
+
+        # And asked once. The second "Priya" settles without a card.
+        again = await say(client, a, group_id, "Priya, please also send the deck")
+        states = await read(
+            again, FakeLlm(an_assignment(task="send the deck") | {"assignee_name": "Priya"})
+        )
+
+        assert states == ["suggested"]
+        settled = [row for row in await obligations_in(group_id) if row.task == "send the deck"]
+        assert len(settled) == 1
+        assert settled[0].owner_id == b["user"]["id"]
+        assert settled[0].for_text is None
+
+    async def test_nobody_else_may_answer_for_you(self, client: AsyncClient) -> None:
+        """Only the person who said the sentence decides who it was about.
+
+        A row waiting on "which Priya" sits with whoever was speaking, so
+        anybody else answering would be deciding about a sentence they did
+        not say — and the answer puts a task on somebody's list.
+        """
+        a = await register(client, email="a-who6@example.com", display_name="Anil")
+        b = await register(client, email="b-who6@example.com", display_name="Priya Singh")
+        c = await register(client, email="c-who6@example.com", display_name="Priya Nair")
+        group_id = await _a_group(client, a, [b["user"]["id"], c["user"]["id"]])
+        message_id = await say(client, a, group_id, "Priya, please complete this by 11")
+        await read(message_id, FakeLlm(an_assignment() | {"assignee_name": "Priya"}))
+        asking = (await obligations_in(group_id))[0]
+
+        refused = await client.post(
+            f"/v1/obligations/{asking.id}/who",
+            json={"user_id": b["user"]["id"]},
+            headers=auth_headers(b),
+        )
+
+        assert refused.status_code in (403, 404), refused.text
+
+    async def test_a_stranger_cannot_be_named_as_the_answer(self, client: AsyncClient) -> None:
+        """The shortlist is re-derived, not trusted from the request.
+
+        Otherwise the one endpoint whose job is to put a task on somebody's
+        list would accept any account id in the organisation — a worse hole
+        than the guessing it replaced.
+        """
+        a = await register(client, email="a-who7@example.com", display_name="Anil")
+        b = await register(client, email="b-who7@example.com", display_name="Priya Singh")
+        c = await register(client, email="c-who7@example.com", display_name="Priya Nair")
+        stranger = await register(client, email="x-who7@example.com", display_name="Mohan Rao")
+        group_id = await _a_group(client, a, [b["user"]["id"], c["user"]["id"]])
+        message_id = await say(client, a, group_id, "Priya, please complete this by 11")
+        await read(message_id, FakeLlm(an_assignment() | {"assignee_name": "Priya"}))
+        asking = (await obligations_in(group_id))[0]
+
+        refused = await client.post(
+            f"/v1/obligations/{asking.id}/who",
+            json={"user_id": stranger["user"]["id"]},
+            headers=auth_headers(a),
+        )
+
+        assert refused.status_code == 422, refused.text
 
 
 class TestReadingTwice:

@@ -292,7 +292,25 @@ class Contact(Base, TimestampMixin):
     contact_user_id: Mapped[str] = mapped_column(
         String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    #: What the owner calls them, shown instead of their own display name.
     nickname: Mapped[str | None] = mapped_column(String(120))
+    #: The other things the owner might *say* when they mean this person.
+    #:
+    #: Separate from `nickname`, which is a label — one string, rendered in
+    #: pickers and the speaker sheet. These are matching surfaces, and there
+    #: are usually several: "Hari anna", "Hari from office", "the Hyderabad
+    #: Hari". One column could not be both, because a label has to be a
+    #: single value and a matcher has to be a list.
+    #:
+    #: They exist because they are the only thing that can settle a genuine
+    #: namesake. Two people called Hari with no distinguishing surname on
+    #: record are an unanswerable question every single time it is asked —
+    #: unless the person who knows them has written down what they call each
+    #: one. `Profile.name_variants` cannot do this job: those belong to the
+    #: person named, and this is about what *this* owner says.
+    aliases: Mapped[list[str]] = mapped_column(
+        ARRAY(String(120)), default=list, nullable=False, server_default="{}"
+    )
     # Recency/frequency prior for the resolver: who this user actually talks to.
     interaction_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     last_interaction_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -300,6 +318,52 @@ class Contact(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("owner_id", "contact_user_id", name="uq_contacts_owner_contact"),
     )
+
+
+class NamePick(Base, TimestampMixin):
+    """ "When I say Hari, I mean this Hari." Asked once, remembered after.
+
+    The point of the whole same-name feature. Refusing to guess between two
+    Haris is right, and asking every single time would be worse than
+    guessing — a product that asks the same question for ever has not
+    learned anything, and the tenth time it asks, the honest reading is that
+    it is not listening.
+
+    So the answer is kept, per person and per name. `said_key` is the
+    normalised form of what was said, so "hari", "Hari" and "Hari " are one
+    question rather than three.
+
+    ## Per owner, deliberately
+
+    Who *I* mean by "Hari" is not who anybody else means. This is scoped to
+    the person who answered, and a second person saying "Hari" gets asked
+    their own version of the question.
+
+    ## Overwritable, and that matters
+
+    One row per (owner, name), replaced when they pick again. People change
+    which Hari they mostly mean, and a remembered pick that could never be
+    corrected would be worse than no memory at all — it would be a wrong
+    guess with the authority of an answer. Correcting it is the same tap as
+    making it: pick somebody else on the next row and this updates.
+    """
+
+    __tablename__ = "name_picks"
+
+    id: Mapped[str] = id_column()
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    #: What was said, normalised by `resolver.normalise`.
+    said_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Who they meant. `CASCADE`, because a remembered pick pointing at a
+    #: deleted account is an answer that would resolve to nobody — and the
+    #: right behaviour then is to ask again, which is what its absence does.
+    user_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+
+    __table_args__ = (UniqueConstraint("owner_id", "said_key", name="uq_name_picks_owner_said"),)
 
 
 # ---------------------------------------------------------------------------
@@ -1607,6 +1671,25 @@ class Obligation(Base):
     # makes a suggestion recognisable, and because it is the text somebody
     # would use to pick the place themselves.
     place_text: Mapped[str | None] = mapped_column(Text)
+
+    #: Who it is for, in the words that were used, when that could not be
+    #: settled to a person.
+    #:
+    #: Set when a name matched two people about equally — two Haris — or
+    #: nobody at all. The row then stays with whoever was speaking, in
+    #: `suggested`, chasing no one, and reads "for Hari — which one? tap to
+    #: pick". Picking hands it over, which puts it through the ordinary
+    #: consent gate: it arrives on their list as something to accept.
+    #:
+    #: The alternative was picking the better-scoring Hari, which is a coin
+    #: toss that ends with somebody else's task on somebody's list — and the
+    #: one before that was dropping the row entirely, so a commitment said
+    #: out loud left no trace because a name was ambiguous.
+    #:
+    #: Null once settled. The candidate list is not stored: contacts and
+    #: aliases change, and a stored shortlist is the copy that goes stale
+    #: between the recording and the tap.
+    for_text: Mapped[str | None] = mapped_column(String(120))
 
     # --- the nag loop ---
     # Asleep until this instant. The one thing both triggers check, so a

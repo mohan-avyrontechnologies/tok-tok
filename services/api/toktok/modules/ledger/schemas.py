@@ -153,6 +153,17 @@ class UpdateEntryRequest(BaseModel):
     amount: Annotated[str, Field(min_length=1, max_length=32)] | None = None
     currency: Annotated[str, Field(min_length=3, max_length=8)] | None = None
     counterparty_name: Annotated[str, Field(max_length=120)] | None = None
+    #: Which account this entry is with, when a name has been settled to one.
+    #:
+    #: The one way to link an entry the product deliberately left unlinked. A
+    #: name that matched two people — two Haris — is written down with the
+    #: words and no account, because a ledger entry linked to the wrong
+    #: person is the worst thing a shared name can spoil: it nets into a
+    #: balance, and a balance quietly says somebody owes money they do not.
+    #:
+    #: Validated against who the name could plausibly have meant, not
+    #: accepted on trust. See the service.
+    counterparty_id: str | None = None
     note: Annotated[str, Field(max_length=2000)] | None = None
     due_at: dt.datetime | None = None
     due_text: Annotated[str, Field(max_length=200)] | None = None

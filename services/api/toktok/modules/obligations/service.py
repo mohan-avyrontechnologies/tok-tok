@@ -31,7 +31,7 @@ from typing import cast
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from toktok.core import autonomy, named_places
+from toktok.core import autonomy, named_places, who_was_meant
 from toktok.core import obligations as machine
 
 # The occurrence walker, shared with reminders rather than written twice.
@@ -44,6 +44,7 @@ from toktok.core.errors import NotFoundError, PermissionDeniedError, ValidationE
 from toktok.core.ids import new_id
 from toktok.db.models import Obligation, ObligationEvent, Place, Profile, Reminder
 from toktok.logging import get_logger
+from toktok.modules.contacts.naming import PeopleNaming
 from toktok.modules.obligations.schemas import FenceOut, ViewItem, label_for, passes
 
 log = get_logger(__name__)
@@ -148,6 +149,14 @@ class ObligationService:
         # whether the task is about somebody else, and deriving it is the
         # point — see `on_somebody_else`. Left in the signature for a caller
         # that wants to propose something regardless of who it is about.
+        #: Who it is for, in the words that were used, when the product
+        #: could not settle which person that is — two Haris, or nobody
+        #: called Hari.
+        #:
+        #: Forces `suggested`, below. A row whose *owner* is still a question
+        #: must not be live: it sits with whoever was speaking, chasing
+        #: nobody, reading "for Hari — which one? tap to pick".
+        for_text: str | None = None,
         suggested: bool = False,
         # Whether nobody was asked about this.
         #
@@ -210,6 +219,14 @@ class ObligationService:
         # proposal would be refusing to do what they asked.
         on_somebody_else = auto and assigner_id is not None and assigner_id != owner_id
 
+        # A row that does not know whose it is cannot be live either.
+        #
+        # Different reason from `on_somebody_else`, same state. That one
+        # waits on a person's consent; this one waits on the asker saying
+        # which person. Both must schedule nothing — the second more
+        # obviously so, since there is nobody to schedule for.
+        unsettled = for_text is not None
+
         # The gate comes first and overrides everything below it.
         #
         # A suggestion has no schedule and no nudges, whatever its kind would
@@ -218,7 +235,7 @@ class ObligationService:
         # for this state, which is checked by a test rather than assumed here.
         state: machine.State = (
             "suggested"
-            if (suggested or on_somebody_else)
+            if (suggested or on_somebody_else or unsettled)
             else "waiting_for_response"
             if kind in ("assignment", "question")
             else "promised"
@@ -245,6 +262,7 @@ class ObligationService:
             confidence=confidence,
             importance=machine.importance_of(importance),
             place_text=place_text,
+            for_text=(for_text or "").strip()[:120] or None,
             place_id=place_id,
             trigger=triggers.trigger_of(trigger),
             reminder_type=reminder_type,
@@ -709,6 +727,100 @@ class ObligationService:
             actor="person",
             actor_id=user_id,
             evidence=", ".join(changed),
+        )
+        return obligation
+
+    # -- which one of them did you mean ----------------------------------
+
+    async def who_it_could_be(
+        self, *, user_id: str, obligation_id: str
+    ) -> tuple[Obligation, who_was_meant.Meant]:
+        """The shortlist for a row that does not know whose task it is.
+
+        Resolved live rather than read back from the row, and that is the
+        reason the candidates were never stored: between the recording and
+        the tap somebody may have been added to contacts, given an alias, or
+        had their surname filled in — and any of those is exactly the thing
+        that turns an unanswerable question into an obvious one.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if not obligation.for_text:
+            raise ValidationError("This task already knows who it is for.")
+        return obligation, await PeopleNaming(self.db).settle_for(
+            obligation.for_text, asked_by=obligation.owner_id
+        )
+
+    async def nicknames_for(self, *, user_id: str, people: list[str]) -> dict[str, str]:
+        """Pass-through to `PeopleNaming`, so the router needs one dependency."""
+        return await PeopleNaming(self.db).nicknames_for(owner_id=user_id, people=people)
+
+    async def hand_over(
+        self, *, user_id: str, obligation_id: str, to_user_id: str, remember: bool
+    ) -> Obligation:
+        """ "That Hari." Hands the task to the person who was meant.
+
+        Only the owner, which here means only the person who said it. A row
+        waiting on "which Hari" sits with whoever was speaking, so the owner
+        *is* the asker — and nobody else is entitled to decide who a sentence
+        they did not say was about.
+
+        The person chosen has to be somebody the name could plausibly have
+        meant. Re-derived rather than trusted from the request, like
+        `AiRouterService.confirm_targets`: a client sending an arbitrary user
+        id would otherwise be able to put a task on any account in the
+        organisation, which is a worse hole than the guessing this replaced.
+
+        Handing over goes through the ordinary consent gate. The row becomes
+        theirs with the asker as assigner, stays `suggested`, and reaches
+        them as something to accept — so picking the wrong Hari costs that
+        Hari one tap on "Not mine" rather than a task they never agreed to.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if obligation.owner_id != user_id:
+            raise PermissionDeniedError("Only the person this came from can say who it is for.")
+        if not obligation.for_text:
+            raise ValidationError("This task already knows who it is for.")
+        if obligation.state in machine.TERMINAL:
+            raise ValidationError("That is already finished.")
+
+        naming = PeopleNaming(self.db)
+        meant = await naming.settle_for(obligation.for_text, asked_by=user_id)
+        allowed = {one.candidate.target_id for one in meant.shortlist}
+        if to_user_id not in allowed:
+            raise ValidationError("That is not one of the people this could be.")
+
+        said = obligation.for_text
+        if remember:
+            await naming.remember(owner_id=user_id, said=said, chosen_id=to_user_id)
+
+        if to_user_id == user_id:
+            # They meant themselves. Nothing to hand over and nobody to wait
+            # for, so it becomes an ordinary task of theirs — which is also
+            # the one answer that must not leave the row `suggested`, or it
+            # would sit for ever waiting on its own owner to accept it.
+            obligation.for_text = None
+            obligation.assigner_id = None
+            obligation.kind = "promise"
+            obligation.waiting_ids = []
+            return await self.apply(obligation, "accepted", actor="person", actor_id=user_id)
+
+        obligation.owner_id = to_user_id
+        obligation.assigner_id = user_id
+        obligation.kind = "assignment"
+        obligation.waiting_ids = [user_id]
+        obligation.for_text = None
+        # Left in `suggested`, deliberately. The question changes from "which
+        # Hari" to "Hari, is this yours" — a different person's answer, and
+        # the state happens to be right for both.
+        await self.db.flush()
+        await self.log_event(
+            obligation,
+            event="assigned",
+            from_state=obligation.state,
+            to_state=obligation.state,
+            actor="person",
+            actor_id=user_id,
+            evidence=f'"{said}" is this person',
         )
         return obligation
 
@@ -1427,6 +1539,7 @@ class ObligationService:
             place_id=obligation.place_id,
             place_text=obligation.place_text,
             place_label=(places or {}).get(obligation.place_id or ""),
+            for_text=obligation.for_text,
             auto=obligation.auto_created_at is not None,
             # Resolved here rather than left to the clients. Two apps working
             # out "is undo still the word" from three fields is two chances
