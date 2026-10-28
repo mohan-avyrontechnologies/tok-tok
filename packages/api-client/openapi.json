@@ -3777,6 +3777,11 @@
             "title": "Quiet Start Hour",
             "type": "integer"
           },
+          "reply_wait": {
+            "default": "after_4h",
+            "title": "Reply Wait",
+            "type": "string"
+          },
           "status_text": {
             "anyOf": [
               {
@@ -6792,6 +6797,23 @@
               }
             ],
             "title": "Quiet Start Hour"
+          },
+          "reply_wait": {
+            "anyOf": [
+              {
+                "enum": [
+                  "immediately",
+                  "after_1h",
+                  "after_4h",
+                  "when_i_ask"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply Wait"
           },
           "status_text": {
             "anyOf": [
@@ -12662,6 +12684,54 @@
           }
         ],
         "summary": "Not right now",
+        "tags": [
+          "obligations"
+        ]
+      }
+    },
+    "/v1/obligations/{obligation_id}/stop-asking": {
+      "post": {
+        "description": "The asker's way out of an unanswered question.\n\nOne of the two exits the chase has — the other is the person replying,\nwhich any message from them does. Without this the only way to end it\nwould be the person who is ignoring it choosing to stop ignoring it,\nwhich is not an exit at all.\n\nTheirs alone, and the permission check is the point rather than a\nformality: letting the awaited person call it off would make the nudging\nswitchable off by whoever it is aimed at.",
+        "operationId": "stop_asking_v1_obligations__obligation_id__stop_asking_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "obligation_id",
+            "required": true,
+            "schema": {
+              "title": "Obligation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Never mind, I do not need this",
         "tags": [
           "obligations"
         ]

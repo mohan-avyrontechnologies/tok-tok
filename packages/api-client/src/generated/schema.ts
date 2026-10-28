@@ -1940,6 +1940,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/obligations/{obligation_id}/stop-asking": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Never mind, I do not need this
+         * @description The asker's way out of an unanswered question.
+         *
+         *     One of the two exits the chase has — the other is the person replying,
+         *     which any message from them does. Without this the only way to end it
+         *     would be the person who is ignoring it choosing to stop ignoring it,
+         *     which is not an exit at all.
+         *
+         *     Theirs alone, and the permission check is the point rather than a
+         *     formality: letting the awaited person call it off would make the nudging
+         *     switchable off by whoever it is aimed at.
+         */
+        post: operations["stop_asking_v1_obligations__obligation_id__stop_asking_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/obligations/{obligation_id}/undo": {
         parameters: {
             query?: never;
@@ -4218,6 +4247,11 @@ export interface components {
              * @default 21
              */
             quiet_start_hour: number;
+            /**
+             * Reply Wait
+             * @default after_4h
+             */
+            reply_wait: string;
             /** Status Text */
             status_text: string | null;
             /** Timezone */
@@ -5495,6 +5529,8 @@ export interface components {
             quiet_hours_enabled?: boolean | null;
             /** Quiet Start Hour */
             quiet_start_hour?: number | null;
+            /** Reply Wait */
+            reply_wait?: ("immediately" | "after_1h" | "after_4h" | "when_i_ask") | null;
             /** Status Text */
             status_text?: string | null;
             /** Timezone */
@@ -8792,6 +8828,37 @@ export interface operations {
                 "application/json": components["schemas"]["SnoozeRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_asking_v1_obligations__obligation_id__stop_asking_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                obligation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

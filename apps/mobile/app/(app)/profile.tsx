@@ -22,7 +22,7 @@ import { Avatar, Button, Field, Screen, Skeleton } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { AlarmSettings } from '@/components/alarm-settings';
 import { AnnouncementSettings } from '@/components/announcement-settings';
-import { OpenTaskSettings } from '@/components/open-task-settings';
+import { OpenTaskSettings, ReplyWaitSettings } from '@/components/open-task-settings';
 import { AppLockSettingsPanel } from '@/components/app-lock-settings';
 import { BuildInfo } from '@/components/build-info';
 import { NotificationHealth } from '@/components/notification-health';
@@ -246,6 +246,18 @@ export default function ProfileScreen() {
                 onChanged={(next) =>
                   setProfile({ ...profile, open_task_reminders: next })
                 }
+              />
+            )}
+            {/* Directly below, because they are the same four choices and
+                the pair is the whole answer to "when does Tok-Tok speak".
+                Separate controls because the second one buzzes somebody
+                else's phone, and burying that inside a setting labelled
+                "open tasks" is how a person discovers they have been
+                chasing a friend every fifteen minutes. */}
+            {profile && (
+              <ReplyWaitSettings
+                value={profile.reply_wait}
+                onChanged={(next) => setProfile({ ...profile, reply_wait: next })}
               />
             )}
             <AnnouncementSettings />
