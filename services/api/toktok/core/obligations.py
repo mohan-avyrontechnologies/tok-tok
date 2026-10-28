@@ -451,15 +451,28 @@ class Policy:
     # nag about somebody else's work.
     assigner_lead: dt.timedelta = dt.timedelta(hours=2)
 
-    # After a deadline. Three, then stop: an overdue task that has been
-    # ignored three times is a conversation to have, not a notification to
-    # repeat.
+    # After a deadline. Three widening touches, and then the ordinary chase
+    # rather than silence.
+    #
+    # It used to stop after the third, on the reasoning that an overdue task
+    # ignored three times is a conversation to have rather than a
+    # notification to repeat. That is true of a task somebody else assigned
+    # and chased — and false of the common case, which is work the person
+    # still intends to do and has lost track of. The product went quiet at
+    # exactly the moment it was most needed, and the task sat in a list
+    # nobody reads.
+    #
+    # So the steps are the shape of the first day — fifteen minutes, two
+    # hours, a day — and after that it falls through to `nag_interval`, the
+    # same fifteen minutes everything else is chased on, until it is done or
+    # snoozed. `max_overdue_nudges` is kept so a deployment can put the
+    # silence back.
     overdue_steps: tuple[dt.timedelta, ...] = (
         dt.timedelta(minutes=15),
         dt.timedelta(hours=2),
         dt.timedelta(days=1),
     )
-    max_overdue_nudges: int = 3
+    max_overdue_nudges: int | None = None
 
     # Local hours in which nothing is delivered. Deferred, never dropped — a
     # missed deadline still exists at eight in the morning.
@@ -686,11 +699,25 @@ def next_overdue_at(
     deadline_at: dt.datetime,
     count: int,
     policy: Policy = DEFAULT_POLICY,
+    last_nudge_at: dt.datetime | None = None,
 ) -> dt.datetime | None:
-    """When to nudge about something already late, or `None` when spent."""
-    if count >= policy.max_overdue_nudges or count >= len(policy.overdue_steps):
+    """When to nudge about something already late, or `None` when spent.
+
+    Three widening touches measured from the deadline — fifteen minutes, two
+    hours, a day — and then the ordinary chase interval, measured from the
+    last nudge, for as long as it stays undone.
+
+    `None` only when a deployment has set `max_overdue_nudges`. By default
+    there is no cap: going quiet about something late is the product giving
+    up on the one thing it was asked to hold on to.
+    """
+    if policy.max_overdue_nudges is not None and count >= policy.max_overdue_nudges:
         return None
-    return deadline_at + policy.overdue_steps[count]
+    if count < len(policy.overdue_steps):
+        return deadline_at + policy.overdue_steps[count]
+    # Past the widening steps. From the last nudge rather than the deadline,
+    # so a task a week late is due in fifteen minutes rather than a week ago.
+    return (last_nudge_at or deadline_at) + policy.nag_interval
 
 
 def is_quiet(moment: dt.datetime, policy: Policy = DEFAULT_POLICY) -> bool:
@@ -846,7 +873,12 @@ def schedule_for(
         )
 
     if state == "overdue" and deadline_at is not None:
-        due = next_overdue_at(deadline_at=deadline_at, count=reminder_count, policy=policy)
+        due = next_overdue_at(
+            deadline_at=deadline_at,
+            count=reminder_count,
+            policy=policy,
+            last_nudge_at=last_nag_at,
+        )
         return Schedule(
             state=state,
             next_reminder_at=due,

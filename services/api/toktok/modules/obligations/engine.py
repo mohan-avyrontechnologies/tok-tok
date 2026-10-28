@@ -559,11 +559,32 @@ class ObligationEngine:
         #: Who it is for, when that could not be settled to a person. Set
         #: only in the branch below.
         for_text: str | None = None
+        #: Who is owed it, for a promise made to one person. Empty for an
+        #: assignment, where the assigner already carries that.
+        owed_to: list[str] = []
         if kind == "promise":
-            # The speaker committed themselves. There is no assigner, and the
-            # other party — if there is exactly one — is who is waiting.
+            # The speaker committed themselves. There is no assigner — nobody
+            # handed them the work — but there is somebody waiting for it,
+            # and until now that comment described an intention rather than
+            # the code: `waiting_ids` was derived from `assigner_id`, which is
+            # null here, so it came out empty.
+            #
+            # The consequence was that "I'll send the deck by Friday" said to
+            # one person left them with nothing. Not in their Theirs, no
+            # reminder before the deadline, and no word when it passed —
+            # they had to remember unaided that somebody had promised them
+            # something, which is the thing this product exists to replace.
+            #
+            # Exactly one other person, and the limit is the point: in a
+            # group "I'll send the deck" is said to the room, and picking one
+            # of them to start chasing on would be inventing an audience. A
+            # promise in a group is still tracked, still chased on the owner
+            # — it simply has nobody owed it.
             owner_id = message.sender_id or ""
             assigner_id = None
+            others = [m for m in await self._members_of(conversation.id) if m != owner_id]
+            if len(others) == 1:
+                owed_to = others
         else:
             meant = await self._assignee(
                 conversation, message, _text_or_none(data.get("assignee_name"))
@@ -637,6 +658,9 @@ class ObligationEngine:
             # set, three lines up, to the sender for exactly those two kinds.
             auto=True,
             for_text=for_text,
+            # Who is owed it, when that is one identifiable person. See the
+            # promise branch above.
+            owed_to=owed_to,
             now=now,
         )
 
@@ -1861,6 +1885,11 @@ def _at_cap(obligation: Obligation, policy: machine.Policy) -> bool:
 
 
 def _overdue_at_cap(obligation: Obligation, policy: machine.Policy) -> bool:
+    if policy.max_overdue_nudges is None:
+        # No cap, which is the default. Going quiet about something late is
+        # the product giving up on the one thing it was asked to hold on to —
+        # see `Policy.overdue_steps`.
+        return False
     return obligation.reminder_count >= policy.max_overdue_nudges
 
 

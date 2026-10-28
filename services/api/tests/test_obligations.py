@@ -93,8 +93,13 @@ class TestExampleOne:
         assert found.owner_id == b["user"]["id"]
         assert found.assigner_id == a["user"]["id"]
         assert found.deadline_at == TOMORROW_11
-        # A nudge is scheduled, and not immediately: twenty minutes.
-        assert found.next_reminder_at == NOW + dt.timedelta(minutes=20)
+        # A nudge is scheduled, and not immediately: four hours.
+        #
+        # Twenty, until the wait became A's own setting. B is being chased
+        # about a message they may not have finished reading, and twenty
+        # minutes of that makes A look impatient on A's behalf — so the
+        # default is `reply_wait`'s four hours, and A can shorten it.
+        assert found.next_reminder_at == NOW + dt.timedelta(hours=4)
 
     async def test_an_unrelated_reply_changes_nothing(self, client: AsyncClient) -> None:
         """ "Sorry, I'm in a meeting" must not accept a task.

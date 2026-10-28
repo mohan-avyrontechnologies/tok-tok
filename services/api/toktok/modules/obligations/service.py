@@ -30,6 +30,7 @@ from typing import cast
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from toktok.core import autonomy, named_places, who_was_meant
 from toktok.core import obligations as machine
@@ -107,6 +108,31 @@ def _require_what_the_trigger_needs(obligation: Obligation) -> None:
 RETRIGGER_WINDOW = dt.timedelta(minutes=2)
 
 
+def is_party_to(user_id: str) -> ColumnElement[bool]:
+    """Rows this person is on, as owner, assigner, or somebody owed it.
+
+    The third was missing, and it was not a cosmetic gap. A promise made in a
+    chat has no assigner — nobody handed the person the work — so a row that
+    somebody else was waiting for matched none of these clauses and was
+    invisible to them. They had to remember unaided that a promise had been
+    made to them.
+
+    One function rather than the same `or_` written out at each of the four
+    places that needed it, because they have to agree: a row selected by the
+    list query and not by the views query is a task that exists on one screen
+    and not another.
+    """
+    return or_(
+        Obligation.owner_id == user_id,
+        Obligation.assigner_id == user_id,
+        # `contains` rather than `any`: it compiles to the `@>` operator
+        # with the column's own element type, so the comparison is bound as
+        # `varchar[]` and needs no cast. `any(str)` is mistyped for a plain
+        # ARRAY column and SQLAlchemy wants a ColumnElement there.
+        Obligation.waiting_ids.contains([user_id]),
+    )
+
+
 def waiting_party(obligation: Obligation) -> str:
     """Who is owed an answer, or "" when nobody is.
 
@@ -178,6 +204,13 @@ class ObligationService:
         #: Forces `suggested`, below. A row whose *owner* is still a question
         #: must not be live: it sits with whoever was speaking, chasing
         #: nobody, reading "for Hari — which one? tap to pick".
+        #: Who is owed this, beyond whoever assigned it.
+        #:
+        #: For a promise somebody made in a chat: no assigner, because nobody
+        #: handed them the work, and one person waiting for it. `waiting_ids`
+        #: was derived from `assigner_id` alone, so that case came out with
+        #: nobody waiting and the person owed it saw nothing at all.
+        owed_to: list[str] | None = None,
         for_text: str | None = None,
         suggested: bool = False,
         # Whether nobody was asked about this.
@@ -273,7 +306,15 @@ class ObligationService:
             task_key=key,
             owner_id=owner_id,
             assigner_id=assigner_id,
-            waiting_ids=[assigner_id] if assigner_id and assigner_id != owner_id else [],
+            # The assigner, or whoever was explicitly named as owed it.
+            # Deduped and never the owner: a promise to yourself has nobody
+            # waiting, and a row that lists its own owner as waiting would
+            # nudge them twice for one thing.
+            waiting_ids=[
+                person
+                for person in dict.fromkeys([assigner_id, *(owed_to or [])])
+                if person and person != owner_id
+            ],
             source_kind=source_kind,
             source_id=source_id,
             conversation_id=conversation_id,
@@ -1212,7 +1253,7 @@ class ObligationService:
         """
         rows = await self.db.scalars(
             select(Obligation).where(
-                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id),
+                is_party_to(user_id),
                 Obligation.deleted_at.is_(None),
                 Obligation.state.in_(("completed", "cancelled")),
             )
@@ -1481,9 +1522,7 @@ class ObligationService:
         elif role == "mine":
             query = query.where(Obligation.owner_id == user_id)
         else:
-            query = query.where(
-                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id)
-            )
+            query = query.where(is_party_to(user_id))
         if states:
             query = query.where(Obligation.state.in_(states))
         rows = await self.db.scalars(query.order_by(Obligation.created_at.desc()).limit(200))
@@ -1510,7 +1549,7 @@ class ObligationService:
         """
         query = select(Obligation).where(
             Obligation.state.in_(sorted(machine.LIVE | machine.PROPOSED)),
-            or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id),
+            is_party_to(user_id),
         )
         if conversation_id:
             query = query.where(Obligation.conversation_id == conversation_id)
@@ -1606,6 +1645,11 @@ class ObligationService:
         """
         mine = obligation.owner_id == user_id
         other = obligation.assigner_id if mine else obligation.owner_id
+        if mine and not other:
+            # A promise with nobody assigned but somebody owed it. The other
+            # party is who is waiting — which is what makes "Theirs" readable
+            # from both ends of a promise made in a chat.
+            other = waiting_party(obligation) or None
         if other == user_id:
             other = None
         # Whose recording or message put this row here. The assigner when
@@ -1687,7 +1731,7 @@ class ObligationService:
         """
         rows = await self.db.scalars(
             select(Obligation).where(
-                or_(Obligation.owner_id == user_id, Obligation.assigner_id == user_id),
+                is_party_to(user_id),
                 # Deleted rows are gone from every view. The row still exists
                 # for the audit trail and the uniqueness guard; it is simply
                 # not somebody's work any more.

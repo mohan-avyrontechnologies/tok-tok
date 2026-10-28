@@ -415,20 +415,46 @@ class TestDeadlineReminders:
 
 
 class TestOverdueNudges:
-    def test_three_steps_then_silence(self) -> None:
+    def test_three_widening_steps_through_the_first_day(self) -> None:
         deadline = NOW
         assert next_overdue_at(deadline_at=deadline, count=0) == NOW + dt.timedelta(minutes=15)
         assert next_overdue_at(deadline_at=deadline, count=1) == NOW + dt.timedelta(hours=2)
         assert next_overdue_at(deadline_at=deadline, count=2) == NOW + dt.timedelta(days=1)
-        assert next_overdue_at(deadline_at=deadline, count=3) is None
 
-    def test_running_out_escalates(self) -> None:
+    def test_and_then_the_ordinary_chase_rather_than_silence(self) -> None:
+        """This asserted `None` after three, and silence was the wrong end.
+
+        "An overdue task ignored three times is a conversation to have rather
+        than a notification to repeat" is true of work somebody else assigned
+        and chased. It is false of the common case — work the person still
+        means to do and has lost track of — and there the product went quiet
+        at exactly the moment it was most needed.
+
+        So after the first day it falls through to the same fifteen minutes
+        everything else is chased on, measured from the last nudge so a task
+        a week late is due in fifteen minutes rather than a week ago.
+        """
+        a_week_late = NOW - dt.timedelta(days=7)
+        recently = NOW - dt.timedelta(minutes=1)
+
+        due = next_overdue_at(deadline_at=a_week_late, count=9, last_nudge_at=recently)
+
+        assert due == recently + DEFAULT_POLICY.nag_interval
+
+    def test_a_cap_can_be_put_back_and_still_escalates(self) -> None:
+        # Kept reachable rather than deleted, so a deployment that wants the
+        # old silence gets the escalation that went with it.
+        capped = replace(DEFAULT_POLICY, max_overdue_nudges=3)
+
+        assert next_overdue_at(deadline_at=NOW, count=3, policy=capped) is None
+
         spent = schedule_for(
             state="overdue",
             created_at=NOW,
             deadline_at=NOW,
-            reminder_count=DEFAULT_POLICY.max_overdue_nudges,
+            reminder_count=3,
             now=NOW,
+            policy=capped,
         )
         assert spent.next_reminder_at is None
         assert spent.escalate is True

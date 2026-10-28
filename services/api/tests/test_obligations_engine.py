@@ -713,14 +713,23 @@ class TestTheClock:
             assert found is not None
             assert found.state == "overdue"
 
-    async def test_an_unanswered_assignment_is_eventually_given_up_on(
-        self, client: AsyncClient
-    ) -> None:
-        """Four nudges and then it stops.
+    async def test_an_unanswered_assignment_is_not_given_up_on(self, client: AsyncClient) -> None:
+        """This asserted `unacknowledged` after four nudges, and it was wrong.
 
-        `unacknowledged` rather than silence: the task is still visible to the
-        person who asked, it has simply stopped pestering the person who never
-        replied. Nagging for ever is how an assistant gets muted.
+        The reasoning was that nagging for ever is how an assistant gets
+        muted, and `unacknowledged` kept the row visible to the person who
+        asked while it stopped pestering the person who never replied.
+
+        What it actually did was decide, on a counter, that an unanswered
+        question had stopped mattering — and the person who asked was told
+        once, as an escalation, and then nothing. The common case is not
+        somebody refusing: it is somebody who read the message on a bus. Four
+        nudges over two hours and then permanent silence loses the question.
+
+        So there is no cap. The exits are a reply or the asker calling it off,
+        both of which are somebody's decision rather than a counter running
+        out — and forty nudges in, the row is still `waiting_for_response`
+        with a next one scheduled.
         """
         a = await register(client, email="a-clk2@example.com", display_name="A")
         b = await register(client, email="b-clk2@example.com", display_name="B")
@@ -738,7 +747,9 @@ class TestTheClock:
                 now=long_ago,
             )
             assert created is not None
-            created.reminder_count = 4  # the cap
+            # Far past what used to be the cap, so this cannot pass by
+            # accident on a lower one.
+            created.reminder_count = 40
             obligation_id = created.id
 
         async with session_scope() as db:
@@ -747,8 +758,8 @@ class TestTheClock:
         async with session_scope() as db:
             found = await db.get(Obligation, obligation_id)
             assert found is not None
-            assert found.state == "unacknowledged"
-            assert found.next_reminder_at is None
+            assert found.state == "waiting_for_response"
+            assert found.next_reminder_at is not None
 
     async def test_delivery_is_still_switched_off_by_default(self, client: AsyncClient) -> None:
         """The deployed arrangement, pinned.
