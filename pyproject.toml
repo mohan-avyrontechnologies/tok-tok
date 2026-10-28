@@ -19,9 +19,10 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "pytest-cov>=6.0",
-    # Parallel runs. Not in `addopts`, deliberately — serial is what you want
-    # when reading a failure, and `-n 8 --dist loadfile` is what you want when
-    # verifying the whole suite. See `conftest._per_worker`: each worker gets
+    # Parallel runs. `addopts` pins this to `-n 1` — see the note there for
+    # the measurements, and do not raise it without taking your own. On a
+    # busy 4-core machine more workers made the suite slower *and* flaky.
+    # See `conftest._per_worker`: each worker gets
     # its own database and its own Redis index, because the suite truncates
     # every table between tests and workers sharing one would delete each
     # other's rows mid-test.
@@ -103,7 +104,39 @@ disallow_untyped_decorators = false
 asyncio_mode = "auto"
 testpaths = ["services/api/tests", "services/worker/tests"]
 pythonpath = ["services/api", "services/worker"]
-addopts = "-q --strict-markers"
+# `-n 1` is deliberate, and it is a judgement about this machine rather
+# than about the suite.
+#
+# Parallel runs here are two to three times *slower* and the only thing that
+# is flaky. Measured, on a 4-core box with other projects' Docker stacks
+# running alongside:
+#
+#     serial, whole suite      9m16s / 9m34s   green
+#     -n 4 --dist loadfile     19m / 20m / 21m / 31m, 12-28 failures
+#     -n 2, four files         1041s           still failing
+#     -n 4, the same four      571s            still failing
+#
+# The failures were always timeouts, or connections dropped because
+# something was too slow: `httpx.ReadTimeout`, `asyncio.TimeoutError`, and
+# `OSError [WinError 64]` as the downstream symptom. A different dozen tests
+# each run, every one of them passing when re-run on its own — which reads
+# like broken infrastructure and is in fact contention. CPU sat at 98.7%.
+#
+# Three fixes were tried against the suite itself and all three were wrong:
+# disposing the engine between tests (slower, no change — there were no
+# asyncpg errors to begin with), ephemeral port exhaustion (disproved:
+# TIME_WAIT peaked at 232 of 16,384), and a Redis retry policy (no
+# measurable improvement). The cause was never in this repository.
+#
+# `-n 1` rather than no `-n` at all, because one xdist worker still goes
+# through `conftest._per_worker`: its own database and its own Redis index.
+# That keeps the isolation machinery exercised on every run instead of only
+# when somebody remembers to pass `-n`, and it is the path CI uses.
+#
+# Raise it only on a machine with cores to spare, and measure rather than
+# assume: `-n 8 --dist loadfile` is the shape to try, never `-n auto`, which
+# asks for `cpu_count - 2` and oversubscribes a 4-core box by six.
+addopts = "-q --strict-markers -n 1"
 markers = [
     "integration: requires docker-compose infra to be running",
 ]
