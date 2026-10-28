@@ -40,7 +40,18 @@ domain possible at all: a bare ALB cannot hold a certificate for its own
 `*.elb.amazonaws.com` name.
 
 It also brings canary deployments and a 5XX rollback alarm, which is more than
-Render had.
+Render had — and they work: the first revision-2 rollout registered the new
+task in a second target group, shifted the listener, and drained the old one
+over about eight minutes.
+
+One correction worth recording, because the wrong version was written here
+first. The task definition in `infra/aws/` is **not** needed because
+`--primary-container` cannot carry secrets or sub-vCPU sizing; it can do both
+(`create-express-gateway-service --generate-cli-skeleton` lists
+`primaryContainer.secrets`, and `cpu`/`memory` are top-level). The file is
+kept because it is versioned and reviewable, because rollback names a
+registered revision, and because it states `stopTimeout`, logging and
+`networkMode` that the flag form does not express.
 
 ## The layout
 

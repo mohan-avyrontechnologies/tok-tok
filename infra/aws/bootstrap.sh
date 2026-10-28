@@ -71,6 +71,32 @@ else
   aws ec2 create-default-vpc >/dev/null
 fi
 
+# ------------------------------------------ 1b. three service-linked roles
+#
+# Express Mode creates a load balancer and an auto scaling policy, and AWS
+# creates the service-linked role for a service the first time an account uses
+# it. An account that has never made an ALB has no
+# `AWSServiceRoleForElasticLoadBalancing`, and `create-express-gateway-service`
+# then fails with:
+#
+#     InvalidParameterException: Unable to assume the service linked role.
+#     Please verify that the ECS service linked role exists.
+#
+# Which names the wrong role. `AWSServiceRoleForECS` existed; the two missing
+# ones were for the load balancer and for application auto scaling, and the
+# message mentions neither. Created here so the first deploy on a fresh
+# account does not spend that hour.
+for svc in ecs.amazonaws.com \
+           elasticloadbalancing.amazonaws.com \
+           ecs.application-autoscaling.amazonaws.com; do
+  out=$(aws iam create-service-linked-role --aws-service-name "$svc" \
+          --query 'Role.RoleName' --output text 2>&1) || true
+  case "$out" in
+    *"has been taken"*) echo "slr $svc: present" ;;
+    *) echo "slr $svc: created $out" ;;
+  esac
+done
+
 # --------------------------------------------- 2. the two Express Mode roles
 #
 # Named exactly as the documentation names them, because the GitHub action and
