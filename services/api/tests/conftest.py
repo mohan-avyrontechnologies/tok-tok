@@ -36,6 +36,7 @@ from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from toktok.config import Settings, get_settings
@@ -259,6 +260,59 @@ def _test_database() -> Iterator[None]:
     yield
 
 
+async def _truncate_everything(cfg: Settings) -> None:
+    """Empty every table, and get past a lock somebody left behind.
+
+    `TRUNCATE` takes an `AccessExclusiveLock` on each table it names. The
+    engine is a module global whose pool outlives a test, so a connection
+    checked back in while still inside a transaction keeps its
+    `RowExclusiveLock` — and this truncate deadlocks against it:
+
+        DeadlockDetectedError: deadlock detected
+        Process A waits for AccessExclusiveLock on relation X
+        Process B waits for RowExclusiveLock on relation Y
+
+    That was the flakiness. It presented as timeouts and dropped connections,
+    in a different test every run, each one passing when re-run on its own —
+    because whether the lock was still held depended on timing.
+
+    The cure is to throw away the pool, since the holder is a connection in
+    it. Done unconditionally — which is where this started — it costs a new
+    pool and a new TCP connection per test, and the suite went from nine
+    minutes to seven seconds *per test*. So it is done on failure instead:
+    the common case pays one statement, and the rare case pays a dispose and
+    a retry. Both end with an empty database, which is the only thing the
+    test after this cares about.
+
+    `lock_timeout` is there for the other shape of the same problem. A
+    deadlock is detected at once and raises; a connection merely sitting idle
+    in a transaction is not a cycle, so the truncate would wait for it for
+    ever. Five seconds is long enough that no honest truncate hits it.
+    """
+    # The engine, for the first test of the run. `session_scope` reads a
+    # module global that the app's lifespan sets, and this fixture runs
+    # before any app exists. Idempotent, so every test after the first keeps
+    # the pool it already has — which is the whole point of the shape below.
+    init_engine(cfg)
+
+    try:
+        async with session_scope() as db:
+            await db.execute(text("SET lock_timeout = '5s'"))
+            await db.execute(TRUNCATE_SQL)
+        return
+    except DBAPIError as exc:
+        log_line = f"truncate blocked ({type(exc.orig).__name__}); dropping the pool"
+        print(log_line, flush=True)
+
+    # The pool is where the lock holder is, so it goes. Rebuilt immediately:
+    # `session_scope` reads a module global, and leaving it disposed would
+    # fail every test from here on rather than only this one.
+    await dispose_engine()
+    init_engine(cfg)
+    async with session_scope() as db:
+        await db.execute(TRUNCATE_SQL)
+
+
 @pytest.fixture
 async def clean_state() -> AsyncIterator[None]:
     """Empty database and cleared rate-limit counters before each test.
@@ -283,27 +337,7 @@ async def clean_state() -> AsyncIterator[None]:
             pytrace=False,
         )
 
-    # Nothing else in this process may hold a lock when the truncate runs.
-    #
-    # `TRUNCATE` takes an `AccessExclusiveLock` on every table it names. The
-    # engine is a module global whose pool outlives a test, so a connection
-    # checked back in while still inside a transaction keeps its
-    # `RowExclusiveLock` — and the next test's truncate deadlocks against it:
-    #
-    #     DeadlockDetectedError: deadlock detected
-    #     Process A waits for AccessExclusiveLock on relation X
-    #     Process B waits for RowExclusiveLock on relation Y
-    #
-    # That is the flakiness. It presented as timeouts and dropped
-    # connections, in a different test every run, passing on re-run — because
-    # whether the lock was still held depended on timing. Disposing *after*
-    # the truncate was tried and did nothing, which is the clue: the holder
-    # is already there before the test starts.
-    await dispose_engine()
-    init_engine(cfg)
-
-    async with session_scope() as db:
-        await db.execute(TRUNCATE_SQL)
+    await _truncate_everything(cfg)
 
     redis: Redis = Redis.from_url(cfg.redis_url, decode_responses=True)
     keys = [key async for key in redis.scan_iter("ratelimit:*")]
