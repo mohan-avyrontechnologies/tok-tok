@@ -20,6 +20,24 @@
 
 set -euo pipefail
 
+# ------------------------------------------------- Git Bash mangles arguments
+#
+# On Windows, MSYS rewrites any argument that looks like an absolute POSIX
+# path into a Windows path before handing it to a native binary. `aws.exe` is
+# native, so `--name /toktok/prod/TOKTOK_JWT_SECRET` arrives as
+# `C:/Program Files/Git/toktok/prod/TOKTOK_JWT_SECRET` and the API rejects it:
+#
+#     ValidationException: Parameter name must be a fully qualified name.
+#
+# Which is a true statement about a name nobody typed. The same applies to
+# `--health-check-path /health` and to every other leading-slash value here.
+#
+# Both variables are needed — the first is honoured by older Git for Windows,
+# the second by newer MSYS2 — and both are inert on Linux and macOS, where
+# they are simply unused environment variables.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
 REGION=ap-southeast-1
 ACCOUNT=907797501400
 PREFIX=/toktok/prod

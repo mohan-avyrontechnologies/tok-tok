@@ -18,6 +18,24 @@
 
 set -euo pipefail
 
+# ------------------------------------------------- Git Bash mangles arguments
+#
+# On Windows, MSYS rewrites any argument that looks like an absolute POSIX
+# path into a Windows path before handing it to a native binary. `aws.exe` is
+# native, so `--name /toktok/prod/TOKTOK_JWT_SECRET` arrives as
+# `C:/Program Files/Git/toktok/prod/TOKTOK_JWT_SECRET` and the API rejects it:
+#
+#     ValidationException: Parameter name must be a fully qualified name.
+#
+# Which is a true statement about a name nobody typed. The same applies to
+# `--health-check-path /health` and to every other leading-slash value here.
+#
+# Both variables are needed — the first is honoured by older Git for Windows,
+# the second by newer MSYS2 — and both are inert on Linux and macOS, where
+# they are simply unused environment variables.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
 ACCOUNT=907797501400
 REGION=ap-southeast-1
 REPO=rugvailabs/Tok-Tok
@@ -192,12 +210,14 @@ fi
 # Created here with a retention, because Express Mode creates it without one
 # and "never expire" is a bill that grows quietly for log lines nobody will
 # ever read.
-if exists aws logs describe-log-groups --log-group-name-prefix /ecs/toktok-api \
-     --query 'logGroups[0].logGroupName' --output text; then
-  aws logs create-log-group --log-group-name /ecs/toktok-api 2>/dev/null || true
-  aws logs put-retention-policy --log-group-name /ecs/toktok-api --retention-in-days 14
-  echo "log group /ecs/toktok-api: 14 day retention"
-fi
+#
+# Unconditional. `describe-log-groups` exits 0 when it matches nothing, so
+# guarding on it was a condition that was always true and read like a check.
+# `create-log-group` is the thing that can fail, and the only way it fails
+# here is the group already existing, which is the state we want.
+aws logs create-log-group --log-group-name /ecs/toktok-api 2>/dev/null || true
+aws logs put-retention-policy --log-group-name /ecs/toktok-api --retention-in-days 14
+echo "log group /ecs/toktok-api: 14 day retention"
 
 echo
 echo "Done. Nothing created so far costs anything."
