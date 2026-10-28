@@ -283,12 +283,24 @@ class TestTheCheapRefusals:
         assert await reminders_for(abhi["user"]["id"]) == []
 
 
-class TestGroupsAreNotReadUnlessAsked:
-    async def test_a_group_is_left_alone_by_default(
+class TestGroupsAreReadToo:
+    """This class was `TestGroupsAreNotReadUnlessAsked`.
+
+    A group was left alone by default, on the reasoning that a group is where
+    a casual aside becomes a tracked commitment in front of other people and
+    that should be asked for rather than assumed. The hazard was real and it
+    was two separate things — work landing on somebody who was never
+    addressed, and somebody being chased over a throwaway line — and both are
+    closed in the engine now rather than by keeping groups silent. See
+    `assist_is_on`.
+
+    What survives is the switch, and the property that made groups safe
+    enough to turn on: nobody is nudged about a question asked of the room.
+    """
+
+    async def test_a_group_is_read_by_default(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
-        """A group is where a casual aside becomes a tracked commitment in
-        front of other people. That is asked for, not assumed."""
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         await register(second_device, email="abhi@example.com", display_name="Abhi")
         created = await client.post(
@@ -301,12 +313,25 @@ class TestGroupsAreNotReadUnlessAsked:
         message_id = await say(client, mohan, conversation_id, "have you finished the login logic?")
         intent = await run_engine(message_id, llm)
 
-        assert intent is None
-        assert llm.calls == 0
+        assert intent is not None
+        assert llm.calls == 1
+        # Read, and nobody is nudged: the question was asked of the room and
+        # guessing who owes the answer would chase the wrong person. This is
+        # the property that made turning groups on safe, so it is asserted
+        # here rather than only in the switched-on case below.
+        async with session_scope() as db:
+            assert list(await db.scalars(select(ReplyWatch))) == []
 
-    async def test_a_group_switched_on_is_read(
+    async def test_a_group_switched_off_is_not(
         self, client: AsyncClient, second_device: AsyncClient
     ) -> None:
+        """The switch is what is left of the old default, and it still works.
+
+        Checked before the extraction, so a declined conversation costs
+        nothing: a model call on every message of a chat somebody asked not
+        to be read is both a bill and a claim the product has no business
+        making.
+        """
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         await register(second_device, email="abhi@example.com", display_name="Abhi")
         created = await client.post(
@@ -317,18 +342,14 @@ class TestGroupsAreNotReadUnlessAsked:
         async with session_scope() as db:
             conversation = await db.get(Conversation, conversation_id)
             assert conversation is not None
-            conversation.assist_enabled = True
+            conversation.assist_enabled = False
 
         llm = FakeLlm(A_QUESTION)
         message_id = await say(client, mohan, conversation_id, "have you finished the login logic?")
         intent = await run_engine(message_id, llm)
 
-        assert intent is not None
-        assert llm.calls == 1
-        # Read, but nobody is nudged: the question was asked of the room and
-        # guessing who owes the answer would chase the wrong person.
-        async with session_scope() as db:
-            assert list(await db.scalars(select(ReplyWatch))) == []
+        assert intent is None
+        assert llm.calls == 0
 
 
 class TestTheModelIsToldWhatNowIs:
@@ -426,7 +447,16 @@ class TestTheSwitch:
 
         assert found["assist_enabled"] is True
 
-    async def test_a_group_is_not(self, client: AsyncClient) -> None:
+    async def test_a_group_is_too(self, client: AsyncClient) -> None:
+        """This asserted `False`, and the default changed.
+
+        A group was not read because that is where a casual aside becomes a
+        tracked commitment in front of other people. What made it unsafe was
+        work landing on somebody who was never addressed, and both halves of
+        that are closed in the engine now rather than by keeping groups
+        silent — see `assist_is_on`. A commitment made in the chat most
+        people use for work is the one the product most needs to catch.
+        """
         mohan = await register(client, email="mohan@example.com", display_name="Mohan")
         created = await client.post(
             "/v1/groups", json={"title": "Design"}, headers=auth_headers(mohan)
@@ -435,7 +465,7 @@ class TestTheSwitch:
         listing = await client.get("/v1/conversations", headers=auth_headers(mohan))
         found = next(c for c in listing.json()["conversations"] if c["id"] == created.json()["id"])
 
-        assert found["assist_enabled"] is False
+        assert found["assist_enabled"] is True
 
     async def test_switching_off_a_direct_chat_stops_it_being_read(
         self, client: AsyncClient, second_device: AsyncClient

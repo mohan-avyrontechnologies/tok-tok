@@ -475,11 +475,78 @@ class TestTheLayersBelowTheGate:
 
 
 class TestConversationsThatAreNotRead:
-    async def test_a_group_is_not_read_unless_somebody_asked(
+    async def test_a_promise_in_a_group_is_owed_to_nobody(
         self, client: Any, second_device: Any
     ) -> None:
-        """`assist_is_on` defaults off for a group: that is where a casual
-        aside becomes a tracked commitment in front of other people."""
+        """This asserted that a group is not read at all, and that has changed.
+
+        `assist_is_on` defaulted off for a group, because a group is where a
+        casual aside becomes a tracked commitment in front of other people.
+        The hazard was two separate things — work landing on somebody who was
+        never addressed, and somebody being chased on the strength of a
+        throwaway line — and both are closed structurally now, which is what
+        the assertion below is about.
+
+        "I will send the deck" said to a room is still the speaker's own task,
+        chased on their own phone. What it is not is a promise to any
+        particular person: `owed_to` needs exactly one other member, because
+        picking one of four to start chasing on would be inventing an
+        audience. So nobody else is told, nobody else is nudged, and the row
+        is the same thing the speaker would have got by typing it in Notes.
+        """
+        abhilash = await register(
+            client, email="abhilash@example.com", display_name="Abhilash", password=PASSWORD
+        )
+        uday = await register(
+            second_device, email="uday@example.com", display_name="Uday", password=PASSWORD
+        )
+        # A third, so this is a room and not a two-person chat wearing a
+        # group's label. The rule is about how many other people are present,
+        # not about which table the conversation is in — see the test below.
+        sharath = await register(
+            client, email="sharath@example.com", display_name="Sharath", password=PASSWORD
+        )
+        group = await client.post(
+            "/v1/groups",
+            json={
+                "title": "Platform",
+                "member_ids": [uday["user"]["id"], sharath["user"]["id"]],
+            },
+            headers=auth_headers(abhilash),
+        )
+        assert group.status_code == 201, group.text
+
+        sent = await send(
+            client, abhilash, group.json()["id"], "I will send the deck by tomorrow at 11 AM"
+        )
+        llm = RecordingLlm(
+            {
+                "kind": "promise",
+                "confidence": 0.99,
+                "task": "send the deck",
+                "evidence_quote": "I will send the deck",
+            }
+        )
+        async with session_scope() as db:
+            created = await ObligationEngine(db, llm).read_message(sent.json()["id"])
+
+            assert len(created) == 1
+            assert created[0].owner_id == abhilash["user"]["id"]
+            assert created[0].assigner_id is None
+            assert created[0].waiting_ids == []
+
+    async def test_a_two_person_group_is_a_chat_with_one_other_person(
+        self, client: Any, second_device: Any
+    ) -> None:
+        """So the promise is owed to them, label notwithstanding.
+
+        The rule is "exactly one other person in the conversation", and that
+        is deliberately about the room rather than about `conversation.type`.
+        A group of two is a room with one other person in it, and "I will
+        send the deck" said in it was said to them — reading the type instead
+        would leave the one person it was obviously promised to with nothing,
+        for no reason they could see.
+        """
         abhilash = await register(
             client, email="abhilash@example.com", display_name="Abhilash", password=PASSWORD
         )
@@ -495,6 +562,52 @@ class TestConversationsThatAreNotRead:
 
         sent = await send(
             client, abhilash, group.json()["id"], "I will send the deck by tomorrow at 11 AM"
+        )
+        llm = RecordingLlm(
+            {
+                "kind": "promise",
+                "confidence": 0.99,
+                "task": "send the deck",
+                "evidence_quote": "I will send the deck",
+            }
+        )
+        async with session_scope() as db:
+            created = await ObligationEngine(db, llm).read_message(sent.json()["id"])
+
+            assert len(created) == 1
+            assert created[0].waiting_ids == [uday["user"]["id"]]
+
+    async def test_a_conversation_switched_off_never_reaches_a_model(
+        self, client: Any, second_device: Any
+    ) -> None:
+        """The switch is what is left of the old default, and it still holds.
+
+        Checked before the extraction rather than after it, so a declined
+        conversation costs nothing — a model call on every message of a chat
+        somebody asked not to be read is both a bill and a privacy claim the
+        product has no business making.
+        """
+        abhilash = await register(
+            client, email="abhilash@example.com", display_name="Abhilash", password=PASSWORD
+        )
+        uday = await register(
+            second_device, email="uday@example.com", display_name="Uday", password=PASSWORD
+        )
+        group = await client.post(
+            "/v1/groups",
+            json={"title": "Platform", "member_ids": [uday["user"]["id"]]},
+            headers=auth_headers(abhilash),
+        )
+        conversation_id = group.json()["id"]
+        off = await client.put(
+            f"/v1/conversations/{conversation_id}/assist",
+            json={"enabled": False},
+            headers=auth_headers(abhilash),
+        )
+        assert off.status_code == 200
+
+        sent = await send(
+            client, abhilash, conversation_id, "I will send the deck by tomorrow at 11 AM"
         )
         llm = RecordingLlm(
             {

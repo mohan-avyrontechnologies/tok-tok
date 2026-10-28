@@ -75,13 +75,40 @@ MIN_SPLIT = dt.timedelta(minutes=20)
 def assist_is_on(conversation: Conversation) -> bool:
     """Whether this conversation is read at all.
 
-    NULL means "the default for this kind": on for a direct chat, off for a
-    group. A group is where a casual aside becomes a tracked commitment in
-    front of other people, and that is asked for rather than assumed.
+    NULL means "the default for this kind", and it is now on for both.
+
+    Groups were off, on the reasoning that a group is where a casual aside
+    becomes a tracked commitment in front of other people, and that should be
+    asked for rather than assumed. The hazard was real and it was two
+    separate things: work assigned to somebody who had not been addressed,
+    and somebody else being chased on the strength of a throwaway line.
+
+    Both are closed now, structurally rather than by a switch:
+
+    * Nothing is assigned to anybody who was not named. `_assignee` matches
+      the name against the people actually in the room, and in a group there
+      is no "the only other person here" shortcut to fall back on — a task
+      whose person cannot be settled stays on the speaker's side as "for Hari
+      — which one?" rather than landing on a guess.
+
+    * A promise made in a group is owed to nobody. `owed_to` is set only when
+      there is exactly one other person in the conversation, because "I'll
+      send the deck" said to a room is said to the room, and picking one of
+      them to start chasing on would be inventing an audience. The row is
+      still the speaker's own task, chased on their own phone, exactly as if
+      they had typed it themselves.
+
+    So what a group gets is what a direct chat gets, minus the one thing that
+    needed a name and did not have one. Nothing is posted into the
+    conversation and no other member is told anything — these are private
+    rows — which is the other half of why the old caution no longer applies.
+
+    `assist_enabled` stays as the per-conversation switch, and off is still
+    off. The default is what changed, not the ability to decline.
     """
     if conversation.assist_enabled is not None:
         return conversation.assist_enabled
-    return conversation.type == "direct"
+    return True
 
 
 class AssistService:
