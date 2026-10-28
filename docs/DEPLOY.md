@@ -1,0 +1,303 @@
+# Deploying Tok-Tok
+
+Production runs on AWS in `ap-southeast-1`, account `907797501400`. Neon keeps
+the database and the object storage; Redis is Upstash; the phone gets its
+JavaScript from EAS Update.
+
+Everything here is reproducible from this repository. The two things that are
+not in git, deliberately, are the secrets — they live in SSM Parameter Store
+and are written by a script that prompts rather than by a command you type.
+
+```
+GitHub push to main
+  └── .github/workflows/ci.yml
+        ├── backend   lint · types · migrate · alembic check · pytest
+        ├── frontend  generated client · typecheck · jest · web build
+        └── deploy    needs: [backend, frontend]      ← hard gate
+              ├── build and push  ECR  toktok-api:<sha>
+              ├── register        infra/aws/toktok-api-taskdef.json
+              ├── deploy          ECS Express Mode (Fargate + ALB + canary)
+              ├── verify          /health reports <sha>, /ready all true
+              ├── release         Amplify job for the web
+              └── verify          the web app answers
+```
+
+## Why ECS Express Mode and not App Runner
+
+App Runner was the obvious choice and it is unavailable: AWS
+[closed it to new customers](https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html)
+and recommends ECS Express Mode instead. On this account
+`apprunner list-services` returns `SubscriptionRequiredException`, which is the
+service refusing the account rather than a missing permission.
+
+It turned out to be the better answer anyway. App Runner does not support
+WebSockets, and Tok-Tok's realtime layer is Socket.IO — it would have fallen
+back to HTTP long-polling on every phone, silently. Express Mode puts an
+Application Load Balancer in front, which handles WebSocket upgrades, and
+still hands back `https://<name>.ecs.ap-southeast-1.on.aws/` with TLS
+terminated for you. That last part is what makes running without a custom
+domain possible at all: a bare ALB cannot hold a certificate for its own
+`*.elb.amazonaws.com` name.
+
+It also brings canary deployments and a 5XX rollback alarm, which is more than
+Render had.
+
+## The layout
+
+| Piece | Where | Notes |
+|---|---|---|
+| `toktok-api` | ECS Express Mode, Fargate, 0.5 vCPU / 1 GB | Root `Dockerfile`, port 8000, health check `/health`, min 1 task |
+| `toktok-web` | Amplify Hosting, built from this repo | Avoids a second load balancer, which is about $24/month |
+| Images | ECR `toktok-api`, `toktok-web` | Tagged `<short sha>` and `latest`; last 10 untagged expire |
+| Secrets | SSM Parameter Store `/toktok/prod/*` | SecureString. Free at standard tier |
+| Redis | Upstash | Socket.IO backplane, arq queue, rate limits, presence |
+| Database | Neon `toktok-sg`, branch `main` | Migrated on boot by `scripts/prestart.py` |
+| Object storage | Neon buckets | The four `TOKTOK_S3_*` values |
+| Logs | CloudWatch `/ecs/toktok-api` | 14-day retention, set in `bootstrap.sh` |
+
+**The API must never scale to zero.** It runs the arq worker and its
+once-a-minute cron in-process (`TOKTOK_RUN_WORKER_IN_API=true`), so a scaled-to-zero
+API is a product that stops reminding anybody of anything. `minTaskCount` is 1
+and that is a requirement, not a default.
+
+**The health check is `/health`, not `/ready`.** `/ready` reports on Postgres,
+Redis, storage, mail and the worker. Wiring that to the load balancer means a
+Redis blip kills a task that is serving traffic perfectly well, and its
+replacement boots into the same blip. `/ready` is for the deploy gate and for
+you; `/health` is for the ALB.
+
+## First-time set-up
+
+### 1. Permissions
+
+The deploy user needs real permissions. Attach `AdministratorAccess` to
+`toktok-deploy` for the bootstrap, or a policy covering IAM role creation, EC2
+describe, ECR, ECS, SSM and Amplify. Verify from the machine that will run it —
+not from the console, which can be signed in as somebody else:
+
+```bash
+aws sts get-caller-identity --profile toktok     # must be 907797501400
+aws ec2 describe-vpcs --profile toktok --region ap-southeast-1 \
+  --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId'
+```
+
+If the second command says `UnauthorizedOperation`, the policy is not on this
+user however it looks in the console. Common cause: it was attached to a role
+or a group of the same name.
+
+### 2. Bootstrap — free
+
+```bash
+AWS_PROFILE=toktok bash infra/aws/bootstrap.sh
+```
+
+Creates the default VPC if missing, the two IAM roles Express Mode needs, the
+GitHub OIDC provider and deploy role, both ECR repositories with lifecycle
+policies, the two plain SSM parameters and the log group. Idempotent — run it
+again after a failure.
+
+It refuses to run against the wrong account, and it creates nothing that costs
+money.
+
+### 3. Secrets — free, and never typed
+
+```bash
+AWS_PROFILE=toktok bash infra/aws/put-secrets.sh
+```
+
+Prompts for each of the thirteen, hidden, and reports only the character count.
+Press enter to skip one. Nothing reaches your shell history or the process
+list, which is the entire reason it is a script and not a list of commands.
+
+**`TOKTOK_JWT_SECRET` is the one to be careful with.** `render.yaml` declared it
+`generateValue: true`, so Render generated it and it exists nowhere in this
+repository. Every access token and every stored refresh token is signed with
+it. Copy the value from the Render dashboard; a fresh one is a forced sign-out
+of every account and every phone.
+
+### 4. GitHub
+
+Repository → Settings → Secrets and variables → Actions → **Variables**.
+All of these are variables, not secrets. With OIDC there is no AWS secret to
+store, which is the point: a long-lived key in a CI system turns a repository
+leak into an account leak.
+
+| Variable | Value |
+|---|---|
+| `AWS_REGION` | `ap-southeast-1` |
+| `AWS_ACCOUNT_ID` | `907797501400` |
+| `AWS_ROLE_ARN` | `arn:aws:iam::907797501400:role/github-actions-toktok` |
+| `ECR_REPOSITORY_API` | `toktok-api` |
+| `ECS_SERVICE_API` | `toktok-api` |
+| `AMPLIFY_APP_ID` | after the Amplify app exists |
+| `API_URL` | the `https://…ecs.ap-southeast-1.on.aws` URL |
+| `WEB_URL` | the Amplify URL |
+
+Also create a `production` environment, which the deploy job names. An
+environment with a required reviewer turns every deploy into a decision; leave
+it unprotected for automatic deploys.
+
+### 5. The Amplify app
+
+Connect this repository, branch `main`, and set two environment variables on
+the app: `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL`, both the API URL.
+They are inlined into the bundle at build time, so they must be right before a
+build rather than after it. Turn off Amplify's own auto-build on push — the
+workflow triggers it, after the API is verified, and two triggers would race.
+
+## Deploying
+
+Push to `main`. That is the whole of it.
+
+The deploy job will not start unless both test jobs pass, and it will not run
+at all on a pull request. A push whose tests fail changes nothing in
+production.
+
+To deploy without a code change, re-run the workflow from the Actions tab.
+
+### What the verification actually proves
+
+Waiting for the API to return 200 proves nothing: the old task answers 200 for
+the whole of a rollout, so a failed deploy looks exactly like a successful one.
+`/health` reports the commit it was built from, so the job waits for *this*
+commit to be the one answering, and fails after ten minutes if it never is.
+
+Then `/ready` must report every one of its five checks true. A deploy that is
+live but cannot reach Redis has broken every socket and every queued job, and
+should not be reported as green.
+
+The web step asserts a 200 and claims no more. Whether the bundle points at the
+right API cannot be checked from CI with any confidence — the value is inlined
+into a hashed chunk rather than rendered into the page. The real check is
+opening the site and logging in: a wrong API origin fails immediately and
+loudly on CORS.
+
+### Migrations
+
+`scripts/prestart.py` runs `alembic upgrade head` on every boot, so **a push to
+main runs a migration against production.** This is unchanged from Render and
+is restated because it is easy to assume a new platform changed it.
+
+Alembic locks its version table, so a canary task and the outgoing task cannot
+race destructively — the loser waits. With `maxTaskCount: 2` that is the only
+concurrency that can occur. If this ever runs more tasks, move the migration to
+a separate step.
+
+Before a migration that is not purely additive, dry-run it on a Neon branch:
+
+Branch `main` in the Neon console — a branch is a copy of production including
+its data — and point alembic at it:
+
+```bash
+export TOKTOK_DATABASE_URL="<the branch URL, non-pooler host>"
+uv run alembic current        # confirms it is where production is
+uv run alembic upgrade head
+uv run alembic downgrade <the revision you started from>
+uv run alembic upgrade head
+```
+
+Down and back up as well as up: a downgrade that does not work is a rollback
+you do not have.
+
+## Rolling back
+
+| Symptom | Do this |
+|---|---|
+| A bad deploy, caught by the canary | Nothing. Express Mode's 5XX alarm holds it and the old task keeps serving. |
+| A bad deploy that got through | Re-register the previous task definition revision and update the service. The image is still in ECR under its commit tag — which is why the deploy tags by SHA and not only `latest`. |
+| The phone is broken but the server is fine | Publish an EAS update on the runtime the installed APK is on. Lands on the second launch. |
+| The server is broken and you need Render back | `render.yaml` is still in git. Re-apply the blueprint and paste the secrets. Plan on an hour, almost all of it secrets. |
+
+```bash
+# The previous revision, by number
+aws ecs describe-task-definition --task-definition toktok-api --profile toktok \
+  --query 'taskDefinition.revision'
+
+aws ecs update-express-gateway-service --profile toktok \
+  --service-arn arn:aws:ecs:ap-southeast-1:907797501400:service/default/toktok-api \
+  --task-definition-arn arn:aws:ecs:ap-southeast-1:907797501400:task-definition/toktok-api:<N> \
+  --monitor-resources
+```
+
+## The phone
+
+`EXPO_PUBLIC_API_URL` lives in `eas.json`, per build profile. `lib/config.ts`
+reads it through `process.env`, which Metro **inlines into the JavaScript
+bundle** — so the API URL ships in the bundle, not in the native binary.
+
+That has a useful consequence: an EAS update can move an already-installed APK
+between backends without a rebuild. Publish an update pointing at the new API
+and the phone follows on its second launch; publish one pointing back and it
+returns. About ninety seconds either way, no sideload.
+
+```bash
+# Move the installed build to a different backend
+cd apps/mobile
+npx eas-cli@latest update --branch preview --environment preview \
+  --non-interactive --message "point at AWS"
+```
+
+A new native build is needed only when native code, permissions or
+`runtimeVersion` change. Bump `runtimeVersion` and `android.versionCode` in
+`app.json` together, and remember that an update published on runtime *N* will
+not reach a build on runtime *N−1* — which is the mechanism that keeps two
+backends cleanly separated during a cutover.
+
+```bash
+npx eas-cli@latest build --platform android --profile preview
+```
+
+## Costs
+
+About $62 a month, and Render was $0, so the comparison worth having is against
+nothing rather than against Render's bill.
+
+| Line | $ / month |
+|---|---|
+| Fargate, 0.5 vCPU / 1 GB | 22.49 |
+| Application Load Balancer | 24.24 |
+| Amplify Hosting | ~2 |
+| CloudWatch Logs | ~2 |
+| ECR | 0.20 |
+| SSM Parameter Store | 0 |
+| Upstash Redis | see below |
+
+The load balancer is the single largest line and it is not optional — it is
+what terminates TLS and carries the WebSocket upgrade. Running the web app on
+Amplify rather than a second Express Mode service is what keeps there from
+being two of them.
+
+Two levers if it needs to come down: ARM64/Graviton takes roughly 20% off the
+Fargate line, and `--cpu`/`--memory` in the task definition are the difference
+between $22 and the $45 that Express Mode's 1 vCPU / 2 GB default would cost.
+
+### Redis, and why the free tier may not be enough
+
+arq polls Redis for queued work. With the default `poll_delay` of 0.5s that is
+a few commands every second, around 350,000 a day, whether or not anything is
+queued — before a single message, socket or rate-limit check. Free Redis tiers
+are metered in the 10,000-a-day to 500,000-a-month range, so the poll loop
+alone can exhaust a month's allowance in hours.
+
+Three ways out, in the order worth trying:
+
+1. **Raise `poll_delay`** in `WorkerSettings`. At 2s the command rate drops
+   fourfold, at the cost of up to two seconds before a queued push leaves. The
+   reminder sweep is cron-driven and unaffected.
+2. **Pay per command** on Upstash. Predictable only if the poll rate is.
+3. **ElastiCache Valkey `cache.t4g.micro`**, about $11.68 a month flat, in the
+   default VPC alongside the task. No metering, no surprise.
+
+Whatever it is, the URL goes in `/toktok/prod/TOKTOK_REDIS_URL` and nothing
+else changes. Upstash needs `rediss://` — two s's, it is TLS only.
+
+## Render, while it still exists
+
+Keep `render.yaml` in git after the Render services are deleted. It is the
+rollback artefact; mark it dead in a comment rather than removing the file.
+
+The free Render instance was kept awake by an external ping at cron-job.org,
+outside this repository — so there is nothing in git to remove. Delete that
+cron **after** the Render services, not before: a sleeping Render instance
+takes 72 seconds to answer its first request, which looks exactly like a
+broken rollback target at the moment you might need one.

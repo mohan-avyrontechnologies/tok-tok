@@ -174,3 +174,194 @@ jobs:
 
       - name: Build web
         run: npm run build --workspace @toktok/web
+
+  # --------------------------------------------------------------------------
+  # Deploy
+  # --------------------------------------------------------------------------
+  #
+  # In this file rather than its own, and gated with `needs`, which is the
+  # whole point. A separate workflow would have to watch this one through
+  # `workflow_run` — an indirection that runs the deploy definition from the
+  # default branch, not from the commit, and that nobody remembers when
+  # reading either file. `needs` is a hard gate: if lint, types, the migration
+  # check, pytest, the generated client or the web build fail, nothing is
+  # built and nothing is deployed.
+  #
+  # `if` is belt and braces on top of that. Without it this would run on every
+  # pull request from a fork, with a production role attached.
+  deploy:
+    name: Deploy — ECR, API, then web
+    needs: [backend, frontend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+
+    permissions:
+      # The OIDC token GitHub mints for this job. The whole reason there is no
+      # AWS access key in this repository.
+      id-token: write
+      contents: read
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_API: ${{ vars.ECR_REPOSITORY_API }}
+      ECS_SERVICE_API: ${{ vars.ECS_SERVICE_API }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assume the deploy role
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          # Named with the run id so a CloudTrail entry can be traced back to
+          # the exact workflow run that made it.
+          role-session-name: gha-${{ github.run_id }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      # The commit, short. Tagging only `latest` would leave a rollback with
+      # no name for the build that worked — see the rollback section of
+      # docs/DEPLOY.md, which depends on this tag existing.
+      - name: Name this build
+        run: echo "IMAGE_TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build and push the API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY_API }}:${{ env.IMAGE_TAG }}
+            ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY_API }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The task definition carries its own reasoning as `_`-prefixed keys,
+      # which the AWS CLI rejects as unknown parameters. Stripped here rather
+      # than kept in a second uncommented copy that would drift.
+      - name: Register the task definition
+        id: taskdef
+        run: |
+          image="${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY_API }}:${IMAGE_TAG}"
+          jq 'walk(if type == "object" then
+                     with_entries(select(.key | startswith("_") | not))
+                   else . end)' infra/aws/toktok-api-taskdef.json \
+            | sed "s#IMAGE_PLACEHOLDER#${image}#" > /tmp/taskdef.json
+
+          arn=$(aws ecs register-task-definition \
+                  --cli-input-json file:///tmp/taskdef.json \
+                  --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "arn=$arn" >> "$GITHUB_OUTPUT"
+          echo "registered $arn"
+
+      # Create on the first run, update after. Express Mode keeps the load
+      # balancer, the auto scaling, the canary and the 5XX rollback alarm
+      # across an update, so this is the whole of a deploy.
+      #
+      # The official aws-actions/amazon-ecs-deploy-express-service action is
+      # deliberately not used: it builds a container definition from an image
+      # and a list of plain environment variables, and this service needs
+      # `secrets` from SSM, which means bringing our own task definition.
+      - name: Deploy the API
+        run: |
+          set -o pipefail
+          arn="${{ steps.taskdef.outputs.arn }}"
+
+          if aws ecs describe-express-gateway-service \
+               --service-arn "arn:aws:ecs:${AWS_REGION}:${{ vars.AWS_ACCOUNT_ID }}:service/default/${ECS_SERVICE_API}" \
+               >/dev/null 2>&1; then
+            echo "updating ${ECS_SERVICE_API}"
+            aws ecs update-express-gateway-service \
+              --service-arn "arn:aws:ecs:${AWS_REGION}:${{ vars.AWS_ACCOUNT_ID }}:service/default/${ECS_SERVICE_API}" \
+              --task-definition-arn "$arn" \
+              --monitor-resources
+          else
+            echo "creating ${ECS_SERVICE_API}"
+            aws ecs create-express-gateway-service \
+              --service-name "${ECS_SERVICE_API}" \
+              --infrastructure-role-arn "arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/ecsInfrastructureRoleForExpressServices" \
+              --task-definition-arn "$arn" \
+              --health-check-path /health \
+              --scaling-target '{"minTaskCount":1,"maxTaskCount":2}' \
+              --monitor-resources
+          fi
+
+      # The verification that matters, and the one it is easiest to get wrong.
+      #
+      # Waiting for a 200 proves nothing: the old task answers 200 for the
+      # whole of a deploy, so a failed rollout looks exactly like a successful
+      # one. `/health` reports the commit it was built from, so this waits for
+      # *this* commit to be the one answering.
+      - name: Wait for the API to be this commit
+        run: |
+          api="${{ vars.API_URL }}"
+          for i in $(seq 1 60); do
+            got=$(curl -fsS --max-time 10 "$api/health" | jq -r '.commit // ""' || true)
+            if [ "$got" = "${GITHUB_SHA}" ]; then
+              echo "api is serving ${GITHUB_SHA}"
+              exit 0
+            fi
+            echo "attempt $i: serving '${got:-nothing}'"
+            sleep 10
+          done
+          echo "::error::api never reported ${GITHUB_SHA} on /health"
+          exit 1
+
+      # And the dependencies, which /health deliberately does not check.
+      # Postgres, Redis, storage, mail and the worker. A deploy that is live
+      # but cannot reach Redis is a deploy that has broken every socket and
+      # every queued job, and it should not be reported as green.
+      - name: Require every readiness check to pass
+        run: |
+          body=$(curl -fsS --max-time 20 "${{ vars.API_URL }}/ready")
+          echo "$body" | jq .
+          failed=$(echo "$body" | jq -r '[.checks[] | select(.ok != true) | .name] | join(", ")')
+          if [ -n "$failed" ]; then
+            echo "::error::not ready: $failed"
+            exit 1
+          fi
+
+      # Only now the web, and the order is not cosmetic. NEXT_PUBLIC_* is
+      # inlined into the bundle at build time, so a web build that runs before
+      # the API it points at is live produces a site that cannot talk to
+      # anything, cached at the CDN.
+      #
+      # Amplify builds from the repository itself; the two NEXT_PUBLIC_
+      # variables are set once on the Amplify app rather than passed here.
+      - name: Build and release the web app
+        run: |
+          job=$(aws amplify start-job \
+                  --app-id "${{ vars.AMPLIFY_APP_ID }}" \
+                  --branch-name main --job-type RELEASE \
+                  --query 'jobSummary.jobId' --output text)
+          echo "amplify job $job"
+
+          for i in $(seq 1 60); do
+            status=$(aws amplify get-job \
+                       --app-id "${{ vars.AMPLIFY_APP_ID }}" \
+                       --branch-name main --job-id "$job" \
+                       --query 'job.summary.status' --output text)
+            case "$status" in
+              SUCCEED) echo "web released"; exit 0 ;;
+              FAILED|CANCELLED) echo "::error::amplify job $job: $status"; exit 1 ;;
+            esac
+            echo "attempt $i: $status"
+            sleep 15
+          done
+          echo "::error::amplify job $job did not finish"
+          exit 1
+
+      # A 200, and no more than that is claimed. Whether the bundle points at
+      # the right API cannot be asserted from here with any confidence: the
+      # value is inlined into a hashed chunk, not rendered into the page, so a
+      # grep of the home page passes or fails for reasons unrelated to the
+      # thing being checked. The real check is opening the site and logging in,
+      # where a wrong API origin fails immediately and loudly on CORS — see
+      # docs/DEPLOY.md.
+      - name: The web app answers
+        run: |
+          curl -fsS --max-time 20 -o /dev/null \
+            -w 'web: %{http_code}\n' "${{ vars.WEB_URL }}"

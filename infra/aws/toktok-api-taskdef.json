@@ -1,0 +1,212 @@
+{
+  "_comment": [
+    "The API task, registered by CI on every deploy.",
+    "",
+    "Express Mode will accept `--primary-container` instead of a task",
+    "definition and build one for you, and two things make that unusable here.",
+    "",
+    "It takes `environment` and not `secrets`, so the JWT secret, the database",
+    "URL and nine API keys would sit in plaintext in a task definition that",
+    "anybody with ecs:DescribeTaskDefinition can read. And it takes whole",
+    "vCPUs, where this runs comfortably in half of one — the difference between",
+    "$22 and $45 a month.",
+    "",
+    "So we register this and hand Express Mode the ARN. It still manages the",
+    "load balancer, the auto scaling, the canary and the 5XX rollback alarm.",
+    "",
+    "Two requirements come from Express Mode rather than from ECS: the",
+    "container must be named `Main`, and it must have exactly one TCP port",
+    "mapping with both a containerPort and a name.",
+    "",
+    "IMAGE_PLACEHOLDER is substituted by the deploy job with the commit-tagged",
+    "image. Never `latest` — see the deploy job for why a rollback needs a name",
+    "for the build that worked.",
+    "",
+    "Every key beginning with an underscore is a comment and is stripped by the",
+    "deploy job before this reaches the AWS CLI, which rejects keys it does not",
+    "know. The one line that does it:",
+    "",
+    "  jq 'walk(if type == \"object\" then",
+    "        with_entries(select(.key | startswith(\"_\") | not)) else . end)'",
+    "",
+    "Comments in a file the CLI consumes are a small cost for not having the",
+    "reasoning live somewhere else and rot."
+  ],
+
+  "family": "toktok-api",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+
+  "cpu": "512",
+  "memory": "1024",
+
+  "_comment_sizing": [
+    "0.5 vCPU / 1 GB. The API also runs the arq worker and its cron in-process",
+    "(TOKTOK_RUN_WORKER_IN_API), so this container is never idle and must never",
+    "scale to zero — the once-a-minute reminder sweep lives here.",
+    "",
+    "Raise memory before vCPU if it struggles: the embedded worker holds a",
+    "second connection pool and the LLM clients, and Python is more likely to",
+    "want headroom than cycles."
+  ],
+
+  "executionRoleArn": "arn:aws:iam::907797501400:role/ecsTaskExecutionRole",
+
+  "_comment_no_task_role": [
+    "No taskRoleArn. The application calls no AWS API at all: Postgres is Neon,",
+    "object storage is a Neon bucket reached with its own keys, push is",
+    "Firebase, mail is Resend. Giving it a role it does not use is permission",
+    "nobody needs and nobody will remember to remove."
+  ],
+
+  "containerDefinitions": [
+    {
+      "name": "Main",
+      "image": "IMAGE_PLACEHOLDER",
+      "essential": true,
+
+      "portMappings": [
+        {
+          "containerPort": 8000,
+          "name": "http",
+          "protocol": "tcp"
+        }
+      ],
+
+      "_comment_stop": [
+        "Thirty seconds to stop. The default is 30 and it is stated rather than",
+        "inherited: this container is draining HTTP requests and an arq worker",
+        "that may be mid-job, and SIGKILL in the middle of a push send is a",
+        "notification nobody gets and a job nobody retries."
+      ],
+      "stopTimeout": 30,
+
+      "environment": [
+        { "name": "TOKTOK_ENV", "value": "production" },
+        { "name": "TOKTOK_LOG_JSON", "value": "true" },
+
+        { "name": "TOKTOK_GEOCODING_DRIVER", "value": "nominatim" },
+        {
+          "name": "TOKTOK_GEOCODING_AGENT",
+          "value": "Tok-Tok/0.1 (+https://github.com/rugvailabs/Tok-Tok)"
+        },
+
+        { "name": "TOKTOK_S3_BUCKET", "value": "toktok" },
+        { "name": "TOKTOK_S3_REGION", "value": "ap-southeast-1" },
+
+        { "name": "TOKTOK_RUN_WORKER_IN_API", "value": "true" },
+        { "name": "TOKTOK_EXTERNAL_WORKER", "value": "false" },
+
+        { "name": "TOKTOK_OBLIGATIONS_UI_FOR_ALL", "value": "true" },
+        { "name": "TOKTOK_OBLIGATIONS_NOTIFY", "value": "true" },
+
+        { "name": "TOKTOK_PUSH_DRIVER", "value": "firebase" },
+        { "name": "TOKTOK_ASR_DRIVER", "value": "sarvam" },
+        { "name": "TOKTOK_TTS_DRIVER", "value": "sarvam" },
+        { "name": "TOKTOK_LLM_DRIVER", "value": "google" },
+        { "name": "TOKTOK_GOOGLE_MODEL", "value": "gemini-3.5-flash-lite" },
+        { "name": "TOKTOK_GOOGLE_FALLBACK_MODEL", "value": "gemini-3.5-flash" },
+        { "name": "TOKTOK_TRANSLATION_DRIVER", "value": "google" },
+        { "name": "TOKTOK_MAIL_DRIVER", "value": "resend" },
+        { "name": "TOKTOK_MAIL_FROM_NAME", "value": "Tok-Tok" },
+
+        {
+          "_comment": [
+            "True, and it matters more behind an ALB than it did behind",
+            "Render's proxy. The rate limiter keys on the client address, and",
+            "behind a load balancer the real one arrives in X-Forwarded-For.",
+            "Set this false and every request on earth shares one bucket."
+          ],
+          "name": "TOKTOK_TRUST_PROXY_HEADERS",
+          "value": "true"
+        }
+      ],
+
+      "_comment_secrets": [
+        "Pulled from SSM Parameter Store at task start by the execution role,",
+        "so no secret is stored in this file, in the task definition revision,",
+        "or in GitHub.",
+        "",
+        "The execution role needs ssm:GetParameters on /toktok/prod/* and",
+        "kms:Decrypt on the key the SecureStrings use — AmazonECSTaskExecution-",
+        "RolePolicy does NOT include either. See ecs-execution-ssm-policy.json;",
+        "without it the task fails to start with ResourceInitializationError and",
+        "no hint about which parameter."
+      ],
+      "secrets": [
+        {
+          "name": "TOKTOK_JWT_SECRET",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_JWT_SECRET"
+        },
+        {
+          "name": "TOKTOK_DATABASE_URL",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_DATABASE_URL"
+        },
+        {
+          "name": "TOKTOK_REDIS_URL",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_REDIS_URL"
+        },
+        {
+          "name": "TOKTOK_S3_ENDPOINT_URL",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_S3_ENDPOINT_URL"
+        },
+        {
+          "name": "TOKTOK_S3_PUBLIC_URL",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_S3_PUBLIC_URL"
+        },
+        {
+          "name": "TOKTOK_S3_ACCESS_KEY",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_S3_ACCESS_KEY"
+        },
+        {
+          "name": "TOKTOK_S3_SECRET_KEY",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_S3_SECRET_KEY"
+        },
+        {
+          "name": "TOKTOK_FIREBASE_CREDENTIALS",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_FIREBASE_CREDENTIALS"
+        },
+        {
+          "name": "TOKTOK_GOOGLE_API_KEY",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_GOOGLE_API_KEY"
+        },
+        {
+          "name": "TOKTOK_SARVAM_API_KEY",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_SARVAM_API_KEY"
+        },
+        {
+          "name": "TOKTOK_RESEND_API_KEY",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_RESEND_API_KEY"
+        },
+        {
+          "name": "TOKTOK_MAIL_FROM",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_MAIL_FROM"
+        },
+        {
+          "_comment": [
+            "The web origin, in SSM rather than inline because it changes once",
+            "during the cutover and then never. CORS admits it and password",
+            "reset links point at it, so a stale value is a login nobody can",
+            "complete from an email nobody can use."
+          ],
+          "name": "TOKTOK_CORS_ORIGINS",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_CORS_ORIGINS"
+        },
+        {
+          "name": "TOKTOK_WEB_BASE_URL",
+          "valueFrom": "arn:aws:ssm:ap-southeast-1:907797501400:parameter/toktok/prod/TOKTOK_WEB_BASE_URL"
+        }
+      ],
+
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/toktok-api",
+          "awslogs-region": "ap-southeast-1",
+          "awslogs-stream-prefix": "api",
+          "awslogs-create-group": "true"
+        }
+      }
+    }
+  ]
+}
