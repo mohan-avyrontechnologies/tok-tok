@@ -228,49 +228,73 @@ class TestQuietHours:
 
 
 class TestEscalation:
-    async def _exhaust(self, obligation_id: str) -> None:
-        """Push the nudge count to the cap, as the sweep would have over days."""
-        from toktok.core import obligations as machine
+    """What the person waiting hears, which used to be almost nothing.
 
+    The old shape escalated to them *once*, after the owner had ignored four
+    nudges, and then went quiet. Two tests here pinned that, and both are
+    rewritten: the asker is now told every pass, in their own sentence, and
+    the escalation they used to get is unreachable because the cap it fired
+    at is gone.
+
+    The escalation path is kept wired for a deployment that puts a cap back —
+    see `Policy.max_nudges` — and the last test here is the one case that
+    needs no cap to be interesting: a promise nobody asked for has nobody to
+    tell.
+    """
+
+    async def _at_the_cap(self, obligation_id: str, count: int = 4) -> None:
+        """A nudge count that would have been the cap, when there was one."""
         async with session_scope() as db:
             await db.execute(
                 update(Obligation)
                 .where(Obligation.id == obligation_id)
-                .values(reminder_count=machine.DEFAULT_POLICY.max_nudges)
+                .values(reminder_count=count)
             )
 
-    async def test_the_person_waiting_is_told_when_the_owner_stops_answering(
+    async def test_the_person_waiting_is_told_every_time(
         self, client: Any, second_device: Any
     ) -> None:
+        """The change, and the reason for it.
+
+        This asserted an `escalation` — one message to the asker after four
+        ignored nudges. Which meant that in the common case, where the owner
+        simply had not got round to it, the person who actually asked heard
+        nothing for two hours and then nothing ever again. They assumed it
+        had been handled.
+
+        Now every pass tells both: the owner that somebody is waiting for
+        their reply, the asker that there has been no reply. Same row,
+        opposite sentences — which is what `audience` is for.
+        """
         boss, worker = await two_accounts(client, second_device)
-        obligation_id = await an_assignment(
-            assigner=boss, owner=worker, source_id="msg_esc", deadline=None
-        )
-        await self._exhaust(obligation_id)
+        await an_assignment(assigner=boss, owner=worker, source_id="msg_esc", deadline=None)
 
         _, nudges = await sweep()
-        escalations = [n for n in nudges if n.reason == "escalation"]
 
-        assert escalations, [n.reason for n in nudges]
+        waiting = [n for n in nudges if n.reason == "still_waiting"]
+        assert waiting, [n.reason for n in nudges]
         # To the assigner, about the owner — the opposite reading of the row.
-        assert escalations[0].user_id == boss
-        assert escalations[0].role == "waiting"
-        assert escalations[0].counterparty == "Uday"
+        assert waiting[0].user_id == boss
+        assert waiting[0].role == "waiting"
+        assert waiting[0].counterparty == "Uday"
 
-    async def test_it_is_recorded_and_never_repeated(self, client: Any, second_device: Any) -> None:
-        """A repeated escalation is a nag about somebody else's work."""
+        # And the owner, in the same pass.
+        asked = [n for n in nudges if n.reason == "awaiting_response"]
+        assert asked and asked[0].user_id == worker
+        assert asked[0].role == "owner"
+
+    async def test_it_keeps_telling_them(self, client: Any, second_device: Any) -> None:
+        """No cap, which is the decision rather than a missing number.
+
+        A question that stops being mentioned is one that quietly stopped
+        mattering. The exits are a reply or the asker calling it off, and
+        both are somebody's choice rather than a counter running out.
+        """
         boss, worker = await two_accounts(client, second_device)
         obligation_id = await an_assignment(
             assigner=boss, owner=worker, source_id="msg_esc_once", deadline=None
         )
-        await self._exhaust(obligation_id)
-
-        _, first = await sweep()
-        assert [n for n in first if n.reason == "escalation"]
-        assert (await reload(obligation_id)).escalated_at is not None
-
-        # Put it back in a state the sweep will look at again.
-        await self._exhaust(obligation_id)
+        await self._at_the_cap(obligation_id, count=40)
         async with session_scope() as db:
             await db.execute(
                 update(Obligation)
@@ -278,8 +302,11 @@ class TestEscalation:
                 .values(next_reminder_at=NOW, state="waiting_for_response")
             )
 
-        _, second = await sweep()
-        assert [n for n in second if n.reason == "escalation"] == []
+        _, nudges = await sweep()
+
+        # Forty nudges in and still saying it, to both of them.
+        assert [n for n in nudges if n.reason == "still_waiting" and n.user_id == boss]
+        assert [n for n in nudges if n.reason == "awaiting_response" and n.user_id == worker]
 
     async def test_a_promise_nobody_asked_for_escalates_to_nobody(
         self, client: Any, second_device: Any
@@ -305,10 +332,12 @@ class TestEscalation:
             assert created is not None
             obligation_id = created.id
 
-        await self._exhaust(obligation_id)
+        await self._at_the_cap(obligation_id)
         _, nudges = await sweep()
 
+        # And nothing at all to the person waiting, because there is not one.
         assert [n for n in nudges if n.reason == "escalation"] == []
+        assert [n for n in nudges if n.reason == "still_waiting"] == []
         assert (await reload(obligation_id)).escalated_at is None
 
 
@@ -342,17 +371,18 @@ class TestTheRecipientsOwnChoice:
         obligation_id = await an_assignment(
             assigner=boss, owner=worker, source_id="msg_optout_esc", deadline=None
         )
-        from toktok.core import obligations as machine
-
+        # A count that was the cap when there was one. `max_nudges` is None
+        # now — uncapped is the decision — so reading the number off the
+        # policy would write NULL into a NOT NULL column.
         async with session_scope() as db:
             await db.execute(
-                update(Obligation)
-                .where(Obligation.id == obligation_id)
-                .values(reminder_count=machine.DEFAULT_POLICY.max_nudges)
+                update(Obligation).where(Obligation.id == obligation_id).values(reminder_count=4)
             )
 
         _, nudges = await sweep()
-        escalations = [n for n in nudges if n.reason == "escalation"]
+        # The asker is told every pass now rather than escalated to once, so
+        # this is the nudge that carries their own opt-out.
+        escalations = [n for n in nudges if n.reason == "still_waiting"]
         assert escalations
         assert escalations[0].user_id == boss
         assert escalations[0].notify_obligations is False

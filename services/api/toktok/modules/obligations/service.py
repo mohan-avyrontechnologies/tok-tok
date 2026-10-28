@@ -107,6 +107,23 @@ def _require_what_the_trigger_needs(obligation: Obligation) -> None:
 RETRIGGER_WINDOW = dt.timedelta(minutes=2)
 
 
+def waiting_party(obligation: Obligation) -> str:
+    """Who is owed an answer, or "" when nobody is.
+
+    Lives here rather than in the engine because both need it and the engine
+    already imports from this module — the other way round is a cycle, and a
+    second copy is how two places come to disagree about who is waiting.
+
+    The assigner first, then anybody else watching. A promise made unprompted
+    has neither, and that absence is meaningful rather than missing data: there
+    is no one to escalate to because no one asked.
+    """
+    if obligation.assigner_id:
+        return obligation.assigner_id
+    waiting = [w for w in (obligation.waiting_ids or []) if w and w != obligation.owner_id]
+    return waiting[0] if waiting else ""
+
+
 class ObligationService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -745,6 +762,30 @@ class ObligationService:
             evidence=", ".join(changed),
         )
         return obligation
+
+    async def stop_asking(self, *, user_id: str, obligation_id: str) -> Obligation:
+        """ "Never mind, I do not need this any more."
+
+        The asker's exit from an unanswered question, and the second of the
+        two the cadence has — the other is the person replying.
+
+        Theirs alone. The chase exists because *they* asked, so they are the
+        one entitled to call it off, and the person being chased already has
+        the better exit: answering. Letting the awaited person end it would
+        make the nudging switchable off by whoever is ignoring it.
+
+        Lands on `cancelled`, which is the honest state and already means
+        this: the reason for the thing stopped existing. Not `completed` —
+        nothing was done — and not `dismissed`, which says the product
+        misread a sentence when in fact it read it correctly and the asker
+        changed their mind.
+        """
+        obligation = await self.for_user(user_id=user_id, obligation_id=obligation_id)
+        if waiting_party(obligation) != user_id:
+            raise PermissionDeniedError("Only the person waiting can stop asking about this.")
+        if obligation.state in machine.TERMINAL:
+            raise ValidationError("That is already finished.")
+        return await self.apply(obligation, "cancelled", actor="person", actor_id=user_id)
 
     # -- which one of them did you mean ----------------------------------
 

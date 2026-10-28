@@ -41,7 +41,7 @@ pass over every acceptance in the product.
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy import select
@@ -76,7 +76,7 @@ from toktok.modules.obligations.schemas import (
     passes,
     system_prompt,
 )
-from toktok.modules.obligations.service import ObligationService, task_key
+from toktok.modules.obligations.service import ObligationService, task_key, waiting_party
 from toktok.modules.places.naming import PlaceNaming
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.interfaces import GeocodingProvider, LlmProvider
@@ -639,6 +639,59 @@ class ObligationEngine:
             for_text=for_text,
             now=now,
         )
+
+    async def answered_by(self, message: Message) -> int:
+        """Any message from the awaited person settles what they were asked.
+
+        *Any* message, deliberately, and only for a `question`.
+
+        Judging whether a particular reply actually answered the question
+        would mean a model call on every message in every watched chat, and
+        would still be wrong sometimes. Closing eagerly is wrong in the cheap
+        direction: the cost is a nudge that does not happen, against the cost
+        of chasing somebody about a thing they already answered — which is
+        how an app gets muted. The same reasoning the old `ReplyWatch` was
+        built on, which is where this sentence comes from.
+
+        Scoped to `question` and not to an assignment, and that distinction
+        is the point. An ask is settled by a reply; a task is settled by
+        doing it. "ok thanks" in a chat where somebody also owes you a deck
+        must not silence the deck.
+
+        Returns how many were settled, for the log line.
+        """
+        if not message.conversation_id or not message.sender_id:
+            return 0
+        rows = list(
+            await self.db.scalars(
+                select(Obligation).where(
+                    Obligation.conversation_id == message.conversation_id,
+                    Obligation.owner_id == message.sender_id,
+                    Obligation.kind == "question",
+                    Obligation.state == "waiting_for_response",
+                    Obligation.deleted_at.is_(None),
+                )
+            )
+        )
+        for row in rows:
+            # The chase stops; the row does not change state.
+            #
+            # A column rather than a transition, for the reason
+            # `snoozed_until` and `paused_at` are columns: `state` says where
+            # the *work* has got to, and "they replied" is not a verdict on
+            # the work. Reading "answered" as `accepted` would record an
+            # agreement nobody made — a reply saying "no, I can't" would
+            # become a promise.
+            row.answered_at = row.answered_at or dt.datetime.now(dt.UTC)
+            row.next_reminder_at = None
+        if rows:
+            await self.db.flush()
+            log.info(
+                "obligation.question_answered",
+                message_id=message.id,
+                settled=len(rows),
+            )
+        return len(rows)
 
     async def _assignee(
         self, conversation: Conversation, message: Message, named: str | None
@@ -1290,6 +1343,7 @@ class ObligationEngine:
                 # rather than in a second query for the same reason as the
                 # rest: the sweep resolves every recipient once.
                 User.open_task_reminders,
+                User.reply_wait,
             ).where(User.id.in_(user_ids))
         )
         return {
@@ -1299,12 +1353,23 @@ class ObligationEngine:
                     quiet_start_hour=start,
                     quiet_end_hour=end,
                     open_tasks=open_tasks,
+                    reply_wait=reply_wait,
                 ),
                 notify_obligations=notify,
                 announce_enabled=aloud,
                 language=language,
             )
-            for user_id, enabled, start, end, notify, aloud, language, open_tasks in rows
+            for (
+                user_id,
+                enabled,
+                start,
+                end,
+                notify,
+                aloud,
+                language,
+                open_tasks,
+                reply_wait,
+            ) in rows
         }
 
     async def _known_to(self, user_id: str) -> list[str]:
@@ -1362,7 +1427,7 @@ class ObligationEngine:
         # lazily would turn a tidy loop into a thousand round trips. Owners and
         # whoever is waiting on them, because an escalation addresses the
         # second group and needs their opt-out too.
-        involved = {o.owner_id for o in due} | {w for o in due if (w := _first_waiting(o))}
+        involved = {o.owner_id for o in due} | {w for o in due if (w := waiting_party(o))}
         prefs = await self._prefs_for(involved)
 
         for obligation in due:
@@ -1373,6 +1438,24 @@ class ObligationEngine:
             # interval in the policy is still the product's to set; the hours
             # somebody does not want to be disturbed in are theirs.
             policy = prefs.get(obligation.owner_id, DEFAULT_PREFS).policy
+
+            # Except how long to wait for a reply, which belongs to whoever
+            # is waiting.
+            #
+            # `reply_wait` is the asker's patience — how long they are
+            # willing to go without an answer before anything is said. Read
+            # off the owner it would be the opposite: the person being chased
+            # would control their own chasing, and could switch it off.
+            #
+            # Composed onto the owner's policy rather than replacing it,
+            # because the quiet window still has to be the owner's — they are
+            # the one being woken.
+            waiting_on = waiting_party(obligation)
+            if waiting_on:
+                policy = replace(
+                    policy,
+                    first_nudge=prefs.get(waiting_on, DEFAULT_PREFS).policy.first_nudge,
+                )
 
             # A time trigger firing, checked before the deadline branches
             # because for these two the same instant means something else.
@@ -1544,11 +1627,15 @@ class ObligationEngine:
                 reminder_count=obligation.reminder_count,
                 now=now,
                 policy=policy,
+                answered=obligation.answered_at is not None,
             )
             obligation.next_reminder_at = _not_in_quiet_hours(
                 plan.next_reminder_at, zone=obligation.timezone, policy=policy
             )
             counts["nudged"] += 1
+            # The last nudge, so the next one is fifteen minutes from now
+            # rather than from when the question was asked.
+            obligation.last_nag_at = now
             nudges.append(
                 await self._nudge(
                     obligation,
@@ -1558,6 +1645,28 @@ class ObligationEngine:
                     prefs=prefs,
                 )
             )
+
+            # And the person waiting, every time rather than once at a cap.
+            #
+            # They asked, and the thing they asked about has gone unanswered
+            # for hours; being told that is the whole value of having asked
+            # through something that tracks it. The old shape told them once,
+            # after four nudges, as an escalation — so the common case was the
+            # asker hearing nothing at all and assuming it had been handled.
+            #
+            # Two sentences for one fact, which is why `audience` exists: the
+            # owner is being asked to reply, the asker is being told there has
+            # been no reply. Same row, opposite readings.
+            if waiting_on:
+                nudges.append(
+                    await self._nudge(
+                        obligation,
+                        reason="still_waiting",
+                        audience="waiting",
+                        now=now,
+                        prefs=prefs,
+                    )
+                )
 
             if plan.escalate:
                 escalation = await self._escalation(obligation, now=now, prefs=prefs)
@@ -1600,7 +1709,7 @@ class ObligationEngine:
         if audience == "owner":
             recipient, counterparty, role = obligation.owner_id, assigner_name, "owner"
         else:
-            recipient, counterparty, role = _first_waiting(obligation), owner_name, "waiting"
+            recipient, counterparty, role = waiting_party(obligation), owner_name, "waiting"
 
         return Nudge(
             user_id=recipient,
@@ -1652,7 +1761,7 @@ class ObligationEngine:
         """
         if obligation.escalated_at is not None:
             return None
-        if not _first_waiting(obligation):
+        if not waiting_party(obligation):
             return None
 
         obligation.escalated_at = now
@@ -1684,19 +1793,6 @@ def _asleep(obligation: Obligation, *, now: dt.datetime) -> bool:
     `core/task_triggers.py` for the pure side.
     """
     return obligation.snoozed_until is not None and obligation.snoozed_until > now
-
-
-def _first_waiting(obligation: Obligation) -> str:
-    """Who is owed an answer, or "" when nobody is.
-
-    The assigner first, then anybody else watching. A promise made unprompted
-    has neither, and that absence is meaningful rather than missing data: there
-    is no one to escalate to because no one asked.
-    """
-    if obligation.assigner_id:
-        return obligation.assigner_id
-    waiting = [w for w in (obligation.waiting_ids or []) if w and w != obligation.owner_id]
-    return waiting[0] if waiting else ""
 
 
 def _not_in_quiet_hours(
@@ -1755,6 +1851,12 @@ def _describe(open_items: list[Obligation]) -> str:
 
 
 def _at_cap(obligation: Obligation, policy: machine.Policy) -> bool:
+    if policy.max_nudges is None:
+        # No cap, which is the default. An unanswered question that stops
+        # being mentioned is one that quietly stopped mattering, which is the
+        # opposite of tracking it — so the asking continues and both parties
+        # keep hearing about it until somebody ends it. See `Policy`.
+        return False
     return obligation.reminder_count >= policy.max_nudges
 
 

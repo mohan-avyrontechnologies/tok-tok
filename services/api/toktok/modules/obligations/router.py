@@ -674,6 +674,33 @@ async def hand_over(
     return _out(obligation, user_id)
 
 
+@router.post(
+    "/{obligation_id}/stop-asking",
+    response_model=ObligationOut,
+    summary="Never mind, I do not need this",
+)
+async def stop_asking(
+    obligation_id: str,
+    service: ServiceDep,
+    sio: SioDep,
+    user_id: CurrentUserId,
+) -> ObligationOut:
+    """The asker's way out of an unanswered question.
+
+    One of the two exits the chase has — the other is the person replying,
+    which any message from them does. Without this the only way to end it
+    would be the person who is ignoring it choosing to stop ignoring it,
+    which is not an exit at all.
+
+    Theirs alone, and the permission check is the point rather than a
+    formality: letting the awaited person call it off would make the nudging
+    switchable off by whoever it is aimed at.
+    """
+    obligation = await service.stop_asking(user_id=user_id, obligation_id=obligation_id)
+    await _changed(sio, obligation, "cancelled", actor_id=user_id)
+    return _out(obligation, user_id)
+
+
 @router.post("/{obligation_id}/complete", response_model=ObligationOut, summary="It is done")
 async def complete_obligation(
     obligation_id: str, service: ServiceDep, sio: SioDep, user_id: CurrentUserId

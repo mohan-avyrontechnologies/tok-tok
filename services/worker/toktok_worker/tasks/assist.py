@@ -80,6 +80,19 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
         noted: list[tuple[str, str]] = []
         try:
             engine = ObligationEngine(db, get_llm_provider())
+            # Settled first, before anything is read out of this message.
+            #
+            # Free — one indexed UPDATE — and the order matters: a reply that
+            # both answers an old question and makes a new promise should
+            # close the one and open the other, and the other way round would
+            # let the new row be mistaken for the old one.
+            #
+            # Any message from the person who was asked counts. See
+            # `answered_by` for why judging the reply is not worth a model
+            # call on every message in every chat.
+            said = await db.get(Message, message_id)
+            if said is not None:
+                await engine.answered_by(said)
             rows = await engine.read_message(message_id)
             # All read inside the session: these instances are detached once
             # it closes.

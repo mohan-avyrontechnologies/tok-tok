@@ -66,6 +66,7 @@ class UserService:
             announce_categories=user.announce_categories,
             notify_obligations=user.notify_obligations,
             open_task_reminders=user.open_task_reminders,
+            reply_wait=user.reply_wait,
             default_recording_language=user.default_recording_language,
         )
 
@@ -213,6 +214,12 @@ class UserService:
 
         if changes.notify_obligations is not None:
             user.notify_obligations = changes.notify_obligations
+
+        if changes.reply_wait is not None:
+            # The asker's patience. Stored as given: the schema's `Literal`
+            # refused anything else and the table has the same four as a
+            # check constraint.
+            user.reply_wait = changes.reply_wait
 
         if changes.open_task_reminders is not None:
             # Stored as given. The schema's `Literal` already refused

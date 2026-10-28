@@ -132,6 +132,23 @@ class User(Base, TimestampMixin):
     open_task_reminders: Mapped[str] = mapped_column(
         String(16), default="after_1h", server_default="after_1h", nullable=False
     )
+    #: How long somebody gets to answer a question before both people hear
+    #: about it.
+    #:
+    #: One of `obligations.DELAY_CHOICES`, same vocabulary as
+    #: `open_task_reminders` and a different default — four hours rather than
+    #: one. An open task is a note to yourself and an hour of quiet is
+    #: politeness; an unanswered question is somebody *else* being chased,
+    #: and four hours is about the span in which a normal conversation
+    #: answers itself.
+    #:
+    #: The asker's setting, not the awaited person's. It is the asker who
+    #: decides how long they are willing to wait before saying anything, and
+    #: reading it off the person being chased would let them turn off their
+    #: own chasing.
+    reply_wait: Mapped[str] = mapped_column(
+        String(16), default="after_4h", server_default="after_4h", nullable=False
+    )
     # What language a recording's summary comes back in. NULL means "whatever
     # `preferred_language` is", which is today's behaviour — not a second copy
     # of it, because somebody who changes their interface language should not
@@ -168,6 +185,10 @@ class User(Base, TimestampMixin):
         CheckConstraint(
             "open_task_reminders IN ('immediately', 'after_1h', 'after_4h', 'when_i_ask')",
             name="open_task_reminders_known",
+        ),
+        CheckConstraint(
+            "reply_wait IN ('immediately', 'after_1h', 'after_4h', 'when_i_ask')",
+            name="reply_wait_known",
         ),
         # Hours, not instants. Checked in the database as well as in the schema
         # because the sweep reads these to decide whether to stay quiet, and a
@@ -1715,6 +1736,19 @@ class Obligation(Base):
     #: aliases change, and a stored shortlist is the copy that goes stale
     #: between the recording and the tap.
     for_text: Mapped[str | None] = mapped_column(String(120))
+
+    #: When the person who was asked said something back.
+    #:
+    #: A column and not a state, for the reason `snoozed_until` and
+    #: `paused_at` are columns: `state` says where the *work* has got to, and
+    #: "they replied" is not a verdict on the work. Reading a reply as
+    #: `accepted` would record an agreement nobody made — "no, I can't"
+    #: would become a promise.
+    #:
+    #: Set by any message from the awaited person in that conversation, and
+    #: only for a `question`. What it does is stop the chase: see
+    #: `schedule_for`.
+    answered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     # --- the nag loop ---
     # Asleep until this instant. The one thing both triggers check, so a

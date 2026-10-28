@@ -342,12 +342,18 @@ def state_of(raw: str) -> State:
 #: somebody who works from the list rather than from notifications should be
 #: able to say so, and because an assistant with no off switch gets muted
 #: wholesale.
-OPEN_TASK_CHOICES: dict[str, dt.timedelta | None] = {
+DELAY_CHOICES: dict[str, dt.timedelta | None] = {
     "immediately": dt.timedelta(0),
     "after_1h": dt.timedelta(hours=1),
     "after_4h": dt.timedelta(hours=4),
     "when_i_ask": None,
 }
+
+#: Kept as the old name so the migration, the tests and the client that read
+#: it keep working. One vocabulary, two settings with different defaults —
+#: how long an open task stays quiet, and how long somebody gets to answer a
+#: question before both parties hear about it.
+OPEN_TASK_CHOICES = DELAY_CHOICES
 
 #: The default, and it is not "immediately".
 #:
@@ -362,6 +368,28 @@ OPEN_TASK_CHOICES: dict[str, dt.timedelta | None] = {
 #: not wait an hour to hear about it.
 DEFAULT_OPEN_TASKS = "after_1h"
 
+#: How long somebody gets to answer before the asking starts.
+#:
+#: Four hours, which is longer than the open-task hour and deliberately so.
+#: An open task is a note to yourself and an hour of quiet is politeness. An
+#: unanswered question is somebody *else* being chased, and four hours is
+#: about the span in which a normal conversation answers itself — most
+#: questions never need a reminder at all, and the ones nudged at twenty
+#: minutes were nudged about a message the person had not finished reading.
+DEFAULT_REPLY_WAIT = "after_4h"
+
+
+def reply_wait_delay(choice: str | None) -> dt.timedelta | None:
+    """How long to wait for a reply, or the default for anything unknown.
+
+    Coerced rather than refused, like `open_task_delay`, and falling back the
+    same way: to a delay rather than to silence. An unreadable value must not
+    be the reason nobody was ever chased.
+    """
+    if choice in DELAY_CHOICES:
+        return DELAY_CHOICES[choice]
+    return DELAY_CHOICES[DEFAULT_REPLY_WAIT]
+
 
 def open_task_delay(choice: str | None) -> dt.timedelta | None:
     """The chosen delay, or the default for anything unrecognised.
@@ -372,9 +400,9 @@ def open_task_delay(choice: str | None) -> dt.timedelta | None:
     audible, which is the failure direction that matters — the alternative
     reading of an unknown value is silence, and silence is the bug.
     """
-    if choice in OPEN_TASK_CHOICES:
-        return OPEN_TASK_CHOICES[choice]
-    return OPEN_TASK_CHOICES[DEFAULT_OPEN_TASKS]
+    if choice in DELAY_CHOICES:
+        return DELAY_CHOICES[choice]
+    return DELAY_CHOICES[DEFAULT_OPEN_TASKS]
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,9 +416,25 @@ class Policy:
 
     # Waiting for an answer. First nudge is not immediate: most questions are
     # answered within minutes and should never produce a reminder at all.
-    first_nudge: dt.timedelta = dt.timedelta(minutes=20)
-    nudge_interval: dt.timedelta = dt.timedelta(minutes=30)
-    max_nudges: int = 4
+    #
+    # Four hours rather than twenty minutes, and then every fifteen until it
+    # is answered or called off. The old shape — 20m, then 30m, four times,
+    # then one escalation and silence — was wrong at both ends. Twenty
+    # minutes chases somebody about a message they may not have finished
+    # reading; stopping after four means the thing everybody has forgotten
+    # about is the thing nothing mentions again.
+    #
+    # `first_nudge` is this person's own setting. See `DELAY_CHOICES`, and
+    # `None` for "only when I ask".
+    first_nudge: dt.timedelta | None = dt.timedelta(hours=4)
+    nudge_interval: dt.timedelta = dt.timedelta(minutes=15)
+    # No cap. Uncapped is the product decision rather than a missing number:
+    # a question that stops being asked about is a question that quietly
+    # stopped mattering, which is the opposite of what tracking it was for.
+    #
+    # Kept as a field so a deployment can put a ceiling back, and the
+    # escalation path below stays reachable when one is set.
+    max_nudges: int | None = None
 
     # Before a deadline, to the person who owes the work. Three touches at
     # widening distance, matching how people actually plan.
@@ -551,6 +595,7 @@ def policy_for(
     quiet_start_hour: int,
     quiet_end_hour: int,
     open_tasks: str | None = None,
+    reply_wait: str | None = None,
     base: Policy = DEFAULT_POLICY,
 ) -> Policy:
     """`base`, with this person's own two settings in place of the defaults.
@@ -566,7 +611,12 @@ def policy_for(
     branch, and there is no second way to spell it that could disagree with
     the first.
     """
-    chosen = replace(base, open_task_after=open_task_delay(open_tasks))
+    chosen = replace(
+        base,
+        open_task_after=open_task_delay(open_tasks),
+        # The asker's patience, as the first nudge. See `Policy.first_nudge`.
+        first_nudge=reply_wait_delay(reply_wait),
+    )
     if not quiet_hours_enabled:
         return replace(chosen, quiet_start_hour=0, quiet_end_hour=0)
     return replace(chosen, quiet_start_hour=quiet_start_hour, quiet_end_hour=quiet_end_hour)
@@ -577,17 +627,35 @@ def next_nudge_at(
     created_at: dt.datetime,
     count: int,
     policy: Policy = DEFAULT_POLICY,
+    last_nudge_at: dt.datetime | None = None,
 ) -> dt.datetime | None:
-    """When the next waiting-for-response nudge is due, or `None` when done.
+    """When the next waiting-for-response nudge is due, or `None` for never.
 
-    `None` is the cap being reached, and the caller turns that into
-    `nudge_cap_reached` — one escalation to the assigner and then silence.
+    Two shapes, and which one applies is the count. The first is a wait: the
+    person gets `first_nudge` — four hours by default, their own setting — to
+    answer before anybody is told anything. After that it is a repeating
+    interval, every fifteen minutes, until the question is answered or
+    called off.
+
+    `None` means no more: either the asking is switched off for this person
+    (`first_nudge` is None, "only when I ask"), or a deployment has set
+    `max_nudges` and it has been reached — which the caller turns into
+    `nudge_cap_reached`, one escalation and then silence. With no cap, which
+    is the default, that branch is unreachable.
+
+    Measured from `last_nudge_at` once the repeating has started, not from
+    `created_at` plus a multiple. A question asked three days ago and nudged
+    a minute ago is due in fifteen minutes, not three days overdue — and the
+    arithmetic version got that wrong for any row the sweep had missed a
+    pass on.
     """
-    if count >= policy.max_nudges:
+    if policy.first_nudge is None:
+        return None
+    if policy.max_nudges is not None and count >= policy.max_nudges:
         return None
     if count == 0:
         return created_at + policy.first_nudge
-    return created_at + policy.first_nudge + policy.nudge_interval * count
+    return (last_nudge_at or created_at) + policy.nudge_interval
 
 
 def deadline_reminders(
@@ -704,6 +772,12 @@ def schedule_for(
     # A time trigger needs no such flag: it has a deadline, so it never
     # reaches the branch this guards.
     watched_place: bool = False,
+    # Whether the person who was asked has said anything back.
+    #
+    # Stops the chase without touching the state — see
+    # `Obligation.answered_at`. A reply is not a verdict on the work, so
+    # there is nothing for the machine to move.
+    answered: bool = False,
 ) -> Schedule:
     """The next thing that should happen to this obligation, if anything.
 
@@ -714,7 +788,18 @@ def schedule_for(
         return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
 
     if state == "waiting_for_response":
-        due = next_nudge_at(created_at=created_at, count=reminder_count, policy=policy)
+        if answered:
+            # They replied. Nothing more to ask about, and nobody to tell:
+            # the asker finds out by reading the reply.
+            return Schedule(state=state, next_reminder_at=None, reminder_count=reminder_count)
+        due = next_nudge_at(
+            created_at=created_at,
+            count=reminder_count,
+            policy=policy,
+            # So a row the sweep missed a pass on is due fifteen minutes from
+            # its last nudge rather than retroactively overdue.
+            last_nudge_at=last_nag_at,
+        )
         if due is None:
             # Cap reached: the assigner is told once and the nagging stops.
             return Schedule(

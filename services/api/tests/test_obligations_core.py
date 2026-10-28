@@ -15,6 +15,7 @@ test that matters most in this file.
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -270,34 +271,92 @@ class TestTheLifecycle:
 
 
 class TestWaitingForResponseNudges:
-    def test_the_first_nudge_is_not_immediate(self) -> None:
-        """Most questions are answered in minutes and deserve no reminder."""
-        assert next_nudge_at(created_at=NOW, count=0) == NOW + dt.timedelta(minutes=20)
+    """The unanswered-ask cadence, which changed at both ends.
 
-    def test_then_every_thirty_minutes(self) -> None:
-        assert next_nudge_at(created_at=NOW, count=1) == NOW + dt.timedelta(minutes=50)
-        assert next_nudge_at(created_at=NOW, count=2) == NOW + dt.timedelta(minutes=80)
-        assert next_nudge_at(created_at=NOW, count=3) == NOW + dt.timedelta(minutes=110)
+    It was: twenty minutes, then every thirty, four times, then one
+    escalation to the asker and silence. Both ends were wrong.
 
-    def test_it_stops_after_four(self) -> None:
-        assert next_nudge_at(created_at=NOW, count=4) is None
+    Twenty minutes chases somebody about a message they may not have
+    finished reading — and the asker, who is the person actually waiting,
+    heard nothing at all until the fourth nudge had been ignored, by which
+    time the common outcome was them assuming it had been handled.
 
-    def test_reaching_the_cap_escalates_exactly_once(self) -> None:
+    It is now: the asker's own wait, four hours by default, and then every
+    fifteen minutes until the question is answered or called off. Both people
+    hear about it each time, in opposite sentences — see the sweep.
+    """
+
+    def test_the_first_nudge_waits_four_hours(self) -> None:
+        """Long enough that a normal conversation answers itself.
+
+        Most questions never need a reminder at all, which is the reason the
+        first one is a wait rather than an interval.
+        """
+        assert next_nudge_at(created_at=NOW, count=0) == NOW + dt.timedelta(hours=4)
+
+    def test_then_every_fifteen_minutes(self) -> None:
+        assert next_nudge_at(created_at=NOW, count=1, last_nudge_at=NOW) == NOW + dt.timedelta(
+            minutes=15
+        )
+        assert next_nudge_at(created_at=NOW, count=9, last_nudge_at=NOW) == NOW + dt.timedelta(
+            minutes=15
+        )
+
+    def test_the_interval_runs_from_the_last_nudge_not_from_the_question(self) -> None:
+        """Otherwise a missed sweep makes a row retroactively overdue.
+
+        The old arithmetic was `created_at + first + interval * count`, so a
+        question asked three days ago and nudged a minute ago came out three
+        days overdue and fired again immediately. Measuring from the last
+        nudge makes a missed pass cost one interval rather than all of them.
+        """
+        long_ago = NOW - dt.timedelta(days=3)
+        recent = NOW - dt.timedelta(minutes=1)
+
+        due = next_nudge_at(created_at=long_ago, count=40, last_nudge_at=recent)
+
+        assert due == recent + dt.timedelta(minutes=15)
+
+    def test_it_does_not_stop(self) -> None:
+        """Uncapped, and that is the decision rather than a missing number.
+
+        A question that stops being asked about is one that quietly stopped
+        mattering, which is the opposite of what tracking it was for. The
+        exits are a reply or the asker calling it off, both of which are
+        somebody's decision.
+        """
+        assert next_nudge_at(created_at=NOW, count=400, last_nudge_at=NOW) is not None
+        assert DEFAULT_POLICY.max_nudges is None
+
+    def test_only_when_i_ask_says_nothing(self) -> None:
+        # The asker's setting, and the one value that returns to silence.
+        quiet = replace(DEFAULT_POLICY, first_nudge=None)
+
+        assert next_nudge_at(created_at=NOW, count=0, policy=quiet) is None
+        assert next_nudge_at(created_at=NOW, count=5, policy=quiet, last_nudge_at=NOW) is None
+
+    def test_a_cap_can_be_put_back_and_still_escalates_once(self) -> None:
+        """The escalation path is kept reachable rather than deleted.
+
+        Nothing sets a cap today, so `nudge_cap_reached` is unreachable with
+        the shipped policy. It stays wired because a deployment that wants a
+        ceiling should get the old behaviour at it — one escalation, then
+        silence — rather than a cap that stops the nudging and tells nobody.
+        """
+        capped = replace(DEFAULT_POLICY, max_nudges=4)
+
+        assert next_nudge_at(created_at=NOW, count=4, policy=capped, last_nudge_at=NOW) is None
+
         spent = schedule_for(
             state="waiting_for_response",
             created_at=NOW,
             deadline_at=None,
-            reminder_count=DEFAULT_POLICY.max_nudges,
+            reminder_count=4,
             now=NOW,
+            policy=capped,
         )
         assert spent.next_reminder_at is None
         assert spent.escalate is True
-
-    def test_the_whole_window_is_about_two_hours(self) -> None:
-        # Long enough to be sure it was seen; short enough that nobody mutes.
-        last = next_nudge_at(created_at=NOW, count=DEFAULT_POLICY.max_nudges - 1)
-        assert last is not None
-        assert last - NOW <= dt.timedelta(hours=2)
 
 
 class TestDeadlineReminders:

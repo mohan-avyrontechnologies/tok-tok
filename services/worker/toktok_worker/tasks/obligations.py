@@ -474,7 +474,17 @@ NAGGING_ALARM_CHANNEL = "reminders-v3"
 #: what most people read, so it says what has happened rather than naming the
 #: product: "Due soon" is information, "Tok-Tok" is not.
 _TITLES = {
-    "awaiting_response": "Waiting on you",
+    # Named, and in the second person, because the generic version said
+    # nothing: "Waiting on you" on a phone at six in the evening does not
+    # say who is waiting or what for, so it reads as the product nagging
+    # rather than as a person waiting. The name is the whole content.
+    #
+    # `_title` substitutes the asker, and falls back to this when there is
+    # nobody to name.
+    "awaiting_response": "Someone is waiting for your reply",
+    # The other side of the same fifteen minutes. Told to the asker every
+    # time rather than once at a cap — see the sweep.
+    "still_waiting": "No reply yet",
     "deadline_approaching": "Due soon",
     "deadline_passed": "Overdue",
     "escalation": "No response yet",
@@ -492,7 +502,18 @@ def _title(nudge: Nudge) -> str:
         who = nudge.counterparty or "Someone"
         if nudge.reason == "escalation":
             return f"{who} has not replied"
+        if nudge.reason == "still_waiting":
+            # "No reply from Hari yet". Said plainly, because the asker is
+            # not being asked to do anything — they are being kept informed,
+            # and the only thing they need is the name.
+            return f"No reply from {who} yet"
         return f"Waiting on {who}"
+    if nudge.reason == "awaiting_response":
+        # "Hari is waiting for your reply". The name is what makes this a
+        # message from a person rather than from an app; the task itself is
+        # the body, which is where "about the project" comes from.
+        asker = nudge.counterparty
+        return f"{asker} is waiting for your reply" if asker else _TITLES["awaiting_response"]
     if nudge.reason == "nagging" and nudge.place_label:
         # Why it went off, in the line a person actually reads.
         #
