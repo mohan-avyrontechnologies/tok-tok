@@ -271,9 +271,9 @@ export default function Thread() {
         const summary = details.data as ConversationSummary;
         // The server resolves the three-valued column into a yes or a no,
         // so the summary says what is actually happening rather than what
-        // was stored — a direct chat with NULL reads as on — and `assistOn`
-        // is derived from it rather than copied into a second state that
-        // could disagree.
+        // was stored — NULL reads as on, for a group as well as a direct
+        // chat since 2026-10-28 — and `assistOn` is derived from it rather
+        // than copied into a second state that could disagree.
         setConversation(summary);
       }
       if (page.data) {

@@ -71,7 +71,25 @@ export type ObligationAction =
    * Somebody who called a task off usually wants to see that they did;
    * deleting is the other thing, and Done is where most of it happens.
    */
-  | 'delete';
+  | 'delete'
+  /**
+   * "Never mind, I do not need this."
+   *
+   * The asker's way out of a question they are chasing. One of the two exits
+   * an unanswered question has — the other is the person replying, which any
+   * message from them does — and without it the only way to end the chase
+   * would be the person ignoring it choosing to stop ignoring it, which is
+   * not an exit at all.
+   *
+   * Theirs alone. The server refuses it from the person being chased, on
+   * purpose: letting them call it off would make the nudging switchable off
+   * by whoever it is aimed at.
+   *
+   * Distinct from `cancel`, which says the work is not happening. This says
+   * the asker no longer needs an answer, which is a statement about the
+   * question and not about the work.
+   */
+  | 'stopAsking';
 
 /**
  * What the server said, when it refused.
@@ -239,6 +257,8 @@ export function useObligations(): ObligationFlow {
             decline: () => api.POST('/v1/obligations/{obligation_id}/decline', target),
             complete: () => api.POST('/v1/obligations/{obligation_id}/complete', target),
             cancel: () => api.POST('/v1/obligations/{obligation_id}/cancel', target),
+            stopAsking: () =>
+              api.POST('/v1/obligations/{obligation_id}/stop-asking', target),
             snooze: () =>
               api.POST('/v1/obligations/{obligation_id}/snooze', {
                 ...target,

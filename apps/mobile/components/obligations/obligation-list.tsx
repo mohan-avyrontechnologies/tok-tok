@@ -201,6 +201,12 @@ function ObligationRow({
   // a button that cannot do anything, and Done is the view most of these
   // live in.
   const finished = item.state === 'completed' || item.state === 'cancelled';
+  // A question this person asked and is still waiting on an answer to.
+  //
+  // They are the only one who can call it off, which is why this is keyed on
+  // the role rather than on the state alone: the same row read by the person
+  // being chased must not offer them a way to switch off their own chasing.
+  const chasingThem = item.state === 'waiting_for_response' && item.role === 'theirs';
   const detail = [
     item.state_label,
     deadlineLabel(item.deadline_at),
@@ -391,6 +397,14 @@ function ObligationRow({
                 unanswered task chases nobody. The server refuses it too. */}
             {!finished && !unanswered && item.source === 'obligation' && (
               <RowAction label="Snooze" onPress={() => void onAct('snooze')} />
+            )}
+            {/* The asker's exit, beside Cancel and not the same thing.
+                Cancel says the work is not happening; this says they no
+                longer need an answer — and until it existed the only way
+                out of a chase was the person ignoring it deciding to stop,
+                which is not an exit. */}
+            {chasingThem && (
+              <RowAction label="Stop asking" onPress={() => void onAct('stopAsking')} />
             )}
             {!finished && <RowAction label="Cancel" onPress={() => void onAct('cancel')} />}
             <RowAction label="Delete" onPress={() => void onAct('delete')} />
