@@ -92,6 +92,16 @@ def start(settings: Settings) -> tuple[Worker, asyncio.Task[None]]:
         job_timeout=WorkerSettings.job_timeout,
         max_tries=WorkerSettings.max_tries,
         health_check_interval=WorkerSettings.health_check_interval,
+        # Copied across like the four above it, and the reason is this file's
+        # whole hazard: `Worker` is constructed by hand here rather than from
+        # `WorkerSettings`, so anything added there and not added here is a
+        # setting that applies to the standalone worker nobody runs and not to
+        # the embedded one that serves production.
+        #
+        # This one is a bill. See `WorkerSettings.poll_delay`: at arq's 0.5s
+        # default the worker issues roughly 350,000 Redis commands a day
+        # being told there is nothing to do.
+        poll_delay=WorkerSettings.poll_delay,
         # Uvicorn owns SIGTERM. A second handler installed over the top of it
         # is how a container stops responding to the signal that stops it.
         handle_signals=False,

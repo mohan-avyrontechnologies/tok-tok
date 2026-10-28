@@ -125,3 +125,31 @@ class WorkerSettings:
     job_timeout = 300
     max_tries = 3
     health_check_interval = 30
+
+    # How often the worker asks Redis whether there is anything to do.
+    #
+    # arq's default is 0.5s, and this is a bill rather than a performance
+    # setting. The worker polls whether or not anything is queued, so at the
+    # default it issues a few commands every second for ever — on the order of
+    # 350,000 a day before a single message is sent. Against a metered Redis
+    # that is the dominant line on the invoice, and it is spent almost
+    # entirely on being told "nothing".
+    #
+    # Two seconds costs up to 1.5s of extra latency before a queued job
+    # starts, and the queue's jobs can afford it: a push notification, reading
+    # a message for commitments, a translation, a transcription. None is a
+    # thing somebody is watching a spinner for.
+    #
+    # What it does *not* delay is reminders. Those are cron jobs — evaluated
+    # in the same loop, so up to two seconds late, which is nothing against a
+    # reminder's own fifteen-minute interval.
+    #
+    # Measured in commands rather than guessed at:
+    #
+    #     0.5s   ~4/sec   ~350k/day   ~10.4M/month
+    #     2s     ~1/sec    ~86k/day    ~2.6M/month
+    #
+    # Raise it further only if the queue's latency stops mattering. Ten
+    # seconds would fit inside a 500k-a-month free tier and would also mean a
+    # message's push notification arriving ten seconds after the message.
+    poll_delay = 2
