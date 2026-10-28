@@ -28,6 +28,7 @@ from toktok.core.errors import ValidationError
 from toktok.core.ids import new_id
 from toktok.core.reminders import resolve_zone, to_utc
 from toktok.db.models import Obligation
+from toktok.jobs import ANNOUNCE_OBLIGATION_DONE, enqueue
 from toktok.modules.obligations.schemas import (
     ClearedResponse,
     ConfirmTaskRequest,
@@ -720,6 +721,18 @@ async def complete_obligation(
         "occurrence_completed" if still_live else "completed",
         actor_id=user_id,
     )
+    # And the person who was waiting for it, on their phone.
+    #
+    # The broadcast above is screen freshness and nothing buzzes because of
+    # it, which is right for everybody looking at a list and useless to the
+    # person who asked for this and has the app closed. They were chased on
+    # this row's behalf — told before the deadline and again when it passed —
+    # so being told it is finished is the half that makes the rest bearable.
+    #
+    # Queued, and the job decides whether there is anyone to tell: it is
+    # skipped when the person waiting is the one who just tapped Done. See
+    # `ObligationEngine.done_nudge`.
+    await enqueue(ANNOUNCE_OBLIGATION_DONE, obligation.id, user_id)
     return _out(obligation, user_id)
 
 

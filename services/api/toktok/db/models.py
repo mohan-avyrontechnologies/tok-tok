@@ -1750,6 +1750,18 @@ class Obligation(Base):
     #: `schedule_for`.
     answered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    #: When the person waiting was given the heads-up before the deadline.
+    #:
+    #: Theirs is one touch, two hours out — `Policy.assigner_lead` — against
+    #: the owner's three. More than one makes Tok-Tok a nag about somebody
+    #: else's work, and the owner is already hearing about it.
+    #:
+    #: A column rather than a counter because `reminder_count` belongs to the
+    #: owner's reminders and is reset on every state change. Cleared whenever
+    #: the deadline moves, in `apply`: without that a repeating task would
+    #: tell the person waiting about its first occurrence and no other.
+    waiting_lead_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
     # --- the nag loop ---
     # Asleep until this instant. The one thing both triggers check, so a
     # snooze cannot be overridden by walking through a door.

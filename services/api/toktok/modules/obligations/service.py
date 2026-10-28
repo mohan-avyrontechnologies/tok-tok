@@ -143,8 +143,15 @@ def waiting_party(obligation: Obligation) -> str:
     The assigner first, then anybody else watching. A promise made unprompted
     has neither, and that absence is meaningful rather than missing data: there
     is no one to escalate to because no one asked.
+
+    Never the owner, which the assigner clause used to allow. A task somebody
+    assigned to themselves came back with themselves as the person waiting,
+    and the sweep addresses that person in the second person about somebody
+    else — so the owner was sent "Uday has not done this yet" about their own
+    task, under their own name. `waiting_ids` already excluded the owner; now
+    both halves agree.
     """
-    if obligation.assigner_id:
+    if obligation.assigner_id and obligation.assigner_id != obligation.owner_id:
         return obligation.assigner_id
     waiting = [w for w in (obligation.waiting_ids or []) if w and w != obligation.owner_id]
     return waiting[0] if waiting else ""
@@ -422,6 +429,12 @@ class ObligationService:
         # between `accepted` and `promised`, so it is applied before the
         # schedule is computed.
         if deadline_at is not None:
+            if deadline_at != obligation.deadline_at:
+                # A new deadline is a new heads-up for whoever is waiting.
+                # Without this a repeating task would tell them about its
+                # first occurrence and no other, because the column only ever
+                # records that the one touch has gone out.
+                obligation.waiting_lead_at = None
             obligation.deadline_at = deadline_at
         if deadline_text is not None:
             obligation.deadline_text = deadline_text
@@ -1739,8 +1752,16 @@ class ObligationService:
             )
         )
         obligations = list(rows)
+        # Everybody any row might name, which includes whoever is owed one.
+        #
+        # Owner and assigner alone left a promise made in a chat anonymous
+        # from the owner's side: there is no assigner, so `to_item` falls back
+        # to the waiting party, and an id that is not in this map renders as
+        # no name at all — a row in Theirs with nobody in it.
         names = await self.names_for(
-            {o.owner_id for o in obligations} | {o.assigner_id or "" for o in obligations}
+            {o.owner_id for o in obligations}
+            | {o.assigner_id or "" for o in obligations}
+            | {person for o in obligations for person in (o.waiting_ids or [])}
         )
         places = await self.place_labels({o.place_id or "" for o in obligations})
 

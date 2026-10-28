@@ -63,6 +63,44 @@ class TestWhatAPhoneSays:
             "Still waiting on: send the deck"
         )
 
+    def test_a_deadline_coming_up_is_not_a_silence(self) -> None:
+        """Three sentences for the person waiting, not one.
+
+        "Hari has not replied about: send the deck" was said for every nudge
+        that reached the person who was owed something, which was right while
+        a silence was the only thing they ever heard about. They now hear
+        two hours before a deadline and again when it passes, and that line
+        is wrong about both: the first has nothing to reply to, and the
+        second is about work that is late rather than an answer that never
+        came.
+        """
+        assert (
+            spoken_alert_line(what="send the deck", kind="waiting_due", who="Hari")
+            == "Hari has this due soon: send the deck"
+        )
+        assert (
+            spoken_alert_line(what="send the deck", kind="waiting_late", who="Hari")
+            == "Hari has not done this yet: send the deck"
+        )
+
+    @pytest.mark.parametrize("kind", ["waiting", "waiting_due", "waiting_late"])
+    @pytest.mark.parametrize("language", ["en-IN", "hi-IN", "te-IN"])
+    def test_every_language_has_all_three(self, kind: str, language: str) -> None:
+        """A missing key falls back to "You have a task", which would tell the
+        person waiting that somebody else's work is theirs."""
+        line = spoken_alert_line(what="send the deck", kind=kind, who="Hari", language=language)
+
+        assert "Hari" in line
+        assert line != spoken_alert_line(
+            what="send the deck", kind="task", who="Hari", language=language
+        )
+
+    @pytest.mark.parametrize("kind", ["waiting_due", "waiting_late"])
+    def test_with_nobody_to_name_all_three_fall_back_together(self, kind: str) -> None:
+        assert spoken_alert_line(what="send the deck", kind=kind) == (
+            "Still waiting on: send the deck"
+        )
+
     def test_nothing_to_say_says_nothing(self) -> None:
         # "You have a task:" followed by silence is worse than silence, and
         # the caller checks for the empty string rather than this function

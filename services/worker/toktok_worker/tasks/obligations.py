@@ -401,6 +401,59 @@ async def _push_added(provider: PushProvider, user_id: str, tasks: list[tuple[st
     await prune(result.invalid_tokens)
 
 
+async def announce_obligation_done(
+    ctx: dict[str, Any], obligation_id: str, actor_id: str
+) -> dict[str, int]:
+    """Tell the person waiting that the work is done.
+
+    The last thing missing from a tracked promise. The product chased the
+    owner before the deadline and told the person waiting when it passed, and
+    then the work got done and they found out next time they opened the app —
+    which is the one moment that actually matters to them. "No reply from
+    Hari yet" every fifteen minutes and nothing when he replies is an
+    assistant that only ever brings bad news.
+
+    Queued rather than sent in the request, like every other notification
+    here: whoever tapped Done should not wait on a push vendor to find out
+    their tap worked, and a failed push must not fail the completion.
+
+    Through `_deliver`, so this says it the same two ways every nudge does: a
+    push for a phone that is not being looked at, and `obligation:due` for one
+    that is, which is what makes the app speak the line aloud. The event's
+    name is about the obligation having something to say rather than about a
+    due date — `still_waiting` already travels on it, and "no reply from Hari
+    yet" is no more a due date than this is.
+
+    That is separate from the `obligation:changed` the handler already sent
+    synchronously. That one is screen freshness and nothing buzzes because of
+    it; a person with the app shut gets nothing from it at all, and they are
+    the whole reason this job exists.
+
+    Best effort and never retried, like the sweep's delivery. The row says it
+    is done either way; a notification that failed to send is somebody
+    finding out when they next look, which is the behaviour this replaces
+    rather than a new failure.
+    """
+    settings = get_settings()
+    if not settings.obligations_notify:
+        # The same switch the nudges obey. Somebody who turned task
+        # notifications off did not mean "except the good ones".
+        return {"told": 0}
+
+    async with session_scope() as db:
+        nudge = await ObligationEngine(db, get_llm_provider()).done_nudge(
+            obligation_id, actor_id=actor_id
+        )
+
+    if nudge is None:
+        # Nobody was waiting, or the person waiting is the one who marked it
+        # done. Both ordinary. See `done_nudge`.
+        return {"told": 0}
+
+    delivered = await _deliver([nudge], ctx)
+    return {"told": delivered.get("sent", 0)}
+
+
 async def sweep_obligations(ctx: dict[str, Any]) -> dict[str, int]:
     """Everything the passage of time has changed, and everybody it concerns.
 
@@ -485,6 +538,9 @@ _TITLES = {
     # The other side of the same fifteen minutes. Told to the asker every
     # time rather than once at a cap — see the sweep.
     "still_waiting": "No reply yet",
+    # Only ever sent to the person who was waiting, so `_title` names who did
+    # it and this is the fallback for a row with nobody to name.
+    "done": "Done",
     "deadline_approaching": "Due soon",
     "deadline_passed": "Overdue",
     "escalation": "No response yet",
@@ -493,6 +549,33 @@ _TITLES = {
     # it is about something to do *now*, where the person already is.
     "nagging": "You should do this now",
 }
+
+
+#: Which spoken template reads out a nudge addressed to the person waiting.
+#:
+#: Anything not here is "no reply yet", which is what the person waiting used
+#: to be told in every case — correct while that was the only thing they ever
+#: heard, and wrong now they also hear about deadlines.
+_WAITING_SPEECH: dict[str, str] = {
+    "deadline_approaching": "waiting_due",
+    "deadline_passed": "waiting_late",
+    "done": "done_by",
+}
+
+
+def _spoken_kind(nudge: Nudge) -> str:
+    """Which sentence template this nudge is read out with.
+
+    `role` alone decided it, and that was right while "no reply from Hari
+    yet" was the only thing the person waiting ever heard. They now hear
+    about a deadline coming up and a deadline that passed, and "Hari has not
+    replied about: send the deck" is wrong about both — the first has nothing
+    to reply to, and the second is about work that is late rather than an
+    answer that never came.
+    """
+    if nudge.role != "waiting":
+        return "task"
+    return _WAITING_SPEECH.get(nudge.reason, "waiting")
 
 
 def _title(nudge: Nudge) -> str:
@@ -507,6 +590,21 @@ def _title(nudge: Nudge) -> str:
             # not being asked to do anything — they are being kept informed,
             # and the only thing they need is the name.
             return f"No reply from {who} yet"
+        if nudge.reason == "deadline_approaching":
+            # The one touch before a deadline, two hours out. Future tense,
+            # because nothing is wrong yet — this is the half of a tracked
+            # promise that lets the person who is owed it plan, and reading
+            # as a complaint would make them hesitate to use it.
+            return f"{who} has this due soon"
+        if nudge.reason == "deadline_passed":
+            # And the moment it is wrong. "Overdue" is what the owner sees;
+            # from this side the fact is about a person, not a row.
+            return f"{who} has not done this yet"
+        if nudge.reason == "done":
+            # The one piece of good news this side of a promise ever gets.
+            # Past tense and named, because what the person wants to know is
+            # that they can stop waiting.
+            return f"{who} has done it"
         return f"Waiting on {who}"
     if nudge.reason == "awaiting_response":
         # "Hari is waiting for your reply". The name is what makes this a
@@ -611,7 +709,7 @@ async def _deliver(nudges: list[Nudge], ctx: dict[str, Any]) -> dict[str, int]:
                 # only job is to say it.
                 line=spoken_alert_line(
                     what=nudge.task,
-                    kind="waiting" if nudge.role == "waiting" else "task",
+                    kind=_spoken_kind(nudge),
                     language=nudge.language,
                     who=nudge.counterparty,
                     # Only for a chase that a place started. A deadline
@@ -709,7 +807,7 @@ async def _push_nudge(provider: PushProvider, redis: Redis, nudge: Nudge) -> Non
     line = (
         spoken_alert_line(
             what=nudge.task,
-            kind="waiting" if nudge.role == "waiting" else "task",
+            kind=_spoken_kind(nudge),
             language=nudge.language,
             who=nudge.counterparty,
             where=nudge.place_label if nudge.reason == "nagging" else None,

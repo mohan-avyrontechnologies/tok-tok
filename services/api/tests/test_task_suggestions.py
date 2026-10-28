@@ -263,14 +263,27 @@ class TestTheSweepsNewBranches:
         A reason with no title falls back to "Tok-Tok", which is the least
         useful notification this product can send.
         """
-        from toktok.modules.obligations.engine import _REASON_FOR_EVENT
+        from toktok.modules.obligations.engine import (
+            _REASON_COMING_ROUND,
+            _REASON_FOR_EVENT,
+        )
         from toktok_worker.tasks.obligations import _TITLES
 
-        emitted = set(_REASON_FOR_EVENT.values()) | {
-            "awaiting_response",
-            "escalation",
-            "nagging",
-        }
+        emitted = (
+            set(_REASON_FOR_EVENT.values())
+            # The reasons a reminder coming round goes out under, which used
+            # to be the single literal "awaiting_response" for every state.
+            | set(_REASON_COMING_ROUND.values())
+            | {
+                # Written out because these three are literals at their call
+                # sites: the asker's half of the chase, the escalation a
+                # restored cap would fire, and the completion.
+                "still_waiting",
+                "escalation",
+                "done",
+                "nagging",
+            }
+        )
         assert emitted <= set(_TITLES), emitted - set(_TITLES)
 
 

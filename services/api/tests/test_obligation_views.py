@@ -142,6 +142,31 @@ async def a_reminder(
         return reminder.id
 
 
+async def a_promise(*, owner: str, owed_to: str, task: str = "send the deck") -> str:
+    """B promises one person something. Returns the obligation id.
+
+    No assigner, which is what makes this different from `an_assignment`
+    above: nobody handed B the work, B said they would do it. That is what a
+    promise picked out of a chat looks like, and it is the shape that used to
+    leave the other person with nothing.
+    """
+    async with session_scope() as db:
+        created = await ObligationService(db).create(
+            kind="promise",
+            owner_id=owner,
+            assigner_id=None,
+            owed_to=[owed_to],
+            task=task,
+            source_kind="message",
+            source_id=new_id(),
+            evidence=f"I will {task}",
+            confidence=0.92,
+            now=NOW,
+        )
+        assert created is not None
+        return created.id
+
+
 async def views_for(client: AsyncClient, session: dict[str, Any]) -> dict[str, Any]:
     # In a zone where it is the middle of the afternoon, so "due in an hour"
     # is unambiguously still today. Without it, every test here that asserts
@@ -183,6 +208,33 @@ class TestTheFourViews:
         assigner = await views_for(client, a)
         assert titles(assigner["theirs"]) == ["the deck"]
         assert assigner["mine"] == []
+
+    async def test_a_promise_made_to_you_is_in_theirs(self, client: AsyncClient) -> None:
+        """The case the views query used to miss entirely.
+
+        A promise has no assigner — nobody handed the person the work — so a
+        row somebody else was waiting for matched neither `owner_id` nor
+        `assigner_id` and was invisible to them. "I'll send the deck by
+        Friday" said to one person lived entirely on the promiser's phone:
+        not in their list, no reminder before the deadline, no word when it
+        passed. They had to remember unaided that somebody had promised them
+        something, which is the thing this product exists to replace.
+        """
+        a = await register(client, email="a-v1p@example.com", display_name="Abhilash")
+        b = await register(client, email="b-v1p@example.com", display_name="Bhavana")
+        await a_promise(owner=b["user"]["id"], owed_to=a["user"]["id"], task="the deck")
+
+        owed = await views_for(client, a)
+        assert titles(owed["theirs"]) == ["the deck"]
+        assert owed["mine"] == []
+        # And named, which is the other half. `names_for` resolved the owner
+        # and the assigner only, so this row came back with nobody in it.
+        assert owed["theirs"][0]["other_party_name"] == "Bhavana"
+
+        # Still the promiser's own task, read from their side.
+        promiser = await views_for(client, b)
+        assert titles(promiser["mine"]) == ["the deck"]
+        assert promiser["mine"][0]["other_party_name"] == "Abhilash"
 
     async def test_each_row_names_the_other_person(self, client: AsyncClient) -> None:
         """Every row shows the other party, so the names come with the list.

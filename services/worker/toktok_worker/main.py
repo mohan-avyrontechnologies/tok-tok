@@ -24,7 +24,11 @@ from toktok.providers.registry import get_push_provider
 from toktok_worker.tasks.assist import read_for_commitments
 from toktok_worker.tasks.health import ping
 from toktok_worker.tasks.media import generate_thumbnail
-from toktok_worker.tasks.obligations import read_recording_obligations, sweep_obligations
+from toktok_worker.tasks.obligations import (
+    announce_obligation_done,
+    read_recording_obligations,
+    sweep_obligations,
+)
 from toktok_worker.tasks.push import push_message
 from toktok_worker.tasks.recordings import transcribe_recording
 from toktok_worker.tasks.reminders import sweep_due_reminders
@@ -73,6 +77,7 @@ class WorkerSettings:
         read_for_commitments,
         transcribe_recording,
         read_recording_obligations,
+        announce_obligation_done,
         translate_message,
     ]
 

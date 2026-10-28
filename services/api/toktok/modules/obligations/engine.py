@@ -120,6 +120,24 @@ _REASON_FOR_EVENT: dict[str, str] = {
 }
 
 
+#: What to call a reminder that is simply coming round again.
+#:
+#: Keyed on the state, because the state is what the reminder is *about*. This
+#: was the literal `"awaiting_response"` for every row that reached that
+#: branch, which is how an overdue task came to be announced as "Priya is
+#: waiting for your reply" — true of nothing, and the one wording a person
+#: cannot make sense of.
+#:
+#: Anything before a deadline falls through to `deadline_approaching`:
+#: `accepted`, `promised` and `due_soon` only reach that branch at one of the
+#: lead times, and only the first crossing arrives as the state change that
+#: says so. The second and third are this.
+_REASON_COMING_ROUND: dict[str, str] = {
+    "waiting_for_response": "awaiting_response",
+    "overdue": "deadline_passed",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Nudge:
     """One thing to say, to one person, about one obligation.
@@ -1481,6 +1499,51 @@ class ObligationEngine:
                     first_nudge=prefs.get(waiting_on, DEFAULT_PREFS).policy.first_nudge,
                 )
 
+            # The one touch the person waiting gets before the deadline.
+            #
+            # `Policy.assigner_lead` — "the assigner hears once, two hours
+            # out" — had been in the policy since the engine was written and
+            # was read by nothing. Nothing else told them either, so a
+            # promise with a time on it produced three reminders on the
+            # promiser's phone and silence on the phone of the person who was
+            # owed it.
+            #
+            # Once, which is what `waiting_lead_at` records. The owner gets
+            # three because the work is theirs to do; a third party hearing
+            # three times about somebody else's deadline is Tok-Tok nagging
+            # on their behalf, which is how both of them end up muting it.
+            #
+            # Before the event branches below, every one of which ends in
+            # `continue` — a row crossing into `due_soon` on this pass is
+            # exactly a row whose deadline is near.
+            #
+            # Only for work that was actually agreed to, which is what
+            # `deadline_passed` being available means: you cannot be late for
+            # something you never said yes to. An unanswered question with a
+            # date on it is a different fact, and the person waiting is
+            # already being told that one every fifteen minutes — "Uday has
+            # this due soon" on top of "no reply from Uday yet" is the same
+            # news twice under two names.
+            if (
+                waiting_on
+                and deadline is not None
+                and now < deadline
+                and now >= deadline - policy.assigner_lead
+                and obligation.waiting_lead_at is None
+                and machine.can(state, "deadline_passed")
+                and not _asleep(obligation, now=now)
+            ):
+                obligation.waiting_lead_at = now
+                nudges.append(
+                    await self._nudge(
+                        obligation,
+                        reason="deadline_approaching",
+                        audience="waiting",
+                        now=now,
+                        prefs=prefs,
+                    )
+                )
+
             # A time trigger firing, checked before the deadline branches
             # because for these two the same instant means something else.
             #
@@ -1587,6 +1650,25 @@ class ObligationEngine:
                             moved, reason=reason, audience="owner", now=now, prefs=prefs
                         )
                     )
+                    # And the person waiting, when a deadline has passed with
+                    # the work undone.
+                    #
+                    # Only this event. `deadline_approaching` is handled
+                    # above on the asker's own lead, and a trigger firing is
+                    # the owner's phone going off about where they are
+                    # standing — nobody else's business.
+                    #
+                    # Once, by construction rather than by a flag: the
+                    # machine allows `deadline_passed` from a given state
+                    # once, so the row is `overdue` by the next pass and this
+                    # branch is unreachable for it. What follows is the
+                    # fifteen-minute chase, and that is the owner's.
+                    if event == "deadline_passed" and waiting_on:
+                        nudges.append(
+                            await self._nudge(
+                                moved, reason=reason, audience="waiting", now=now, prefs=prefs
+                            )
+                        )
                 elif event in ("nudge_cap_reached", "overdue_cap_reached"):
                     # Given up on. The owner has been told enough times; the
                     # person waiting has not been told at all, and is the one
@@ -1651,6 +1733,19 @@ class ObligationEngine:
                 reminder_count=obligation.reminder_count,
                 now=now,
                 policy=policy,
+                # *This* nudge, which is what the next interval is measured
+                # from. Left out, both of the repeating schedules below it
+                # fall back to a fixed point in the past — `created_at` for a
+                # question, the deadline for something overdue — so
+                # `next_reminder_at` came back already due and the row was
+                # nudged again on the very next pass. Five minutes, the sweep
+                # interval, rather than the fifteen the policy says.
+                #
+                # The column is set below as the stored record of the same
+                # fact; this is the copy the schedule is computed from, and
+                # assigning it before the call would read as the column being
+                # what matters.
+                last_nag_at=now,
                 answered=obligation.answered_at is not None,
             )
             obligation.next_reminder_at = _not_in_quiet_hours(
@@ -1663,7 +1758,7 @@ class ObligationEngine:
             nudges.append(
                 await self._nudge(
                     obligation,
-                    reason="awaiting_response",
+                    reason=_REASON_COMING_ROUND.get(state, "deadline_approaching"),
                     audience="owner",
                     now=now,
                     prefs=prefs,
@@ -1681,7 +1776,14 @@ class ObligationEngine:
             # Two sentences for one fact, which is why `audience` exists: the
             # owner is being asked to reply, the asker is being told there has
             # been no reply. Same row, opposite readings.
-            if waiting_on:
+            #
+            # Only an unanswered question, which is what this sentence is
+            # about. It used to run for any state that reached this branch, so
+            # the person waiting for an *overdue* task was told "no reply from
+            # B yet" every fifteen minutes — about work, not a reply, and for
+            # as long as B left it undone. They get one alert when a deadline
+            # passes and then nothing; the chase after that is B's.
+            if waiting_on and state == "waiting_for_response":
                 nudges.append(
                     await self._nudge(
                         obligation,
@@ -1767,6 +1869,45 @@ class ObligationEngine:
             return None
         found: str | None = await self.db.scalar(select(Place.label).where(Place.id == place_id))
         return found
+
+    async def done_nudge(
+        self, obligation_id: str, *, actor_id: str, now: dt.datetime | None = None
+    ) -> Nudge | None:
+        """Tell the person waiting that the work is done, or `None` if nobody is.
+
+        The last thing missing from a tracked promise. The product chased B
+        before the deadline and told A when it passed, and then B did the
+        thing and A found out the next time they opened the app — which for
+        the person who was owed something is the one moment that actually
+        matters. "No reply from Hari yet" every fifteen minutes and silence
+        when he replies is an assistant that only ever brings bad news.
+
+        Only when the owner is the one who said so. `complete` is open to
+        either party on purpose — the person waiting often learns it is done
+        before the person who did it gets round to saying so — and telling
+        them what they themselves just typed is the shape of notification
+        that makes people distrust the rest.
+
+        Returns a `Nudge` rather than sending one, for the reason the sweep
+        does: the row is committed and the locks are released before any
+        network call.
+        """
+        now = now or dt.datetime.now(dt.UTC)
+        obligation = await self.db.get(Obligation, obligation_id)
+        if obligation is None or obligation.deleted_at is not None:
+            return None
+        if actor_id != obligation.owner_id:
+            return None
+        waiting_on = waiting_party(obligation)
+        if not waiting_on:
+            # A task somebody set themselves, finished by themselves. There
+            # is no second side to tell.
+            return None
+
+        prefs = await self._prefs_for({obligation.owner_id, waiting_on})
+        return await self._nudge(
+            obligation, reason="done", audience="waiting", now=now, prefs=prefs
+        )
 
     async def _escalation(
         self, obligation: Obligation, *, now: dt.datetime, prefs: dict[str, Prefs]

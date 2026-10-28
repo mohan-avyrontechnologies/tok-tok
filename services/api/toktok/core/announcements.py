@@ -550,7 +550,19 @@ _SPOKEN_ALERTS: dict[str, dict[str, str]] = {
         # person waiting, which is the one case where the sentence is about
         # another person's work.
         "waiting": "{who} has not replied about: {what}",
+        # The same person, told about a deadline rather than a silence.
+        # "{who} has not replied about: send the deck" is wrong about both of
+        # these: the first has nothing to reply to, and the second is about
+        # work that is late rather than an answer that never came.
+        "waiting_due": "{who} has this due soon: {what}",
+        "waiting_late": "{who} has not done this yet: {what}",
+        # For all three, when there is no name to use.
         "waiting_anon": "Still waiting on: {what}",
+        # And the one piece of good news on this side of a promise. An
+        # assistant that says "no reply from Hari yet" every fifteen minutes
+        # and nothing at all when he replies only ever brings bad news.
+        "done_by": "{who} has done it: {what}",
+        "done_anon": "This is done: {what}",
         # A task firing because of where the phone is. The place comes first
         # because it is the reason, and hearing the reason is what lets
         # somebody notice a fence that fired in the wrong street.
@@ -560,14 +572,22 @@ _SPOKEN_ALERTS: dict[str, dict[str, str]] = {
         "task": "आपके लिए एक काम है: {what}",
         "reminder": "याद दिलाना: {what}",
         "waiting": "{who} ने अब तक जवाब नहीं दिया: {what}",
+        "waiting_due": "{who} को यह जल्दी करना है: {what}",
+        "waiting_late": "{who} ने यह अब तक नहीं किया: {what}",
         "waiting_anon": "अब तक जवाब नहीं आया: {what}",
+        "done_by": "{who} ने यह कर दिया: {what}",
+        "done_anon": "यह हो गया: {what}",
         "at_place": "आप {where} के पास हैं: {what}",
     },
     "te-IN": {
         "task": "మీకు ఒక పని ఉంది: {what}",
         "reminder": "గుర్తు చేస్తున్నాను: {what}",
         "waiting": "{who} ఇంకా సమాధానం ఇవ్వలేదు: {what}",
+        "waiting_due": "{who} ఇది త్వరలో చేయాలి: {what}",
+        "waiting_late": "{who} ఇంకా ఇది చేయలేదు: {what}",
         "waiting_anon": "ఇంకా సమాధానం రాలేదు: {what}",
+        "done_by": "{who} ఇది పూర్తి చేశారు: {what}",
+        "done_anon": "ఇది పూర్తయింది: {what}",
         "at_place": "మీరు {where} దగ్గర ఉన్నారు: {what}",
     },
 }
@@ -612,8 +632,14 @@ def spoken_alert_line(
 
     name = (who or "").strip()
     somewhere = (where or "").strip()
-    if kind == "waiting":
-        key = "waiting" if name else "waiting_anon"
+    if kind == "done_by":
+        key = "done_by" if name else "done_anon"
+    elif kind.startswith("waiting"):
+        # Three sentences for the person who is owed something — no reply, a
+        # deadline coming, a deadline gone — and one fallback for all three
+        # when there is no name to put in them. A line that says "has not
+        # replied" with nobody named reads as a bug.
+        key = kind if name else "waiting_anon"
     elif somewhere:
         # A task firing because of where the phone is says so. The place is
         # the *reason*, and a spoken line that gave only the task would tell

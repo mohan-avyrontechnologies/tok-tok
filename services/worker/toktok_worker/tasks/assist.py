@@ -25,7 +25,12 @@ from toktok.modules.assist.service import AssistService
 from toktok.modules.obligations.engine import ObligationEngine
 from toktok.modules.reminders.service import ReminderService
 from toktok.providers.registry import get_llm_provider
-from toktok_worker.tasks.obligations import _noted_line, announce_added, announce_money
+from toktok_worker.tasks.obligations import (
+    _noted_line,
+    announce_added,
+    announce_money,
+    announce_obligation_done,
+)
 
 log = get_logger(__name__)
 
@@ -78,6 +83,11 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
         obligations: list[str] = []
         added: list[str] = []
         noted: list[tuple[str, str]] = []
+        # Declared out here with the others, because the reading below is
+        # wrapped in a `try` that swallows: a failure part-way through must
+        # leave these empty rather than unbound.
+        finished: list[str] = []
+        sender_id: str | None = None
         try:
             engine = ObligationEngine(db, get_llm_provider())
             # Settled first, before anything is read out of this message.
@@ -91,6 +101,7 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
             # `answered_by` for why judging the reply is not worth a model
             # call on every message in every chat.
             said = await db.get(Message, message_id)
+            sender_id = said.sender_id if said is not None else None
             if said is not None:
                 await engine.answered_by(said)
             rows = await engine.read_message(message_id)
@@ -98,6 +109,23 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
             # it closes.
             obligations = [row.state for row in rows]
             added = [row.id for row in rows]
+            # Anything this message finished, so the person waiting for it
+            # hears so.
+            #
+            # The same notification the Done button produces, from the other
+            # way of saying it: "done, sent it" in a chat moves the row
+            # exactly as a tap does, and a person who said it out loud should
+            # not have to also tap something for the other side to find out.
+            #
+            # Only rows the sender owns. A message cannot finish somebody
+            # else's work, and `done_nudge` checks it again — this is the
+            # cheap half of the same rule, and it keeps the queue from
+            # carrying jobs that will decide to do nothing.
+            finished = [
+                row.id
+                for row in rows
+                if row.state == "completed" and sender_id and row.owner_id == sender_id
+            ]
             # And any debt the same message stated. A message can produce an
             # obligation, a ledger entry, both or neither — see
             # `_read_message_money`.
@@ -139,4 +167,9 @@ async def read_for_commitments(ctx: dict[str, Any], message_id: str) -> dict[str
     # top of the row. Without it the chat path would be exactly the silent
     # creation the ledger was designed to avoid.
     told = await announce_money(ctx, noted)
-    return {**result, **announced, "noted": told}
+    # And whoever was waiting for anything this message finished. Outside the
+    # session for the reason the two above are: the rows are committed and the
+    # locks released before any network call.
+    for obligation_id in finished:
+        await announce_obligation_done(ctx, obligation_id, sender_id or "")
+    return {**result, **announced, "noted": told, "finished": len(finished)}

@@ -44,6 +44,10 @@ TRANSCRIBE_RECORDING = "transcribe_recording"
 # should appear as soon as it is read, and must not wait on — or be lost by —
 # the obligation pass.
 READ_RECORDING_OBLIGATIONS = "read_recording_obligations"
+# Telling the person who was waiting that the work is done. Queued because
+# whoever tapped Done should not wait on a push vendor to find out their tap
+# worked, and a push that fails must not fail the completion.
+ANNOUNCE_OBLIGATION_DONE = "announce_obligation_done"
 
 
 #: The connection to the queue, made once and kept.
