@@ -39,7 +39,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from toktok.config import Settings, get_settings
-from toktok.db.session import init_engine, session_scope
+from toktok.db.session import dispose_engine, init_engine, session_scope
 from toktok.main import create_app, sio
 from toktok.modules.health.router import WORKER_HEALTH_KEY
 from toktok.providers.registry import reset_provider_cache
@@ -283,6 +283,23 @@ async def clean_state() -> AsyncIterator[None]:
             pytrace=False,
         )
 
+    # Nothing else in this process may hold a lock when the truncate runs.
+    #
+    # `TRUNCATE` takes an `AccessExclusiveLock` on every table it names. The
+    # engine is a module global whose pool outlives a test, so a connection
+    # checked back in while still inside a transaction keeps its
+    # `RowExclusiveLock` — and the next test's truncate deadlocks against it:
+    #
+    #     DeadlockDetectedError: deadlock detected
+    #     Process A waits for AccessExclusiveLock on relation X
+    #     Process B waits for RowExclusiveLock on relation Y
+    #
+    # That is the flakiness. It presented as timeouts and dropped
+    # connections, in a different test every run, passing on re-run — because
+    # whether the lock was still held depended on timing. Disposing *after*
+    # the truncate was tried and did nothing, which is the clue: the holder
+    # is already there before the test starts.
+    await dispose_engine()
     init_engine(cfg)
 
     async with session_scope() as db:
