@@ -18,9 +18,9 @@
     "container must be named `Main`, and it must have exactly one TCP port",
     "mapping with both a containerPort and a name.",
     "",
-    "IMAGE_PLACEHOLDER is substituted by the deploy job with the commit-tagged",
-    "image. Never `latest` — see the deploy job for why a rollback needs a name",
-    "for the build that worked.",
+    "IMAGE_PLACEHOLDER and COMMIT_PLACEHOLDER are substituted by the deploy",
+    "job with the commit-tagged image and the full SHA. Never `latest` — see",
+    "the deploy job for why a rollback needs a name for the build that worked.",
     "",
     "Every key beginning with an underscore is a comment and is stripped by the",
     "deploy job before this reaches the AWS CLI, which rejects keys it does not",
@@ -82,6 +82,26 @@
       "stopTimeout": 30,
 
       "environment": [
+        {
+          "_comment": [
+            "Which commit is running, which is the whole of how a deploy is",
+            "verified. `build_info.commit()` prefers this over the",
+            "host-specific variables, and Render set `RENDER_GIT_COMMIT` by",
+            "itself — so nothing had to be configured there and nothing was,",
+            "and the first deploy here reported `\"commit\": \"unknown\"`.",
+            "",
+            "That matters more than it looks. The deploy job waits for",
+            "/health to report *this* commit rather than merely answering",
+            "200, because the outgoing task answers 200 throughout a",
+            "rollout. With no commit to compare, that gate would have waited",
+            "ten minutes and then failed every deploy.",
+            "",
+            "Substituted by the deploy job with the full SHA, alongside",
+            "IMAGE_PLACEHOLDER."
+          ],
+          "name": "TOKTOK_COMMIT",
+          "value": "COMMIT_PLACEHOLDER"
+        },
         { "name": "TOKTOK_ENV", "value": "production" },
         { "name": "TOKTOK_LOG_JSON", "value": "true" },
 

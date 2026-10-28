@@ -249,7 +249,8 @@ jobs:
           jq 'walk(if type == "object" then
                      with_entries(select(.key | startswith("_") | not))
                    else . end)' infra/aws/toktok-api-taskdef.json \
-            | sed "s#IMAGE_PLACEHOLDER#${image}#" > /tmp/taskdef.json
+            | sed -e "s#IMAGE_PLACEHOLDER#${image}#" \
+                  -e "s#COMMIT_PLACEHOLDER#${GITHUB_SHA}#" > /tmp/taskdef.json
 
           arn=$(aws ecs register-task-definition \
                   --cli-input-json file:///tmp/taskdef.json \
