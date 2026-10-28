@@ -116,6 +116,26 @@ pythonpath = ["services/api", "services/worker"]
 #     -n 2, four files         1041s           still failing
 #     -n 4, the same four      571s            still failing
 #
+# Those serial numbers are real and they are not what you should expect. On
+# 2026-10-28, with 28 containers from seven projects up on the same 7.6 GB
+# box, the same serial run took **3h05m** and ended 1 failed, 5 errors — and
+# all six were the machine rather than the suite:
+#
+#     test_auth, 2 errors      redis ConnectionError, then event loop closed
+#     test_ledger, 3 errors    asyncpg CannotConnectNowError:
+#                              "the database system is in recovery mode"
+#     test_recordings, 1 fail  a POST to object storage took 1,141,164 ms
+#
+# `recovery mode` means Postgres crashed and came back mid-run; the rest is
+# the same saturation seen from other angles. Re-running those three files
+# alone: 85 tests, green, no stderr.
+#
+# Per-test *setup* was ~2s early in that run and 33-63s by the end, so the
+# machine degraded about twentyfold while the suite was running. Which is the
+# practical rule: the whole suite is only worth starting against a quiet
+# machine. Against a busy one, run the files you touched and believe them —
+# a red full run under load tells you about Docker, not about the code.
+#
 # The failures were always timeouts, or connections dropped because
 # something was too slow: `httpx.ReadTimeout`, `asyncio.TimeoutError`, and
 # `OSError [WinError 64]` as the downstream symptom. A different dozen tests
