@@ -1,8 +1,8 @@
 # Deploying Tok-Tok
 
 Production runs on AWS in `ap-southeast-1`, account `907797501400`. Neon keeps
-the database and the object storage; Redis is Upstash; the phone gets its
-JavaScript from EAS Update.
+the database and the object storage; Redis is managed and outside AWS; the
+phone gets its JavaScript from EAS Update.
 
 Everything here is reproducible from this repository. The two things that are
 not in git, deliberately, are the secrets — they live in SSM Parameter Store
@@ -50,7 +50,7 @@ Render had.
 | `toktok-web` | Amplify Hosting, built from this repo | Avoids a second load balancer, which is about $24/month |
 | Images | ECR `toktok-api`, `toktok-web` | Tagged `<short sha>` and `latest`; last 10 untagged expire |
 | Secrets | SSM Parameter Store `/toktok/prod/*` | SecureString. Free at standard tier |
-| Redis | Upstash | Socket.IO backplane, arq queue, rate limits, presence |
+| Redis | Redis Cloud free tier, with Upstash as the fallback | Socket.IO backplane, arq queue, rate limits, presence. See the cost section — the free tier is chosen on connections, not commands |
 | Database | Neon `toktok-sg`, branch `main` | Migrated on boot by `scripts/prestart.py` |
 | Object storage | Neon buckets | The four `TOKTOK_S3_*` values |
 | Logs | CloudWatch `/ecs/toktok-api` | 14-day retention, set in `bootstrap.sh` |
@@ -284,7 +284,7 @@ nothing rather than against Render's bill.
 | CloudWatch Logs | ~2 |
 | ECR | 0.20 |
 | SSM Parameter Store | 0 |
-| Upstash Redis | see below |
+| Redis | 0, or ~5–8, or 11.68 — see below |
 
 The load balancer is the single largest line and it is not optional — it is
 what terminates TLS and carries the WebSocket upgrade. Running the web app on
@@ -295,25 +295,58 @@ Two levers if it needs to come down: ARM64/Graviton takes roughly 20% off the
 Fargate line, and `--cpu`/`--memory` in the task definition are the difference
 between $22 and the $45 that Express Mode's 1 vCPU / 2 GB default would cost.
 
-### Redis, and why the free tier may not be enough
+### Redis, and which free tier is survivable
 
-arq polls Redis for queued work. With the default `poll_delay` of 0.5s that is
-a few commands every second, around 350,000 a day, whether or not anything is
-queued — before a single message, socket or rate-limit check. Free Redis tiers
-are metered in the 10,000-a-day to 500,000-a-month range, so the poll loop
-alone can exhaust a month's allowance in hours.
+There are two kinds of free tier and only one of them fits, so the choice is
+about *what is metered* rather than about price.
 
-Three ways out, in the order worth trying:
+**Metered on commands — Upstash.** arq polls for queued work whether or not
+anything is queued, so the floor is set by the poll loop and not by traffic:
 
-1. **Raise `poll_delay`** in `WorkerSettings`. At 2s the command rate drops
-   fourfold, at the cost of up to two seconds before a queued push leaves. The
-   reminder sweep is cron-driven and unaffected.
-2. **Pay per command** on Upstash. Predictable only if the poll rate is.
-3. **ElastiCache Valkey `cache.t4g.micro`**, about $11.68 a month flat, in the
-   default VPC alongside the task. No metering, no surprise.
+| `poll_delay` | commands/sec | per day | per month |
+|---|---|---|---|
+| 0.5s, arq's default | ~4 | ~350,000 | ~10.4M |
+| 2s, what is set | ~1 | ~86,000 | ~2.6M |
 
-Whatever it is, the URL goes in `/toktok/prod/TOKTOK_REDIS_URL` and nothing
-else changes. Upstash needs `rediss://` — two s's, it is TLS only.
+Free tiers meter at 10,000 a day or 500,000 a month, so even at 2s the poll
+loop alone is about five times over the more generous one — before a single
+message, socket event or rate-limit check. Getting under it needs
+`poll_delay` near 10s, which means a push notification arriving ten seconds
+after the message. Not worth it. On pay-as-you-go, 2.6M commands is roughly
+$5–8 a month.
+
+**Metered on connections and memory — Redis Cloud.** 30 MB and 30 connections
+free, no command accounting, which is why it is the one being tried first. 30
+MB is ample: pub/sub stores nothing, and the queue, the rate-limit counters
+and the presence keys are all small.
+
+Connections are the thing to watch. Every client is created once at startup
+and shared — `app.state.redis`, the Socket.IO publisher and subscriber, the
+presence client, the arq pool, the embedded worker — so at rest this sits
+around 12–16 of the 30.
+
+**A deploy is where it would bite.** `maxTaskCount` is 2 and Express Mode
+rolls out as a canary, so for a minute or two there are two tasks and the
+count roughly doubles, to 24–32. If the cap is going to be hit, that is when,
+and the symptom will present as a failed deploy rather than as a Redis limit.
+Worth knowing before reading the logs.
+
+**If it bites**, switch to Upstash pay-as-you-go: one parameter and a service
+restart.
+
+```bash
+aws ssm put-parameter --profile toktok --region ap-southeast-1 \
+  --name /toktok/prod/TOKTOK_REDIS_URL --type SecureString \
+  --value 'rediss://...' --overwrite
+```
+
+Secrets are read at task start, so the service has to be redeployed — or the
+task stopped — before the new URL is used. Note `rediss://` with two s's for
+Upstash, which is TLS only; Redis Cloud's free endpoint is usually plain
+`redis://`.
+
+**ElastiCache Valkey `cache.t4g.micro`** remains the boring answer at about
+$11.68 a month flat, in the default VPC beside the task, metered on nothing.
 
 ## Render, while it still exists
 
