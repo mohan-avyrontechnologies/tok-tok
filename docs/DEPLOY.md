@@ -101,13 +101,37 @@ money.
 
 ### 3. Secrets — free, and never typed
 
+Two scripts, same thirteen parameters, same result. Run whichever your shell
+can run:
+
 ```bash
-AWS_PROFILE=toktok bash infra/aws/put-secrets.sh
+AWS_PROFILE=toktok bash infra/aws/put-secrets.sh          # Git Bash, WSL, macOS
 ```
 
-Prompts for each of the thirteen, hidden, and reports only the character count.
-Press enter to skip one. Nothing reaches your shell history or the process
-list, which is the entire reason it is a script and not a list of commands.
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\aws\put-secrets.ps1
+```
+
+Both prompt for each value hidden and report only the character count. Press
+enter to skip one, so either is safe to re-run to fix a single parameter.
+Nothing reaches your shell history or the process list, which is the entire
+reason these are scripts and not a list of commands.
+
+The PowerShell one passes values through a temporary `--cli-input-json` file
+rather than `--value`. That keeps the secret off the command line, and it is
+the only thing that carries the Firebase service-account JSON intact:
+PowerShell 5.1 mangles embedded double quotes when quoting arguments for a
+native executable, and that blob is nothing but embedded double quotes.
+Verified by round-tripping a Firebase-shaped value through SSM — 158
+characters out of 158, byte-identical.
+
+It also offers a **file path** for the Firebase credentials rather than a
+paste. `Read-Host` reads one line, so pasting a multi-line JSON would be taken
+as the answer to that prompt and the twelve after it.
+
+Neither script can be run on your behalf from a tool session: `Read-Host`
+blocks on a terminal with no human attached, and the bash equivalent reads EOF
+and silently skips every prompt. The prompts have to be typed by somebody.
 
 **`TOKTOK_JWT_SECRET` is the one to be careful with.** `render.yaml` declared it
 `generateValue: true`, so Render generated it and it exists nowhere in this
