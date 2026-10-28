@@ -31,8 +31,8 @@ assumes them; where an earlier section disagreed it has been rewritten.
 | # | Decision |
 |---|---|
 | 1 | An assignment creates an obligation **immediately**, before acceptance. State begins at `WAITING_FOR_RESPONSE` |
-| 2 | Reply nudges: **+20 min, then every 30, max 4**, then **one** escalation to the assigner. Stop on a meaningful response. Configurable |
-| 3 | Assist stays **off by default for ordinary groups**. A recording **explicitly shared** with named people may extract obligations for those recipients, because sharing is itself the explicit act |
+| 2 | Reply nudges: **after the asker's wait (4h default), then every 15 min, uncapped**. Both people hear it each time — B that somebody is waiting, A that there has been no reply. Stops on a reply from B or A calling it off. Revised 2026-10-28; see §8.1 |
+| 3 | Assist is **on by default for groups too**, with nothing ever assigned to anybody who was not named and a promise in a group owed to nobody. `assist_enabled = false` is still the per-conversation off switch. Revised 2026-10-28; see §13 of the verification doc |
 | 4 | Completion is **manual or detected**. An unrelated message must never complete anything |
 | 5 | **Observe and notify only.** Tok-Tok never sends a message on anybody's behalf. Outbound is a separate future feature |
 | 6 | Ordinary conversation produces **zero** obligations, reminders and notifications. A core regression test, not an aspiration |
@@ -372,18 +372,36 @@ is bounded and every one has an explicit stop.
 
 | | |
 |---|---|
-| First | **+20 min** after the message |
-| Then | every **30 min** |
-| Cap | **4 nudges** (~2 hours) |
-| Then | `UNACKNOWLEDGED`, assigner informed **once** |
-| Stops on | any reply about it, cancellation, deadline passing |
+| First | after the **asker's** wait — `users.reply_wait`, **4h** by default |
+| Then | every **15 min** |
+| Cap | **none** |
+| Audience | **both**, every time, in opposite sentences |
+| Stops on | any message from B, A tapping "Stop asking", cancellation |
 | Quiet hours | 21:00–08:00 local — deferred, never dropped |
 
 *Why:* most questions are answered in minutes and should produce no reminder
-at all, which is why the first nudge is not immediate. Four is enough to be
-sure it was seen and few enough that nobody mutes the app. Escalating to the
-assigner is the useful ending — the person who is waiting is the one who can
-act on silence.
+at all, which is why the first nudge is not immediate.
+
+Three things here were revised on 2026-10-28, and each had shipped as written
+above.
+
+**Twenty minutes was too soon, and it was the wrong person's setting.** B is
+being chased about a message they may not have finished reading, so the delay
+belongs to A — it is A's patience being spent. Read off B it would be the
+opposite of a setting: B could switch off their own chasing and A would never
+learn the question had gone nowhere.
+
+**The cap was silence dressed as restraint.** Four nudges over two hours and
+then nothing for ever loses the question. The common case is not somebody
+refusing — it is somebody who read it on a bus. The exits are a reply or A
+calling it off, both of which are a decision rather than a counter running
+out.
+
+**Escalating once to A was the worst part.** A asked, heard nothing for two
+hours, got one message, and then nothing ever again — so the usual outcome was
+A assuming it had been handled. A now hears every time, in their own sentence:
+B is told somebody is waiting for their reply, A is told there has been no
+reply. Same row, opposite readings.
 
 ### 8.2 Promise, before the deadline — to the owner
 
@@ -402,23 +420,45 @@ The 20-minute floor already exists today as `MIN_SPLIT` and is good.
 | | |
 |---|---|
 | Schedule | **one** reminder at 2h before |
-| Content | *"You asked B to … B promised by 11:00."* |
+| Content | *"B has this due soon"* + the task |
+| Recorded by | `obligations.waiting_lead_at`, cleared when the deadline moves |
 | Stops on | completion, cancellation |
 
 *Why:* the assigner needs to know it is coming, once. More than one makes
 Tok-Tok a nag about somebody else's work.
 
+Built on 2026-10-28, and until then this section described an intention
+rather than the code: `Policy.assigner_lead` existed and nothing read it. So
+a promise with a time on it produced three reminders on B's phone and silence
+on A's. Also applies to a promise made in a chat, which has no assigner —
+`owed_to` carries the one other person in a direct conversation, and a
+promise made to a room is owed to nobody.
+
 ### 8.4 Overdue
 
 | | |
 |---|---|
-| Owner | at **+15 min**, then **+2h**, then **+1 day**. Cap 3 |
-| Assigner | **one**, at +15 min |
-| Then | `ABANDONED` — stays visible, stops nudging |
+| Owner | at **+15 min**, then **+2h**, then **+1 day**, then every **15 min** |
+| Assigner | **one**, when the deadline passes |
+| Cap | **none** |
 | Stops on | completion, cancellation |
 
-*Why:* an overdue task that has nagged three times and been ignored is a
-conversation to have with a person, not a notification to repeat.
+*Why:* three widening touches are the shape of the first day, and after that
+it is the same fifteen minutes everything else is chased on, measured from
+the last nudge so a task a week late is due in fifteen minutes rather than a
+week ago.
+
+Revised 2026-10-28. The cap was 3, on the reasoning that an overdue task
+ignored three times is a conversation to have with a person rather than a
+notification to repeat. True of work somebody else assigned and chased, and
+false of the common case — work the person still means to do and has lost
+track of — where the product went quiet at exactly the moment it was most
+needed. `Policy.max_overdue_nudges` is kept as a field so a deployment can
+put the silence back, and the `ABANDONED` ending with it.
+
+When it is finally done, A is told. That was the other thing missing: an
+assistant that says "no reply from Hari yet" every fifteen minutes and
+nothing when he replies only ever brings bad news.
 
 ### Cross-cutting
 

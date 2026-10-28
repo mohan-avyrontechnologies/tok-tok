@@ -397,10 +397,29 @@ Same pipeline. On a confident `promise`:
 |---|---|
 | `true` | on |
 | `false` | off |
-| `NULL` (default) | **on for direct, off for groups** |
+| `NULL` (default) | **on, for direct chats and groups alike** |
 
-*"A group is where a casual aside becomes a tracked commitment in front of
-other people, and that is asked for rather than assumed."*
+Groups were off by default until 2026-10-28, on the reasoning quoted here at
+the time:
+
+> *"A group is where a casual aside becomes a tracked commitment in front of
+> other people, and that is asked for rather than assumed."*
+
+The hazard was real and it was two separate things, both now closed in the
+engine rather than by keeping groups silent:
+
+- **Work landing on somebody who was not addressed.** `_assignee` matches the
+  name against the people actually in the room, and in a group there is no
+  "the only other person here" shortcut to fall back on. A task whose person
+  cannot be settled stays with the speaker as *"for Hari — which one?"*
+- **Somebody chased over a throwaway line.** A promise in a group is owed to
+  nobody: `owed_to` needs exactly one other member, because "I'll send the
+  deck" said to a room is said to the room. The row is the speaker's own
+  task, chased on their own phone, exactly as if they had typed it.
+
+Nothing is posted into the conversation and no other member is told anything —
+these are private rows. A commitment made in the chat most people use for work
+is the one the product most needs to catch.
 
 **What Assist does:** closes reply watches, reads messages for commitments,
 creates reply watches and promise reminders, records every intent.
