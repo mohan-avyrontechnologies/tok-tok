@@ -10,7 +10,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://toktok-api.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://to-4485fcc95d3e42778bc5145c019128ea.ecs.ap-southeast-1.on.aws"
       },
       "channel": "preview"
     },
@@ -20,7 +20,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://toktok-api.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://to-4485fcc95d3e42778bc5145c019128ea.ecs.ap-southeast-1.on.aws"
       },
       "channel": "production"
     }
