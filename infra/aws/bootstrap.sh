@@ -40,6 +40,13 @@ ACCOUNT=907797501400
 REGION=ap-southeast-1
 REPO=rugvailabs/Tok-Tok
 
+# The numeric ids GitHub puts in the OIDC subject, and the reason this script
+# cannot build the subject from the name alone. See the trust policy below.
+#
+#   gh api repos/rugvailabs/Tok-Tok --jq '"\(.owner.id) \(.id)"'
+OWNER_ID=273791926
+REPO_ID=1379834811
+
 # ---------------------------------------------------------------- the guard
 #
 # The whole point of a named profile is lost if a command silently falls back
@@ -157,18 +164,54 @@ else
     --client-id-list sts.amazonaws.com >/dev/null
 fi
 
-# `sub` is pinned to this repository's main branch and to pull requests from
-# it. A trust policy that allows `repo:owner/*` lets any repository in the
-# account's GitHub org deploy production, which is the mistake this pattern is
-# most often set up with.
+# `sub` is pinned to this repository's `production` environment, and the
+# environment rather than the branch is the part that is easy to get wrong.
+#
+# This first said `repo:${REPO}:ref:refs/heads/main`, which is the form every
+# tutorial shows, and the deploy job failed with:
+#
+#     Could not assume role with OIDC:
+#     Not authorized to perform sts:AssumeRoleWithWebIdentity
+#
+# A job that declares `environment:` gets a different subject claim —
+# `repo:owner/name:environment:production` — and the ref form never appears in
+# the token at all. So the policy was refusing a request it was written to
+# allow, and the error says nothing about which claim did not match.
+#
+# Pinning to the environment is also the stronger of the two. The environment
+# is where required reviewers and branch policies live, so a token carrying it
+# has already passed whatever gate GitHub applies; a ref claim proves only
+# which branch the workflow came from.
+#
+# And then it was refused a third time, with `sub` wildcarded to
+# `repo:rugvailabs/Tok-Tok:*` — which proved the subject was never the failing
+# condition, because that pattern cannot fail to match a name-based subject.
+#
+# The reason, finally read out of the token rather than reasoned about:
+#
+#   sub = repo:rugvailabs@273791926/Tok-Tok@1379834811:environment:production
+#
+# This organisation mints subjects with the numeric owner and repository ids
+# embedded, so that a claim survives a rename and cannot be reused by a new
+# repository that takes the old name. No name-based pattern matches it at all,
+# which is why every attempt above failed with an error that named no claim.
+#
+# The ids are therefore load bearing. They are stable for the life of the
+# repository, and the command to re-derive them is above.
+#
+# Not `repo:owner/*`, which lets any repository in the org deploy production
+# and is the mistake this pattern is most often set up with — and which, as
+# it turns out, would not even have worked here.
 gh_trust=$(cat <<JSON
 {"Version":"2012-10-17","Statement":[{
   "Effect":"Allow",
   "Principal":{"Federated":"${oidc_arn}"},
   "Action":"sts:AssumeRoleWithWebIdentity",
   "Condition":{
-    "StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},
-    "StringLike":{"token.actions.githubusercontent.com:sub":"repo:${REPO}:ref:refs/heads/main"}
+    "StringEquals":{
+      "token.actions.githubusercontent.com:aud":"sts.amazonaws.com",
+      "token.actions.githubusercontent.com:sub":"repo:rugvailabs@${OWNER_ID}/Tok-Tok@${REPO_ID}:environment:production"
+    }
   }}]}
 JSON
 )
