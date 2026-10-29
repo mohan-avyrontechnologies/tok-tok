@@ -46,7 +46,44 @@ function emit(path, contents) {
 // 1. Export OpenAPI + socket JSON Schema from the running Python models.
 //    `uv run` so the script uses the workspace environment, not whatever
 //    Python happens to be on PATH.
-execFileSync('python', ['-m', 'uv', 'run', 'python', 'scripts/export_schemas.py'], {
+//
+//    How uv itself is reached has to be discovered, because the two places
+//    this runs install it two different ways. On a developer machine here it
+//    came from pip, so it is a module of the Python on PATH and `python -m uv`
+//    works — which is what every `uv` call in package.json assumes. On a CI
+//    runner `astral-sh/setup-uv` drops a standalone binary on PATH and
+//    installs no module, so `python -m uv` fails with:
+//
+//        /usr/bin/python: No module named uv
+//
+//    That failed every run of `generate:check` on main for at least four days.
+//    It fails loudly and in the right job, so it was not dangerous — it was
+//    simply never the thing anybody was looking at.
+//
+//    The binary is tried first because it is the form uv ships itself.
+function uvCommand() {
+  for (const candidate of [
+    { file: 'uv', args: [] },
+    { file: 'python', args: ['-m', 'uv'] },
+    { file: 'python3', args: ['-m', 'uv'] },
+  ]) {
+    try {
+      execFileSync(candidate.file, [...candidate.args, '--version'], { stdio: 'ignore' });
+      return candidate;
+    } catch {
+      // Not this one. A missing interpreter and a missing module both land
+      // here, and neither is worth distinguishing: the next candidate is the
+      // answer either way.
+    }
+  }
+  throw new Error(
+    'Could not run uv. Tried `uv`, `python -m uv` and `python3 -m uv`. ' +
+      'Install uv (https://docs.astral.sh/uv/) or add it to PATH.',
+  );
+}
+
+const uv = uvCommand();
+execFileSync(uv.file, [...uv.args, 'run', 'python', 'scripts/export_schemas.py'], {
   cwd: repoRoot,
   stdio: check ? 'pipe' : 'inherit',
 });

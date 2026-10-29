@@ -85,12 +85,22 @@ jobs:
       # The bucket is created here for the same reason the local stack has a
       # `minio-init` container: the API does not create it, so without this
       # every presigned upload fails with NoSuchBucket.
+      # Docker Hub rather than quay.io, which began refusing anonymous pulls:
+      #
+      #     Unable to find image 'quay.io/minio/minio:latest' locally
+      #     docker: Error response from daemon: unauthorized: access to the
+      #     requested resource is not authorized
+      #
+      # Nothing in this repository changed; the registry's terms did, and every
+      # run of this job failed at this step for days afterwards. Worth knowing
+      # that a `:latest` from a third-party registry is a dependency on
+      # somebody else's access policy, not just on their code.
       - name: Start MinIO
         run: |
           docker run -d --name minio -p 9000:9000 \
             -e MINIO_ROOT_USER=toktok \
             -e MINIO_ROOT_PASSWORD=toktok-secret \
-            quay.io/minio/minio:latest server /data
+            minio/minio:latest server /data
 
           # Readiness, not a fixed sleep: a sleep long enough to be safe is
           # longer than this takes, and one short enough to be quick is a
@@ -104,7 +114,7 @@ jobs:
           curl -sf http://localhost:9000/minio/health/live >/dev/null \
             || { echo "minio did not become healthy"; docker logs minio; exit 1; }
 
-          docker run --rm --network host quay.io/minio/mc:latest sh -c "
+          docker run --rm --network host minio/mc:latest sh -c "
             mc alias set ci http://localhost:9000 toktok toktok-secret &&
             mc mb --ignore-existing ci/toktok-media
           "
