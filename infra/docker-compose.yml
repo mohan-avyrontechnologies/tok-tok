@@ -35,36 +35,69 @@ services:
       timeout: 3s
       retries: 20
 
-  minio:
-    image: quay.io/minio/minio:latest
-    container_name: toktok-minio
-    command: ["server", "/data", "--console-address", ":9001"]
+  # S3, and no longer MinIO.
+  #
+  # MinIO has closed anonymous access to its container images. Both registries
+  # refuse: `quay.io/minio/minio` and `minio/minio` on Docker Hub answer 401 to
+  # an anonymous manifest request, and so does a pinned release rather than
+  # `latest` — so it is a distribution policy and not a tag.
+  #
+  # The symptom is quiet, because an image already pulled keeps working. This
+  # stack kept running for weeks on cached layers while a fresh clone, a new
+  # machine or anybody who ran `infra:reset` after a prune got:
+  #
+  #     pull access denied for minio/minio, repository does not exist or may
+  #     require 'docker login'
+  #
+  # LocalStack gives the same S3 surface the code uses — presigned POST
+  # policies, presigned GET and `get_object` — and CI runs the same thing, so
+  # local and CI now exercise one implementation instead of two.
+  #
+  # Pinned to the major. The lesson of the MinIO change is that `latest` from
+  # a third-party registry is a dependency on somebody else's access policy
+  # and not only on their code.
+  #
+  # Port 4566 is LocalStack's single edge port. It replaces MinIO's 9000, so
+  # `.env.example` and `config.py`'s defaults moved with it; an existing `.env`
+  # needs the two `TOKTOK_S3_*` URLs changed by hand.
+  localstack:
+    image: localstack/localstack:4
+    container_name: toktok-localstack
     environment:
-      MINIO_ROOT_USER: toktok
-      MINIO_ROOT_PASSWORD: toktok-secret
+      SERVICES: s3
+      DEBUG: "0"
     ports:
-      - "9000:9000"   # S3 API
-      - "9001:9001"   # web console
+      - "4566:4566"
     volumes:
-      - miniodata:/data
+      - localstackdata:/var/lib/localstack
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      # The health document lists each service it has started. Grepping for
+      # `s3` rather than for HTTP 200, because the edge port answers before S3
+      # itself is ready and a bucket created in that window fails.
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/health | grep -q '\"s3\"' || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
 
   # Creates the media bucket on first boot, then exits. Keeps the API from
   # having to care whether the bucket exists.
-  minio-init:
-    image: quay.io/minio/mc:latest
-    container_name: toktok-minio-init
+  #
+  # The AWS CLI image rather than `mc`, which was the other MinIO image and is
+  # equally unavailable. Any credentials are accepted by LocalStack; these
+  # exist because the CLI refuses to run without some.
+  storage-init:
+    image: amazon/aws-cli:latest
+    container_name: toktok-storage-init
     depends_on:
-      minio:
+      localstack:
         condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: toktok
+      AWS_SECRET_ACCESS_KEY: toktok-secret
+      AWS_DEFAULT_REGION: us-east-1
     entrypoint: >
       /bin/sh -c "
-      mc alias set local http://minio:9000 toktok toktok-secret &&
-      mc mb --ignore-existing local/toktok-media &&
+      aws --endpoint-url http://localstack:4566 s3api create-bucket --bucket toktok-media &&
       echo 'bucket ready'
       "
     restart: "no"
@@ -81,4 +114,4 @@ services:
 volumes:
   pgdata:
   redisdata:
-  miniodata:
+  localstackdata:

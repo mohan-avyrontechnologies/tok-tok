@@ -1025,6 +1025,22 @@ class Reminder(Base, TimestampMixin):
         Index("ix_reminders_due_sweep", "status", "due_at"),
         # The listing queries: today, and upcoming, both scoped to one owner.
         Index("ix_reminders_user_status_due", "user_id", "status", "due_at"),
+        # The live-row partial indexes, declared here because they exist.
+        #
+        # They were created in `b93f7a2c15d8` and never added to the metadata,
+        # so `alembic check` correctly reported an index in the database that
+        # the models do not know about — and the only fix it can propose for
+        # that is to drop it. Dropping either one takes the index off the two
+        # unbounded sweeps in the product.
+        #
+        # `postgresql_where` cannot be compared by autogenerate, so the
+        # predicate is not something `alembic check` will police. The name and
+        # the columns are, which is what stops it proposing a drop.
+        Index(
+            "ix_reminders_live_due",
+            "due_at",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
 
@@ -1076,9 +1092,13 @@ class NotificationDelivery(Base):
     #: 'work', 'personal', or null when the classifier found neither.
     category: Mapped[str | None] = mapped_column(String(16))
     #: Whether this person was named in the message.
-    addressed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    addressed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     #: Whether they were given a spoken line of their own.
-    announced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    announced: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     classified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: How it was meant to reach them: 'socket' when their app was open,
@@ -1372,7 +1392,9 @@ class Recording(Base, TimestampMixin):
     #
     # Empty means nobody has said, which is not the same as "the labels are
     # right".
-    speakers: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    speakers: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
     # ["The deploy is blocked on the migration", ...]
     key_points: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
     # [{"what": "Send the deck", "who": "Mohan", "due": "Friday"}]
@@ -1386,7 +1408,9 @@ class Recording(Base, TimestampMixin):
     # committed before anything reads it, which is what lets a long meeting
     # survive a worker restart. `core/money.py` decides which of these
     # survive the trip.
-    money: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    money: Mapped[list[Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
 
     __table_args__ = (
         CheckConstraint("kind IN ('meeting', 'call')", name="valid_kind"),
@@ -1463,14 +1487,18 @@ class LedgerEntry(Base):
     # real, which is a different fact from `deleted` (tidying) and from
     # `settled` (money moved) — and keeping them apart is what lets "what did
     # the assistant get wrong" stay a countable number.
-    state: Mapped[str] = mapped_column(String(16), default="open", nullable=False)
+    state: Mapped[str] = mapped_column(
+        String(16), default="open", server_default=text("'open'"), nullable=False
+    )
 
     #: What it was for, in the words that were used.
     note: Mapped[str | None] = mapped_column(Text)
     due_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     due_text: Mapped[str | None] = mapped_column(String(200))
 
-    source_kind: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
+    source_kind: Mapped[str] = mapped_column(
+        String(16), default="manual", server_default=text("'manual'"), nullable=False
+    )
     # A reference, not always an id: one recording can mention two debts, so
     # this holds "this recording, the second debt in it". Wider than
     # `ID_LENGTH` for exactly that reason.
@@ -1478,7 +1506,9 @@ class LedgerEntry(Base):
     #: The sentence this was read out of: the answer to "why does my ledger
     #: think this", which somebody will ask about money before anything else.
     evidence: Mapped[str | None] = mapped_column(Text)
-    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    confidence: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default=text("'0'"), nullable=False
+    )
     #: When this was created without anybody being asked, if it was. The same
     #: field, for the same reason, as `Obligation.auto_created_at`.
     auto_created_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1917,6 +1947,22 @@ class Obligation(Base):
             "task_key",
             unique=True,
         ),
+        # The live-row partial indexes, declared here because they exist.
+        #
+        # They were created in `b93f7a2c15d8` and never added to the metadata,
+        # so `alembic check` correctly reported an index in the database that
+        # the models do not know about — and the only fix it can propose for
+        # that is to drop it. Dropping either one takes the index off the two
+        # unbounded sweeps in the product.
+        #
+        # `postgresql_where` cannot be compared by autogenerate, so the
+        # predicate is not something `alembic check` will police. The name and
+        # the columns are, which is what stops it proposing a drop.
+        Index(
+            "ix_obligations_live_due",
+            "next_reminder_at",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
 
@@ -2091,7 +2137,9 @@ class GeocodeResult(Base):
     #: and near Delhi are different questions with different best answers, so
     #: they are different keys.
     query_key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
-    candidates: Mapped[list[Any]] = mapped_column(JSONB, default=list, nullable=False)
+    candidates: Mapped[list[Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
     #: Which driver answered. A cached result from the stub must never be
     #: served to a request that expects the real geocoder — which is exactly
     #: what would happen on a machine that had run the tests.

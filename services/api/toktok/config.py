@@ -170,12 +170,12 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # --- object storage ---
-    s3_endpoint_url: str | None = "http://localhost:9000"
+    s3_endpoint_url: str | None = "http://localhost:4566"
     s3_region: str = "us-east-1"
     s3_bucket: str = "toktok-media"
     s3_access_key: str = "toktok"
     s3_secret_key: str = "toktok-secret"
-    s3_public_url: str | None = "http://localhost:9000"
+    s3_public_url: str | None = "http://localhost:4566"
     s3_presign_ttl_seconds: int = 900
 
     # --- behind a proxy ---
