@@ -18,16 +18,25 @@ env:
   # `memory://upload` — so the nine tests in test_media.py that POST bytes to a
   # ticket and read them back could not pass, and the backend job had been
   # failing on them. The presigned round-trip is the whole point of those tests
-  # and is what every attachment on both clients now rests on, so the fix is to
-  # give CI the same MinIO the local stack runs rather than to skip the path.
+  # and is what every attachment on both clients now rests on, so the fix was
+  # to give CI a real S3 rather than to skip the path.
+  #
+  # It was the same MinIO the local stack runs. It is LocalStack now, because
+  # MinIO stopped serving its images anonymously — see the "Start LocalStack"
+  # step. `infra/docker-compose.yml` still names MinIO and will fail the same
+  # way on any machine that has not already cached those images.
   #
   # The credentials below are the local development values from
   # infra/docker-compose.yml and match `config.py`'s defaults. They are not
   # secrets: they authenticate a throwaway container that exists for the length
-  # of one job.
+  # of one job. LocalStack does not check them at all — they are kept so this
+  # job and the local stack are configured the same way.
+  #
+  # Port 4566 is LocalStack's single edge port, not MinIO's 9000. See the
+  # "Start LocalStack" step for why the server changed.
   TOKTOK_STORAGE_DRIVER: s3
-  TOKTOK_S3_ENDPOINT_URL: http://localhost:9000
-  TOKTOK_S3_PUBLIC_URL: http://localhost:9000
+  TOKTOK_S3_ENDPOINT_URL: http://localhost:4566
+  TOKTOK_S3_PUBLIC_URL: http://localhost:4566
   TOKTOK_S3_BUCKET: toktok-media
   TOKTOK_S3_ACCESS_KEY: toktok
   TOKTOK_S3_SECRET_KEY: toktok-secret
@@ -78,46 +87,65 @@ jobs:
             -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;" \
             -c "CREATE EXTENSION IF NOT EXISTS unaccent;"
 
-      # Started as a step rather than declared as a service container, because
-      # a service container cannot override the image's command and MinIO needs
-      # `server /data` to be one at all.
+      # Real object storage, and no longer MinIO.
       #
-      # The bucket is created here for the same reason the local stack has a
-      # `minio-init` container: the API does not create it, so without this
-      # every presigned upload fails with NoSuchBucket.
-      # Docker Hub rather than quay.io, which began refusing anonymous pulls:
+      # MinIO has closed anonymous access to its container images. quay.io
+      # started refusing first:
       #
-      #     Unable to find image 'quay.io/minio/minio:latest' locally
       #     docker: Error response from daemon: unauthorized: access to the
       #     requested resource is not authorized
       #
-      # Nothing in this repository changed; the registry's terms did, and every
-      # run of this job failed at this step for days afterwards. Worth knowing
-      # that a `:latest` from a third-party registry is a dependency on
-      # somebody else's access policy, not just on their code.
-      - name: Start MinIO
+      # and Docker Hub refuses as well, with a message that reads like a typo
+      # rather than a policy:
+      #
+      #     pull access denied for minio/minio, repository does not exist or
+      #     may require 'docker login'
+      #
+      # Checked against both registry APIs rather than guessed at a third
+      # time — `minio/minio` and `minio/mc` on Docker Hub, and
+      # `quay.io/minio/minio` at both `latest` and a pinned release, all
+      # answer 401 to an anonymous manifest request.
+      #
+      # So LocalStack, which answers 200 and gives full S3: presigned POST
+      # policies, presigned GET, and `get_object`, which is the whole of what
+      # `providers/s3.py` uses.
+      #
+      # Pinned to a major rather than `latest`. The lesson of the last four
+      # days is that `latest` from a third-party registry is a dependency on
+      # somebody else's access policy and not only on their code.
+      #
+      # Started as a step rather than declared as a service container, because
+      # a service container cannot set `SERVICES` and wait for readiness the
+      # way this needs to.
+      #
+      # The bucket is created with the runner's preinstalled AWS CLI, which
+      # also removes the second image this step used to need. The API does not
+      # create it, so without this every presigned upload fails with
+      # NoSuchBucket.
+      - name: Start LocalStack
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=toktok \
-            -e MINIO_ROOT_PASSWORD=toktok-secret \
-            minio/minio:latest server /data
+          docker run -d --name localstack -p 4566:4566 \
+            -e SERVICES=s3 \
+            -e DEBUG=0 \
+            localstack/localstack:4
 
           # Readiness, not a fixed sleep: a sleep long enough to be safe is
           # longer than this takes, and one short enough to be quick is a
           # flake.
-          for _ in $(seq 1 60); do
-            if curl -sf http://localhost:9000/minio/health/live >/dev/null; then
-              echo "minio is up"; break
+          for _ in $(seq 1 90); do
+            if curl -sf http://localhost:4566/_localstack/health | grep -q '"s3"'; then
+              echo "localstack s3 is up"; break
             fi
             sleep 1
           done
-          curl -sf http://localhost:9000/minio/health/live >/dev/null \
-            || { echo "minio did not become healthy"; docker logs minio; exit 1; }
+          curl -sf http://localhost:4566/_localstack/health | grep -q '"s3"' \
+            || { echo "localstack did not become healthy"; docker logs localstack; exit 1; }
 
-          docker run --rm --network host minio/mc:latest sh -c "
-            mc alias set ci http://localhost:9000 toktok toktok-secret &&
-            mc mb --ignore-existing ci/toktok-media
-          "
+          # Any credentials are accepted; these exist because the CLI refuses
+          # to run without some.
+          AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1 \
+            aws --endpoint-url http://localhost:4566 \
+                s3api create-bucket --bucket "$TOKTOK_S3_BUCKET"
 
       - name: Lint
         run: uv run ruff check .
