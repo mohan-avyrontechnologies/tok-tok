@@ -124,7 +124,37 @@
           "value": "Tok-Tok/0.1 (+https://github.com/rugvailabs/Tok-Tok)"
         },
 
-        { "name": "TOKTOK_S3_BUCKET", "value": "toktok" },
+        {
+          "_comment": [
+            "`toktok-media`, which is private. `toktok` is `public_read`, and",
+            "that was not a subtlety: its bucket policy allowed",
+            "`s3:GetObject` to `Principal {\"AWS\": \"*\"}` on every object,",
+            "so all 38 — 31 meeting recordings, 6 speech clips and a",
+            "conversation attachment — were fetchable by anyone holding a",
+            "key, with no credential and no signature.",
+            "",
+            "Found while verifying `TOKTOK_S3_PUBLIC_URL`: an anonymous GET",
+            "returned 200, `audio/mp4`, 46,525 bytes of somebody's voice",
+            "note. The app has always presigned downloads with a 15-minute",
+            "expiry — `providers/s3.py` — so the public policy bought",
+            "nothing and defeated the expiry entirely: strip the query",
+            "string and the URL worked for ever.",
+            "",
+            "Neon's S3 refuses to fix the policy in place:",
+            "`DeleteBucketPolicy` and `PutBucketPolicy` both answer",
+            "`NotImplemented`, and the control plane has no update call. So",
+            "the objects were copied to the private bucket that already",
+            "existed and this value moved. Verified identical first: 38",
+            "objects, every ETag and size matching, before anything is",
+            "deleted from the public one — the copy is proved, then the",
+            "deploy is verified, and only then do the public copies go.",
+            "",
+            "CI and `config.py` already defaulted to `toktok-media`, so this",
+            "also ends a difference between production and everywhere else."
+          ],
+          "name": "TOKTOK_S3_BUCKET",
+          "value": "toktok-media"
+        },
         { "name": "TOKTOK_S3_REGION", "value": "ap-southeast-1" },
 
         { "name": "TOKTOK_RUN_WORKER_IN_API", "value": "true" },

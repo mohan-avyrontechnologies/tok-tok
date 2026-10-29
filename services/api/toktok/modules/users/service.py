@@ -282,6 +282,26 @@ class UserService:
 
     # -- internals --------------------------------------------------------
     def _public_url(self, storage_key: str) -> str:
+        """An unsigned URL into the media bucket — which is now private.
+
+        So this returns a link that will not load, and it is left here rather
+        than quietly changed because the fix is not a one-liner and pretending
+        otherwise would be worse.
+
+        The bucket was `public_read` and every object in it was fetchable by
+        anyone with the key. That is fixed: media lives in a private bucket
+        and is served by `providers/s3.py`'s presigned downloads, which expire
+        in fifteen minutes.
+
+        Avatars cannot use the same trick as they stand, because this value is
+        **persisted** in `profiles.avatar_url` and a presigned URL expires. It
+        needs the key stored instead and the signing done on read — and
+        `avatar_url` is returned by the admin, auth and users surfaces, so
+        that is several read paths, not one.
+
+        Nothing is broken today: no profile has an avatar, 0 of 21. The first
+        one set would get a dead link, which is why this docstring exists.
+        """
         base = (self.settings.s3_public_url or "").rstrip("/")
         return f"{base}/{self.settings.s3_bucket}/{storage_key}"
 
