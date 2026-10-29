@@ -21,9 +21,24 @@ const nextConfig: NextConfig = {
   //     CustomerError: Failed to find the deploy-manifest.json file in the
   //     build output.
   //
-  // Unset rather than some other value: `undefined` is what Next treats as
-  // the default, and naming a mode here would be inventing a third one.
-  output: process.env.WEB_OUTPUT_STANDALONE === '1' ? 'standalone' : undefined,
+  // Otherwise `export`: a directory of HTML, served from static hosting with
+  // no server at all.
+  //
+  // Every one of the sixteen routes builds as `○ (Static)` — the whole app is
+  // client-rendered against the API, and nothing in it needs a request on the
+  // server. Checked rather than assumed before switching: no route handlers,
+  // no middleware, no server actions, no `next/headers`, no `next/image`, no
+  // dynamic segments, and no `redirects`/`rewrites`/`headers` here. Those are
+  // the things `export` refuses, and the app uses none of them.
+  //
+  // What that buys is the whole SSR tier. On Amplify this is `WEB` rather than
+  // `WEB_COMPUTE`: files on a CDN instead of a Node server kept running to
+  // hand back pages it prerendered at build time anyway.
+  //
+  // Add any of the features above and this has to become `standalone` again —
+  // the build will say so rather than failing quietly, because `export` is an
+  // error at build time on an unsupported feature, not a silent fallback.
+  output: process.env.WEB_OUTPUT_STANDALONE === '1' ? 'standalone' : 'export',
 
   // Tracing has to start at the workspace root or it stops at `apps/web` and
   // leaves out `@toktok/api-client`, `@toktok/contracts` and `@toktok/tokens`

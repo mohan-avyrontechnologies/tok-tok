@@ -66,9 +66,15 @@ applications:
             - cd "$(git rev-parse --show-toplevel)" && npm run build --workspace @toktok/tokens
             - cd "$(git rev-parse --show-toplevel)" && npm run build --workspace @toktok/web
       artifacts:
-        # Relative to appRoot, so `apps/web/.next`. Resolved by Amplify rather
-        # than by the commands above, so it is unaffected by their cwd.
-        baseDirectory: .next
+        # `out`, not `.next`: this is a static export. Relative to appRoot, so
+        # `apps/web/out`, and resolved by Amplify rather than by the commands
+        # above — unaffected by their cwd.
+        #
+        # The app was briefly deployed as WEB_COMPUTE against `.next`, which
+        # failed on a missing `deploy-manifest.json`. Every route builds as
+        # static, so there is no server to run: the platform is `WEB` and this
+        # is a directory of HTML on a CDN. See apps/web/next.config.ts.
+        baseDirectory: out
         files:
           - '**/*'
       cache:
