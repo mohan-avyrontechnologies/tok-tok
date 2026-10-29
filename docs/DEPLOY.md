@@ -164,13 +164,39 @@ leak into an account leak.
 | `AWS_ROLE_ARN` | `arn:aws:iam::907797501400:role/github-actions-toktok` |
 | `ECR_REPOSITORY_API` | `toktok-api` |
 | `ECS_SERVICE_API` | `toktok-api` |
-| `AMPLIFY_APP_ID` | after the Amplify app exists |
-| `API_URL` | the `https://…ecs.ap-southeast-1.on.aws` URL |
-| `WEB_URL` | the Amplify URL |
+| `AMPLIFY_APP_ID` | `d1323qwtkck7vy` |
+| `API_URL` | `https://to-4485fcc95d3e42778bc5145c019128ea.ecs.ap-southeast-1.on.aws` |
+| `WEB_URL` | `https://main.d1323qwtkck7vy.amplifyapp.com` |
+| `DEPLOY_ENABLED` | `true` |
 
-Also create a `production` environment, which the deploy job names. An
-environment with a required reviewer turns every deploy into a decision; leave
-it unprotected for automatic deploys.
+That is the whole list, and it should be checked against the file that reads
+it rather than against this table:
+
+```bash
+grep -oE 'vars\.[A-Z_]+' .github/workflows/ci.yml | sort -u | sed 's/vars\.//'
+grep -oE 'secrets\.[A-Z_]+' .github/workflows/ci.yml | sort -u   # empty, by design
+```
+
+A list maintained by hand drifts from the workflow, and the symptom is a
+deploy that fails on an empty string.
+
+`API_URL` is worth a note, because the obvious query returns `None`. The
+endpoint is at `activeConfigurations[0].ingressPaths[0].endpoint`, not
+`service.ingressPaths`:
+
+```bash
+aws ecs describe-express-gateway-service --profile toktok   --service-arn arn:aws:ecs:ap-southeast-1:907797501400:service/default/toktok-api   --query 'activeConfigurations[0].ingressPaths[0].endpoint' --output text
+```
+
+Set `DEPLOY_ENABLED` **last**. The other eight are inert on their own; that
+one arms automatic production deploys on every push to `main` — including the
+migration, since `prestart.py` runs `alembic upgrade head` on boot. Anything
+other than exactly `true` and the job skips, which is also the brake.
+
+Also create a `production` environment, which the deploy job names — without
+it the job fails before doing anything. An environment with a required
+reviewer turns every deploy into a decision; leave it unprotected for
+automatic deploys.
 
 ### 5. The Amplify app
 
