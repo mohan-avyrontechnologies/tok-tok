@@ -44,6 +44,12 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL \
     NEXT_TELEMETRY_DISABLED=1
 
+# This image is the one thing that wants `output: 'standalone'`, so it is the
+# thing that asks for it. The runtime stage below copies `.next/standalone`
+# and fails to start without it; `next.config.ts` explains why it cannot
+# simply be on for everybody.
+ENV WEB_OUTPUT_STANDALONE=1
+
 RUN npm run build --workspace @toktok/web
 
 

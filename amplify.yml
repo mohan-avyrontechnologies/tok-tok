@@ -1,0 +1,77 @@
+# How Amplify builds the web app.
+#
+# Committed here as well as set on the app itself. A build spec stored only in
+# the Amplify console is a piece of production configuration that no diff ever
+# shows and no review ever sees; once this file is on `main` it takes
+# precedence over the console copy, which exists only so the first build could
+# run before this had been pushed.
+#
+# ## Why every command finds the root with git rather than `cd ../..`
+#
+# This is a monorepo and the web app is one workspace in it, so the commands
+# have to run from the repository root — `npm ci` inside `apps/web` installs
+# one package against no lockfile and fails on the first `@toktok/*` import.
+#
+# The obvious way to get there is `cd ../..` from `appRoot`, and it does not
+# work: the phases do not all start in the same directory. The first attempt
+# had `cd ../.. && npm ci` in preBuild, which installed 1003 packages
+# correctly, and the identical `cd ../..` in the build phase landed one level
+# above the repository:
+#
+#     npm error enoent Could not read package.json:
+#       open '/codebuild/output/src149634447/package.json'
+#
+# — while the checkout was at `/codebuild/output/src149634447/src/Tok-Tok`.
+# Same relative path, two different starting points, so preBuild began in
+# `appRoot` and build began at the root.
+#
+# `git rev-parse --show-toplevel` answers correctly from anywhere inside the
+# working tree, so it does not matter which of the two a phase starts in. It
+# is repeated per command because each command is its own shell and a `cd`
+# does not survive between them.
+#
+# `pwd` is printed for the same reason this comment exists: the next failure
+# of this kind should be readable from the log rather than inferred from an
+# error path.
+#
+# ## Why the tokens package is built first
+#
+# `@toktok/web` imports `@toktok/tokens`, which is generated rather than
+# committed. Without this step the build fails on a module that exists in the
+# repository as a generator and not as output. The CI workflow has the same
+# ordering for the same reason.
+#
+# Nothing here generates the API client. `packages/api-client/src/generated`
+# is committed, and CI already fails if it has drifted from the Pydantic
+# models — so this build needs no Python and no uv.
+version: 1
+applications:
+  - appRoot: apps/web
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            # The repository asks for Node >= 22 and Amplify's build image
+            # defaults to an older one. Stated rather than inherited: a build
+            # image upgrade that silently changed the Node version would be a
+            # confusing way to find out this mattered.
+            - nvm install 22
+            - nvm use 22
+            - node --version
+            - echo "preBuild starts in $(pwd); root is $(git rev-parse --show-toplevel)"
+            - cd "$(git rev-parse --show-toplevel)" && npm ci
+        build:
+          commands:
+            - echo "build starts in $(pwd); root is $(git rev-parse --show-toplevel)"
+            - cd "$(git rev-parse --show-toplevel)" && npm run build --workspace @toktok/tokens
+            - cd "$(git rev-parse --show-toplevel)" && npm run build --workspace @toktok/web
+      artifacts:
+        # Relative to appRoot, so `apps/web/.next`. Resolved by Amplify rather
+        # than by the commands above, so it is unaffected by their cwd.
+        baseDirectory: .next
+        files:
+          - '**/*'
+      cache:
+        paths:
+          - ../../node_modules/**/*
+          - .next/cache/**/*

@@ -189,10 +189,24 @@ jobs:
   #
   # `if` is belt and braces on top of that. Without it this would run on every
   # pull request from a fork, with a production role attached.
+  #
+  # `DEPLOY_ENABLED` is the arming switch, and it is deliberately a repository
+  # variable rather than something inferred. Merging this file is not the same
+  # decision as turning on automatic deploys to production, and for a while
+  # those two were the same act: pushing the workflow armed it. Now the
+  # workflow can land, be reviewed and be corrected while every push is still
+  # inert, and one variable turns it on.
+  #
+  # It also serves as the brake. Something going wrong in production at two in
+  # the morning is a bad time to be reading YAML to work out how to stop
+  # deploys; setting one variable to `false` is not.
   deploy:
     name: Deploy — ECR, API, then web
     needs: [backend, frontend]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: |
+      github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: production
 
