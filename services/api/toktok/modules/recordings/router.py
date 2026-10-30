@@ -71,6 +71,8 @@ def _out(recording: Recording, *, full: bool) -> RecordingOut:
         id=recording.id,
         kind=recording.kind,
         title=recording.title,
+        contact_user_id=recording.contact_user_id,
+        counterparty_text=recording.counterparty_text,
         status=recording.status,
         error=recording.error,
         language=recording.language,
@@ -130,6 +132,8 @@ async def start_recording(
         language=body.language,
         mime_type=body.mime_type,
         size_bytes=body.size_bytes,
+        counterparty_text=body.counterparty_text,
+        contact_user_id=body.contact_user_id,
     )
     return StartRecordingResponse(
         recording=_out(recording, full=False),

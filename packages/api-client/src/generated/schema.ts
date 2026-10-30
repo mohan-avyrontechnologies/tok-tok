@@ -615,6 +615,63 @@ export interface paths {
         patch: operations["edit_contact_v1_contacts__contact_user_id__patch"];
         trace?: never;
     };
+    "/v1/contacts/call-optouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Numbers never to record
+         * @description The whole list, because the decision it feeds is made on the phone.
+         *
+         *     Whether to show the record prompt and whether to import the native
+         *     recorder's file are both decided on the device at the moment of a call,
+         *     when a round trip may not be affordable or possible — so the client
+         *     caches this list and consults it locally, suffix-tolerant, via the same
+         *     matching rule the server's `core/phone.py` defines.
+         */
+        get: operations["list_call_optouts_v1_contacts_call_optouts_get"];
+        put?: never;
+        /**
+         * Never record calls with this number
+         * @description Upsert, not insert: opting out twice is emphasis, not an error.
+         *
+         *     The label refreshes on conflict — the person may have been renamed in the
+         *     phone book since — but the row and its id stay, so nothing referencing it
+         *     dangles.
+         */
+        post: operations["add_call_optout_v1_contacts_call_optouts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/contacts/call-optouts/{optout_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Allow recording this number again
+         * @description Scoped to the owner in the query, not checked after the load.
+         *
+         *     Fetch-then-compare is how one person deletes another's row during the
+         *     window between the two; a WHERE clause has no window.
+         */
+        delete: operations["remove_call_optout_v1_contacts_call_optouts__optout_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/contacts/who": {
         parameters: {
             query?: never;
@@ -2773,6 +2830,13 @@ export interface components {
             /** Who */
             who?: string | null;
         };
+        /** AddCallOptoutRequest */
+        AddCallOptoutRequest: {
+            /** Label */
+            label?: string | null;
+            /** Number */
+            number: string;
+        };
         /** AddContactRequest */
         AddContactRequest: {
             /**
@@ -3160,6 +3224,20 @@ export interface components {
              * @description A PDF, text, Markdown or image file.
              */
             file: string;
+        };
+        /** CallOptoutListResponse */
+        CallOptoutListResponse: {
+            /** Optouts */
+            optouts: components["schemas"]["CallOptoutOut"][];
+        };
+        /** CallOptoutOut */
+        CallOptoutOut: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string | null;
+            /** Number */
+            number: string;
         };
         /**
          * CandidateOut
@@ -4532,6 +4610,10 @@ export interface components {
              * @default []
              */
             action_items: components["schemas"]["ActionItem"][];
+            /** Contact User Id */
+            contact_user_id?: string | null;
+            /** Counterparty Text */
+            counterparty_text?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -5193,6 +5275,10 @@ export interface components {
         };
         /** StartRecordingRequest */
         StartRecordingRequest: {
+            /** Contact User Id */
+            contact_user_id?: string | null;
+            /** Counterparty Text */
+            counterparty_text?: string | null;
             /**
              * Kind
              * @default meeting
@@ -6734,6 +6820,88 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ContactSummary"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_call_optouts_v1_contacts_call_optouts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallOptoutListResponse"];
+                };
+            };
+        };
+    };
+    add_call_optout_v1_contacts_call_optouts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddCallOptoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallOptoutOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_call_optout_v1_contacts_call_optouts__optout_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                optout_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

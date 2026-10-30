@@ -1291,6 +1291,42 @@ class ReplyWatch(Base, TimestampMixin):
     )
 
 
+class CallRecordOptout(Base, TimestampMixin):
+    """A number this person has said never to record calls with.
+
+    Keyed by phone number rather than by the contacts table, because the
+    other person need not be a Tok-Tok user and need not be in the phone
+    book — "never record my lawyer" has to survive both. The label is
+    whatever the person saw when they opted out (name or number) so the
+    settings list can render without a contacts lookup.
+
+    Server-side on the account for the same reason every account-level
+    setting is: two phones disagreeing about who may be recorded would mean
+    one of them records somebody the other promised not to.
+
+    Consulted by both capture paths — it suppresses the record prompt and
+    the native-recorder import alike. A promise about recording is a promise
+    about recordings, not about one mechanism.
+    """
+
+    __tablename__ = "call_record_optouts"
+
+    id: Mapped[str] = id_column()
+    owner_id: Mapped[str] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Digits and a leading +, as `normalise_number` leaves it. Matching is
+    #: suffix-tolerant in the service, because the same phone shows the same
+    #: caller as "+919876543210" one day and "09876543210" the next.
+    number: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str | None] = mapped_column(String(120))
+
+    __table_args__ = (
+        # Opting out twice is a no-op, not a second row.
+        Index("ux_call_optouts_owner_number", "owner_id", "number", unique=True),
+    )
+
+
 class Recording(Base, TimestampMixin):
     """A meeting or a call, and everything read out of it.
 
@@ -1319,6 +1355,19 @@ class Recording(Base, TimestampMixin):
     # 'meeting' or 'call'. One section shows both — they are the same object
     # and only the provenance differs — and this is the provenance.
     kind: Mapped[str] = mapped_column(String(16), default="meeting", nullable=False)
+
+    # Who a call recording was with, in two columns because the two facts
+    # degrade separately. `contact_user_id` is a Tok-Tok account when the
+    # number matched one; `counterparty_text` is what the phone could say —
+    # the phone-book name, or just the number, or nothing. A meeting has
+    # neither, and that is what NULL means here rather than "unknown".
+    #
+    # SET NULL rather than CASCADE: deleting an account must not delete
+    # another person's recording of their own call, only the link to it.
+    contact_user_id: Mapped[str | None] = mapped_column(
+        String(ID_LENGTH), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    counterparty_text: Mapped[str | None] = mapped_column(String(120))
     # What the person called it. Defaulted to the date and renamed later:
     # nobody names a meeting before it happens.
     title: Mapped[str] = mapped_column(String(200), nullable=False)

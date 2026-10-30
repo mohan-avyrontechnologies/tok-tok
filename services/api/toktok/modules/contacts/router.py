@@ -22,7 +22,8 @@ from sqlalchemy.orm import selectinload
 from toktok.api.deps import CurrentUserId, DbSession
 from toktok.core.errors import NotFoundError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import Contact, Profile, User
+from toktok.core.phone import normalise_number
+from toktok.db.models import CallRecordOptout, Contact, Profile, User
 from toktok.modules.contacts.naming import PeopleNaming
 
 router = APIRouter(prefix="/contacts", tags=["contacts"])
@@ -231,6 +232,116 @@ class EditContactRequest(BaseModel):
     aliases: Annotated[list[Annotated[str, Field(max_length=120)]], Field(max_length=8)] | None = (
         None
     )
+
+
+# -- never record ----------------------------------------------------------
+#
+# Declared before the parameterised route below, which is the rule the
+# routing-table test enforces repo-wide: a literal path registered after
+# `/{contact_user_id}` is a literal path that parameterised route swallows.
+
+
+class CallOptoutOut(BaseModel):
+    id: str
+    number: str
+    #: What the person saw when they opted out — a name or the number again.
+    #: Stored so this list renders without a contacts lookup on a different
+    #: device years later.
+    label: str | None
+
+
+class CallOptoutListResponse(BaseModel):
+    optouts: list[CallOptoutOut]
+
+
+class AddCallOptoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    number: Annotated[str, Field(min_length=3, max_length=32)]
+    label: Annotated[str, Field(max_length=120)] | None = None
+
+
+@router.get(
+    "/call-optouts",
+    response_model=CallOptoutListResponse,
+    summary="Numbers never to record",
+)
+async def list_call_optouts(db: DbSession, user_id: CurrentUserId) -> CallOptoutListResponse:
+    """The whole list, because the decision it feeds is made on the phone.
+
+    Whether to show the record prompt and whether to import the native
+    recorder's file are both decided on the device at the moment of a call,
+    when a round trip may not be affordable or possible — so the client
+    caches this list and consults it locally, suffix-tolerant, via the same
+    matching rule the server's `core/phone.py` defines.
+    """
+    rows = await db.scalars(
+        select(CallRecordOptout)
+        .where(CallRecordOptout.owner_id == user_id)
+        .order_by(CallRecordOptout.created_at)
+    )
+    return CallOptoutListResponse(
+        optouts=[CallOptoutOut(id=r.id, number=r.number, label=r.label) for r in rows]
+    )
+
+
+@router.post(
+    "/call-optouts",
+    response_model=CallOptoutOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Never record calls with this number",
+)
+async def add_call_optout(
+    body: AddCallOptoutRequest, db: DbSession, user_id: CurrentUserId
+) -> CallOptoutOut:
+    """Upsert, not insert: opting out twice is emphasis, not an error.
+
+    The label refreshes on conflict — the person may have been renamed in the
+    phone book since — but the row and its id stay, so nothing referencing it
+    dangles.
+    """
+    number = normalise_number(body.number)
+    if not number:
+        raise ValidationError("That is not a phone number.")
+
+    statement = (
+        pg_insert(CallRecordOptout)
+        .values(
+            id=new_id(),
+            owner_id=user_id,
+            number=number,
+            label=(body.label or "").strip() or None,
+        )
+        .on_conflict_do_update(
+            index_elements=[CallRecordOptout.owner_id, CallRecordOptout.number],
+            set_={"label": (body.label or "").strip() or None},
+        )
+        .returning(CallRecordOptout.id, CallRecordOptout.number, CallRecordOptout.label)
+    )
+    row = (await db.execute(statement)).one()
+    return CallOptoutOut(id=row.id, number=row.number, label=row.label)
+
+
+@router.delete(
+    "/call-optouts/{optout_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Allow recording this number again",
+)
+async def remove_call_optout(optout_id: str, db: DbSession, user_id: CurrentUserId) -> None:
+    """Scoped to the owner in the query, not checked after the load.
+
+    Fetch-then-compare is how one person deletes another's row during the
+    window between the two; a WHERE clause has no window.
+    """
+    row = await db.scalar(
+        select(CallRecordOptout).where(
+            CallRecordOptout.id == optout_id,
+            CallRecordOptout.owner_id == user_id,
+        )
+    )
+    if row is None:
+        raise NotFoundError("That number is not on your never-record list.")
+    await db.delete(row)
 
 
 @router.patch(

@@ -73,6 +73,34 @@
         "title": "ActionItem",
         "type": "object"
       },
+      "AddCallOptoutRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "number": {
+            "maxLength": 32,
+            "minLength": 3,
+            "title": "Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "title": "AddCallOptoutRequest",
+        "type": "object"
+      },
       "AddContactRequest": {
         "additionalProperties": false,
         "properties": {
@@ -953,6 +981,52 @@
           "file"
         ],
         "title": "Body_upload_document_v1_documents_post",
+        "type": "object"
+      },
+      "CallOptoutListResponse": {
+        "properties": {
+          "optouts": {
+            "items": {
+              "$ref": "#/components/schemas/CallOptoutOut"
+            },
+            "title": "Optouts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "optouts"
+        ],
+        "title": "CallOptoutListResponse",
+        "type": "object"
+      },
+      "CallOptoutOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "label"
+        ],
+        "title": "CallOptoutOut",
         "type": "object"
       },
       "CandidateOut": {
@@ -4379,6 +4453,28 @@
             "title": "Action Items",
             "type": "array"
           },
+          "contact_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact User Id"
+          },
+          "counterparty_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Text"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -5986,6 +6082,30 @@
       "StartRecordingRequest": {
         "additionalProperties": false,
         "properties": {
+          "contact_user_id": {
+            "anyOf": [
+              {
+                "maxLength": 26,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact User Id"
+          },
+          "counterparty_text": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty Text"
+          },
           "kind": {
             "default": "meeting",
             "enum": [
@@ -9124,6 +9244,119 @@
           }
         ],
         "summary": "Add someone by their email address",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
+    "/v1/contacts/call-optouts": {
+      "get": {
+        "description": "The whole list, because the decision it feeds is made on the phone.\n\nWhether to show the record prompt and whether to import the native\nrecorder's file are both decided on the device at the moment of a call,\nwhen a round trip may not be affordable or possible — so the client\ncaches this list and consults it locally, suffix-tolerant, via the same\nmatching rule the server's `core/phone.py` defines.",
+        "operationId": "list_call_optouts_v1_contacts_call_optouts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallOptoutListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Numbers never to record",
+        "tags": [
+          "contacts"
+        ]
+      },
+      "post": {
+        "description": "Upsert, not insert: opting out twice is emphasis, not an error.\n\nThe label refreshes on conflict — the person may have been renamed in the\nphone book since — but the row and its id stay, so nothing referencing it\ndangles.",
+        "operationId": "add_call_optout_v1_contacts_call_optouts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddCallOptoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallOptoutOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Never record calls with this number",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
+    "/v1/contacts/call-optouts/{optout_id}": {
+      "delete": {
+        "description": "Scoped to the owner in the query, not checked after the load.\n\nFetch-then-compare is how one person deletes another's row during the\nwindow between the two; a WHERE clause has no window.",
+        "operationId": "remove_call_optout_v1_contacts_call_optouts__optout_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "optout_id",
+            "required": true,
+            "schema": {
+              "title": "Optout Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Allow recording this number again",
         "tags": [
           "contacts"
         ]

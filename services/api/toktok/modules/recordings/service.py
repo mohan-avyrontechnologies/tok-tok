@@ -32,7 +32,7 @@ from toktok.core import languages, scripts
 from toktok.core import speakers as speaker_rules
 from toktok.core.errors import NotFoundError, ProviderError, ValidationError
 from toktok.core.ids import new_id
-from toktok.db.models import ConversationMember, Obligation, Profile, Recording
+from toktok.db.models import ConversationMember, Obligation, Profile, Recording, User
 from toktok.logging import get_logger
 from toktok.providers.interfaces import LlmProvider, StorageProvider
 
@@ -606,6 +606,8 @@ class RecordingService:
         language: str,
         mime_type: str,
         size_bytes: int,
+        counterparty_text: str | None = None,
+        contact_user_id: str | None = None,
     ) -> tuple[Recording, Any]:
         """A row and a presigned upload, in one step.
 
@@ -623,6 +625,19 @@ class RecordingService:
                 f"the limit is about an hour ({MAX_BYTES // (1024 * 1024)} MB)."
             )
 
+        # The claimed account link is verified, the text is believed. A
+        # `contact_user_id` naming nobody would be an IntegrityError at flush
+        # — a 500 for a mistake the client can make honestly, since its idea
+        # of who has an account can be stale. Degrading to the text-only link
+        # is the same ladder the phone side runs: less information, never a
+        # failure. The text is the client's to assert; it is a label on the
+        # caller's own recording, not a claim about another account.
+        linked_contact = contact_user_id
+        if linked_contact is not None:
+            exists = await self.db.scalar(select(User.id).where(User.id == linked_contact))
+            if exists is None:
+                linked_contact = None
+
         recording = Recording(
             id=new_id(),
             owner_id=owner_id,
@@ -632,6 +647,8 @@ class RecordingService:
             size_bytes=size_bytes,
             language=language,
             status="pending",
+            counterparty_text=(counterparty_text or "").strip() or None,
+            contact_user_id=linked_contact,
         )
         # Keyed by owner and id: a storage key that embeds the owner makes a
         # mis-scoped query visible in the path rather than only in the SQL.

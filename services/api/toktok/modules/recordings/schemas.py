@@ -77,6 +77,10 @@ class RecordingOut(BaseModel):
     id: str
     kind: RecordingKind
     title: str
+    # Who a call was with. Both null for meetings; for calls they degrade
+    # separately — see the model. The client renders whichever exists.
+    contact_user_id: str | None = None
+    counterparty_text: str | None = None
     status: RecordingStatus
     error: str | None
     language: str
@@ -121,6 +125,12 @@ class StartRecordingRequest(BaseModel):
     # Nobody names a meeting before it happens; the server picks a date if
     # this is absent and the person renames it after.
     title: Annotated[str, Field(max_length=200)] | None = None
+    # For calls: who it was with, as far as the phone could tell. The name or
+    # number the client resolved, and the Tok-Tok account if the client
+    # matched one. Accepted on create rather than patched on later, so a call
+    # recording is never visible in a list without its counterparty.
+    counterparty_text: Annotated[str, Field(max_length=120)] | None = None
+    contact_user_id: Annotated[str, Field(max_length=26)] | None = None
     # What the summary comes back in, which need not be what was spoken.
     language: Annotated[str, Field(max_length=16)] = "en-IN"
     mime_type: Annotated[str, Field(max_length=128)]
