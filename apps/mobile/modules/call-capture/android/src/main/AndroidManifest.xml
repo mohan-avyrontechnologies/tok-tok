@@ -30,6 +30,40 @@
   -->
   <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
+  <!--
+    Who the call is with. Two permissions for two halves of the answer, and
+    both degrade rather than block — see CallIdentity.kt for the ladder.
+
+    READ_CALL_LOG is what actually carries the number: since Android 9 the
+    incoming-number extra on the phone-state broadcast is delivered only to
+    holders of this permission, and an outgoing call's number exists nowhere
+    except the call log. It is also the Play-restricted one; the Play build
+    variant must work without it, and does — the contact is picked after the
+    call instead.
+  -->
+  <uses-permission android:name="android.permission.READ_CALL_LOG" />
+  <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+  <!--
+    The pair the foreground service below actually needs at runtime.
+
+    FOREGROUND_SERVICE has been required since API 28. The MICROPHONE variant
+    fixes a latent crash: the service has declared
+    foregroundServiceType="microphone" since it was written, and on Android 14
+    calling startForeground with that type but without this permission is a
+    SecurityException — it simply had never been reached, because on a stock
+    install the privileged recording path never starts the service.
+  -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+  <!--
+    Switching to speakerphone for Path B, where the loudspeaker is what lets
+    the far end hear the consent announcement and the microphone hear the far
+    end. Normal protection level; granted at install.
+  -->
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
   <application>
     <!--
       Recording has to survive the person going back to the call screen,
@@ -41,5 +75,20 @@
       android:name="com.toktok.callcapture.CallCaptureService"
       android:exported="false"
       android:foregroundServiceType="microphone" />
+
+    <!--
+      Woken by the platform on every call state change, including when the
+      app is dead — which is when the moments this feature exists for mostly
+      happen. `exported` must be true for a protected system broadcast to be
+      delivered on modern Android; only the system can send this action, so
+      exporting it is not an open door.
+    -->
+    <receiver
+      android:name="com.toktok.callcapture.CallStateReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.PHONE_STATE" />
+      </intent-filter>
+    </receiver>
   </application>
 </manifest>

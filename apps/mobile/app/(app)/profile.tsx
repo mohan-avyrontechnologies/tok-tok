@@ -25,6 +25,7 @@ import { AnnouncementSettings } from '@/components/announcement-settings';
 import { OpenTaskSettings, ReplyWaitSettings } from '@/components/open-task-settings';
 import { AppLockSettingsPanel } from '@/components/app-lock-settings';
 import { BuildInfo } from '@/components/build-info';
+import { CallRecordingProbe } from '@/components/call-recording-probe';
 import { NotificationHealth } from '@/components/notification-health';
 import { PlacesSettings } from '@/components/places-settings';
 import { useAuth, type CurrentUser } from '@/lib/auth';
@@ -268,6 +269,11 @@ export default function ProfileScreen() {
                 build with no native ringer, where the duration is whatever
                 the bundled sound's length is and cannot be changed. */}
             <AlarmSettings />
+            {/* A diagnostic, not a setting: whether this phone lets apps hear
+                anything during a call. It decides whether in-app call
+                recording is worth finishing on this hardware, and it stays
+                because a firmware update can change the answer. */}
+            <CallRecordingProbe />
             {/* Below announcements and above sign-out. A lock is a
                 preference like the others, and sign-out stays last. */}
             <AppLockSettingsPanel />

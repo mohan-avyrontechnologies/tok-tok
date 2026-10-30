@@ -9,11 +9,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import kotlin.concurrent.thread
 
 /**
  * Recording the telephony stream of an active cellular call.
@@ -71,7 +73,16 @@ class CallCaptureModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("CallCapture")
 
-    Events("onCallEnded", "onCaptureFailed")
+    Events("onCallEnded", "onCaptureFailed", "onCallStateChanged")
+
+    // The receiver fires whether or not this process exists; while it does,
+    // forward its events to JS. Registered here rather than in the receiver
+    // because the receiver cannot know a module instance to talk to — the
+    // hub is the one piece of shared mutable state, and it is cleared below
+    // so a dead module cannot be invoked.
+    OnCreate {
+      CallEvents.listener = { event -> sendEvent("onCallStateChanged", event) }
+    }
 
     // Synchronous on purpose. A screen decides whether to offer the control
     // while it renders, and every input is a cheap local read — a permission
@@ -82,6 +93,50 @@ class CallCaptureModule : Module() {
 
     Function("isRecording") {
       recorder != null
+    }
+
+    // What call awareness this install actually has, which is a property of
+    // three runtime permissions and degrades a rung per denial. Synchronous
+    // for the same reason `getAvailability` is: screens decide what to render
+    // from it, and every input is a cheap local read.
+    Function("getCallAwareness") {
+      val prefs = context.getSharedPreferences(CallStateReceiver.PREFS, Context.MODE_PRIVATE)
+      mapOf(
+        "phoneState" to CallIdentity.granted(context, Manifest.permission.READ_PHONE_STATE),
+        "callLog" to CallIdentity.granted(context, Manifest.permission.READ_CALL_LOG),
+        "contacts" to CallIdentity.granted(context, Manifest.permission.READ_CONTACTS),
+        "inCall" to isCallActive(),
+        "lastCall" to lastCall(prefs),
+      )
+    }
+
+    // The R1 measurement: on a live call, does the microphone yield audio or
+    // silence? Blocking for about five seconds, so it runs on its own thread
+    // and resolves a promise — an AsyncFunction body that blocked the module
+    // queue for five seconds would stall every other call on this module.
+    AsyncFunction("probeMicDuringCall") { promise: Promise ->
+      thread(name = "toktok-mic-probe") {
+        try {
+          val result = MicProbe.run(context)
+          promise.resolve(
+            mapOf(
+              "verdict" to result.verdict,
+              "peak" to result.peak,
+              "rms" to result.rms,
+              "sampleRate" to result.sampleRate,
+              "durationMs" to result.durationMs,
+              "audioMode" to result.audioMode,
+              "speakerphoneOn" to result.speakerphoneOn,
+            ),
+          )
+        } catch (e: IllegalStateException) {
+          promise.reject(
+            CodedException("ERR_MIC_PROBE", e.message ?: "probe_failed", e),
+          )
+        } catch (e: Exception) {
+          promise.reject(CodedException("ERR_MIC_PROBE", "probe_failed", e))
+        }
+      }
     }
 
     AsyncFunction("start") {
@@ -99,6 +154,7 @@ class CallCaptureModule : Module() {
     }
 
     OnDestroy {
+      CallEvents.listener = null
       stopWatchingTheCall()
       // A recorder left running past the module would hold the telephony
       // source open for the life of the process.
@@ -146,6 +202,27 @@ class CallCaptureModule : Module() {
 
   private fun verdict(available: Boolean, reason: String, everPossible: Boolean) =
     mapOf("available" to available, "reason" to reason, "everPossible" to everPossible)
+
+  /**
+   * The most recent completed call, as the receiver recorded it, or null.
+   *
+   * Written by `CallStateReceiver` with `FIELD_SEPARATOR` between six fields;
+   * parsed with the same constant. A malformed value — an old app version, a
+   * cleared field — reads as null rather than as a crash in a getter.
+   */
+  private fun lastCall(prefs: android.content.SharedPreferences): Map<String, Any>? {
+    val raw = prefs.getString(CallStateReceiver.KEY_LAST_CALL, null) ?: return null
+    val parts = raw.split(CallStateReceiver.FIELD_SEPARATOR)
+    if (parts.size != 6) return null
+    return mapOf(
+      "number" to parts[0],
+      "name" to parts[1],
+      "direction" to parts[2],
+      "startedAt" to (parts[3].toLongOrNull() ?: 0L),
+      "endedAt" to (parts[4].toLongOrNull() ?: 0L),
+      "durationMs" to (parts[5].toLongOrNull() ?: 0L),
+    )
+  }
 
   /**
    * Whether a telephony call is up.

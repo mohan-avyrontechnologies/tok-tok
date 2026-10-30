@@ -36,10 +36,13 @@ import { NativeModule, requireNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
 import type {
+  CallAwareness,
   CallCaptureAvailability,
   CallCaptureResult,
   CallEndedEvent,
+  CallStateEvent,
   CaptureFailedEvent,
+  MicProbeResult,
 } from './src/CallCapture.types';
 
 export * from './src/CallCapture.types';
@@ -47,6 +50,7 @@ export * from './src/CallCapture.types';
 type CallCaptureEvents = {
   onCallEnded: (event: CallEndedEvent) => void;
   onCaptureFailed: (event: CaptureFailedEvent) => void;
+  onCallStateChanged: (event: CallStateEvent) => void;
 };
 
 declare class CallCaptureNativeModule extends NativeModule<CallCaptureEvents> {
@@ -54,6 +58,8 @@ declare class CallCaptureNativeModule extends NativeModule<CallCaptureEvents> {
   start(): Promise<void>;
   stop(): Promise<CallCaptureResult>;
   isRecording(): boolean;
+  getCallAwareness(): CallAwareness;
+  probeMicDuringCall(): Promise<MicProbeResult>;
 }
 
 /**
@@ -122,4 +128,46 @@ export function addCallEndedListener(listener: (event: CallEndedEvent) => void) 
 
 export function addCaptureFailedListener(listener: (event: CaptureFailedEvent) => void) {
   return native?.addListener('onCaptureFailed', listener) ?? { remove() {} };
+}
+
+/**
+ * Call awareness as the ladder of granted permissions leaves it.
+ *
+ * Never throws and never prompts. Off Android it reports every rung false,
+ * which renders as the feature not existing — correct, since it does not.
+ */
+export function getCallAwareness(): CallAwareness {
+  return (
+    native?.getCallAwareness() ?? {
+      phoneState: false,
+      callLog: false,
+      contacts: false,
+      inCall: false,
+      lastCall: null,
+    }
+  );
+}
+
+/**
+ * Measure what the microphone yields during the call the phone is on now.
+ *
+ * The R1 probe: five seconds of raw PCM, peak and RMS reported, run while
+ * standing on a real call with speakerphone on. Rejects with
+ * `ERR_MIC_PROBE` and a reason (`no_active_call`,
+ * `record_audio_not_granted`, `audio_record_refused`, `recording_refused`)
+ * rather than measuring the wrong situation.
+ */
+export async function probeMicDuringCall(): Promise<MicProbeResult> {
+  if (!native) throw new Error('Call capture is not available on this platform.');
+  return native.probeMicDuringCall();
+}
+
+/**
+ * Live call transitions, while the app is running.
+ *
+ * The receiver fires with or without a running app; this listener is the
+ * running-app half. The durable half is `getCallAwareness().lastCall`.
+ */
+export function addCallStateListener(listener: (event: CallStateEvent) => void) {
+  return native?.addListener('onCallStateChanged', listener) ?? { remove() {} };
 }

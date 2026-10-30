@@ -67,3 +67,71 @@ export interface CaptureFailedEvent {
   reason: CallCaptureBlocker | 'recorder_error';
   message: string;
 }
+
+/**
+ * What this install can know about calls, which is three runtime permissions
+ * answered honestly plus whatever the receiver recorded last.
+ *
+ * Each `false` removes a rung of information, never the feature:
+ * no `callLog` means no number, no `contacts` means a number with no name,
+ * no `phoneState` means no call awareness at all — the share-sheet import
+ * keeps working regardless.
+ */
+export interface CallAwareness {
+  phoneState: boolean;
+  callLog: boolean;
+  contacts: boolean;
+  /** Whether a cellular call is up right now. */
+  inCall: boolean;
+  /** The most recent completed call the receiver saw, or null. */
+  lastCall: LastCall | null;
+}
+
+export interface LastCall {
+  /** Empty string when the number could not be learned. */
+  number: string;
+  /** Empty string when contacts may not be read or nothing matched. */
+  name: string;
+  direction: 'incoming' | 'outgoing' | '';
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+}
+
+/**
+ * A call state transition, forwarded live from the platform broadcast while
+ * the app is running.
+ *
+ * `connected` for an outgoing call fires at OFFHOOK — dialling, not answer;
+ * Android does not expose the answer moment to ordinary apps — and carries no
+ * identity, because an outgoing number is only learnable from the call log
+ * after the call. `ended` carries the full record. `missed` exists so a
+ * prompt raised at `connected` can be withdrawn.
+ */
+export interface CallStateEvent {
+  phase: 'connected' | 'ended' | 'missed';
+  direction?: 'incoming' | 'outgoing' | '';
+  number?: string;
+  name?: string;
+  startedAt?: number;
+  endedAt?: number;
+  durationMs?: number;
+}
+
+/**
+ * The R1 measurement: what the microphone yields during a live call.
+ *
+ * `peak` is against 16-bit full scale (32767). The verdict bands are far
+ * apart on purpose — `silenced` under 300 is electrical noise or a hard
+ * mute, `alive` over 1000 is unambiguous speech, and `quiet` between the two
+ * means: run it again and talk, before concluding anything.
+ */
+export interface MicProbeResult {
+  verdict: 'alive' | 'quiet' | 'silenced';
+  peak: number;
+  rms: number;
+  sampleRate: number;
+  durationMs: number;
+  audioMode: number;
+  speakerphoneOn: boolean;
+}
