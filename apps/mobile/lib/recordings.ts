@@ -277,6 +277,8 @@ export function useRecordings() {
       mimeType,
       durationMs,
       title,
+      counterpartyText,
+      contactUserId,
     }: {
       uri: string;
       kind: 'meeting' | 'call';
@@ -284,6 +286,14 @@ export function useRecordings() {
       mimeType: string;
       durationMs: number | null;
       title?: string;
+      /**
+       * Who a call was with, as far as the phone could tell. Sent on create
+       * rather than patched on after, so a call recording is never visible in
+       * a list without its counterparty. The server verifies the account link
+       * and degrades it to the text when stale — see `service.start`.
+       */
+      counterpartyText?: string | null;
+      contactUserId?: string | null;
     }): Promise<Recording | string> => {
       let bytes: Uint8Array;
       try {
@@ -305,6 +315,8 @@ export function useRecordings() {
           mime_type: mimeType,
           size_bytes: bytes.byteLength,
           ...(title ? { title } : {}),
+          ...(counterpartyText ? { counterparty_text: counterpartyText } : {}),
+          ...(contactUserId ? { contact_user_id: contactUserId } : {}),
         },
       });
       if (started.error || !started.data) {
@@ -355,11 +367,16 @@ export function useRecordings() {
       title,
       kind,
       durationMs,
+      counterpartyText,
+      contactUserId,
     }: {
       uri: string;
       mimeType: string;
       language: string;
       title?: string;
+      /** For calls imported by call awareness: who it was with. */
+      counterpartyText?: string | null;
+      contactUserId?: string | null;
       /**
        * What this recording was. A dialer's call recording and a Zoom or Meet
        * export arrive through exactly the same share sheet and are the same
@@ -382,6 +399,8 @@ export function useRecordings() {
           // it could not be — a blank is honest, a guess is not.
           durationMs,
           title,
+          counterpartyText,
+          contactUserId,
         });
         if (typeof recording === 'string') {
           setError(recording);

@@ -156,7 +156,8 @@ get_settings.cache_clear()
 # Every table the identity surface can touch. Truncating is faster than
 # recreating the schema and keeps the pgvector and trigram indexes in place.
 TRUNCATE_SQL = text(
-    "TRUNCATE TABLE refresh_tokens, password_resets, profiles, contacts, call_record_optouts, conversation_members, "
+    "TRUNCATE TABLE refresh_tokens, password_resets, profiles, contacts, "
+    "call_record_optouts, conversation_members, "
     "conversation_invites, message_translations, "
     "voice_notes, attachments, messages, conversations, "
     "document_chunks, documents, ai_routings, reminders, devices, audit_log, users "
